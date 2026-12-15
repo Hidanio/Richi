@@ -79,6 +79,10 @@ LISTEN_FD_ENV = "RICHI_MAP_LISTEN_FD"
 # Set by a map for the process that replaces it (a reload or a hand-off): that one keeps the edit
 # key, and any other map process that starts for the store ends it.
 RESTARTED_ENV = "RICHI_MAP_RESTARTED"
+# Set by the command that paused a map for an exclusive operation and now starts it again. That
+# command released the store a moment ago, and another command may briefly hold it.
+RESUMED_ENV = "RICHI_MAP_RESUMED"
+RESUME_LOCK_WAIT = 5.0
 HANDOFF_FEATURES = (LISTEN_FD,)
 
 
@@ -229,7 +233,18 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
     def __init__(self, address, handler, listener=None):
         self.listener = listener
         self.closing = threading.Event()
+        self._terminating = False
         super().__init__(address, handler)
+
+    def request_stop(self):
+        self._terminating = True
+
+    def stopping(self):
+        return self._terminating
+
+    def service_actions(self):
+        if self._terminating:
+            raise KeyboardInterrupt
 
     def server_close(self):
         # Release long-running index workers before waiting for their request threads.
@@ -853,7 +868,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def sanitizer_request(self, action, body=None, receipt=None):
             from . import artifact_workspace, memory, sanitizer, sanitizer_tasks
 
-            if (settings is None or settings.database != database or settings.workspace != workspace
+            if (settings is None or settings.database.resolve() != database or settings.workspace != workspace
                     or action == "progress" and not self.notification_database_matches()):
                 return self.send_data(409, {"error": "Reopen the map in the selected workspace", "code": "store_changed"})
             expected = self.headers.get("X-Richi-Sanitizer-Store")
@@ -956,8 +971,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
         def notification_snapshot(self, raw=None):
             from . import memory, notifications
 
-            if settings is None:
+            if settings is None or getattr(settings, "data_dir", None) is None:
                 return self.send_data(503, {"error": "Настройки уведомлений недоступны", "code": "unavailable"})
+            body = None
             if raw is not None:
                 supplied = self.headers.get(NOTIFICATION_TOKEN_HEADER, "")
                 if (self.headers.get("Origin") != "http://" + self.headers["Host"]
@@ -967,61 +983,19 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 body = self.parse_change(raw)
                 if body is INVALID:
                     return
-                if (not isinstance(body, dict) or set(body) != {"store_key", "ids"}
-                        or not isinstance(body["store_key"], str) or not re.fullmatch(r"[a-f0-9]{64}", body["store_key"])
-                        or not isinstance(body["ids"], list) or not 1 <= len(body["ids"]) <= 100
-                        or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{32}", item) for item in body["ids"])
-                        or len(set(body["ids"])) != len(body["ids"])):
-                    return self.send_data(400, {"error": "Нужны ключ рабочего пространства и список уведомлений",
-                                                "code": "invalid_request"})
-            try:
-                if not self.notification_database_matches():
-                    return self.send_data(409, {"error": "База рабочего пространства изменилась. Откройте карту снова",
-                                                "code": "store_changed"})
-                if raw is None:
-                    snapshot = notifications.list_notifications(settings, api=memory, punisher_report=last_punisher_report)
-                else:
-                    snapshot = notifications.mark_read(settings, notification_ids=body["ids"],
-                                                       expected_store_key=body["store_key"], api=memory,
-                                                       punisher_report=last_punisher_report)
-            except MemoryError as exc:
-                status = {
-                    "store_changed": 409, "workspace_mismatch": 409, "not_found": 404,
-                    "invalid_request": 400,
-                }.get(exc.code, 503)
-                return self.send_data(status, {"error": str(exc), "code": exc.code})
-            except (OSError, sqlite3.Error):
-                return self.send_data(503, {"error": "Уведомления временно недоступны", "code": "unavailable"})
-            for card in snapshot["active"]:
-                if card["action"] == "migration":
-                    port = str(self.server.server_address[1])
-                    # Explicit database selection must preserve the artifact directory as well.
-                    command = ["richi", *store]
-                    if "--db" in store:
-                        command = ["env", "RICHI_DATA_DIR=" + str(settings.data_dir), *command]
-                    card["details"]["commands"] = [
-                        shlex.join([*command, *args])
-                        for args in (["map", "stop", "--port", port], ["migrate"], ["map", "--port", port, "--no-open"])
-                    ]
-                elif card["action"] == "update" and settings.dev and settings.development_source:
-                    card["details"]["development_source"] = str(settings.development_source)
-            return self.send_data(200, dict(snapshot, read_token=read_token))
+            status, payload = notifications.map_notification_snapshot(
+                settings, api=memory, store=store, read_token=read_token,
+                punisher_report=last_punisher_report, db_matches=self.notification_database_matches,
+                mark_body=(raw is not None, body),
+            )
+            return self.send_data(status, payload)
 
         def record_notification_report(self, report):
             from . import memory, notifications
 
-            if settings is None:
-                return None
-            try:
-                if not self.notification_database_matches():
-                    return "База рабочего пространства изменилась"
-                snapshot = notifications.record_punisher(settings, report, api=memory)
-                if snapshot["source_status"]["punisher"] != "unknown" and "punisher" not in snapshot["source_errors"]:
-                    return None
-            except (MemoryError, OSError, sqlite3.Error):
-                pass
-            # The report remains usable. A later panel refresh retries with the cached report.
-            return "Не удалось сохранить уведомление о проверке"
+            return notifications.map_record_notification_report(
+                settings, report, api=memory, db_matches=self.notification_database_matches,
+            )
 
         def punisher_report(self, query):
             nonlocal last_punisher_report, punisher_error, punisher_finished, punisher_attempts
@@ -1174,7 +1148,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     self.send_data(200, current)
                 return
             if url.path == "/api/health" and not url.query:
+                data_dir = getattr(settings, "data_dir", None)
                 return self.send_data(200, {"application": "project-memory-map", "database": str(database),
+                                            "data_dir": str(data_dir) if data_dir is not None else None,
                                             "punisher_store_key": punisher_store_key, "maintenance_store_key": punisher_store_key,
                                             "api_version": API_VERSION, "capabilities": list(capabilities),
                                             "runtime": runtime.as_dict(), "workspace": workspace, "pid": os.getpid(),
@@ -1786,9 +1762,11 @@ def _main(argv=None):
         parser.error(str(exc))
     from . import artifact_workspace
 
+    # Popped before anything copies the environment, so no child map inherits it.
+    waiting = os.environ.pop(RESUMED_ENV, None) == "1" or os.environ.get(RESTARTED_ENV) == "1"
     try:
         settings = artifact_workspace.canonical_settings(settings)
-        with artifact_workspace.operation_lock(settings):
+        with artifact_workspace.operation_lock(settings, wait=RESUME_LOCK_WAIT if waiting else 0.0):
             artifact_workspace.check_pending(settings)
             return _serve_selected(settings, args, parser)
     except artifact_workspace.ArtifactError as exc:
@@ -1821,7 +1799,7 @@ def _serve_selected(settings, args, parser):
     config_required = args.config is not None or "RICHI_CONFIG" in os.environ
     initial_source = source_fingerprint(runtime.package) if runtime.mode == "dev" else None
     address = url(args.port)
-    stopped, reload_requested, terminating = threading.Event(), threading.Event(), threading.Event()
+    stopped, reload_requested = threading.Event(), threading.Event()
     # A restart re-enters the launcher with this map's explicit storage selection.
     storage = [*config_arguments(settings.config_file, config_required), "--db", str(database)]
     serve_arguments = ["map", "serve", "--port", str(args.port)]
@@ -1910,28 +1888,29 @@ def _serve_selected(settings, args, parser):
 
     def terminate(_signum, _frame):
         # A stop always wins over a restart that is under way.
-        terminating.set()
+        server.request_stop()
         if not stopped.is_set():
             raise KeyboardInterrupt
     previous_sigterm = signal.signal(signal.SIGTERM, terminate)
     watcher.start()
     print("Runtime: " + runtime.mode + " " + str(runtime.package), flush=True)
     try:
+        server.service_actions()
         server.serve_forever()
     except KeyboardInterrupt:
-        terminating.set()
+        server.request_stop()
     finally:
         stopped.set()
         # The port keeps listening across exec, so connections wait for the new
         # code; only a map richi map knows to wait for (its entry) does that.
-        kept = (_keep_listening(server) if reload_requested.is_set() and not terminating.is_set()
+        kept = (_keep_listening(server) if reload_requested.is_set() and not server.stopping()
                 and registration is not None and follower.takes_listener() else None)
         server.server_close()
         # A transition preflight owns a bounded child process (15 seconds).
         # Let it reap that child before this process exits.
         watcher.join(timeout=17)
         signal.signal(signal.SIGTERM, previous_sigterm)
-        restarting = reload_requested.is_set() and not terminating.is_set()
+        restarting = reload_requested.is_set() and not server.stopping()
         if not restarting:
             if kept is not None:
                 os.close(kept)

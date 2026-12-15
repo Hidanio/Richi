@@ -91,7 +91,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         for key in ("choose_hands_on", "execute_hands_on", "record_cheatsheet"):
             self.assertEqual(statuses[key], "skipped")
 
-    def test_all_18_builtin_templates_onboarding_tour_and_execution_contracts(self):
+    def test_all_14_builtin_templates_onboarding_tour_and_execution_contracts(self):
         templates = scenarios.builtin_templates()
         expected_categories = {
             "onboarding": "onboarding",
@@ -100,18 +100,14 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             "release-notes": "development",
             "deep-review": "review",
             "review": "review",
-            "pre-commit-review": "review",
             "bug-hunt": "review",
             "engineering-research": "research",
             "incident-triage": "research",
-            "baseline-check": "research",
             "knowledge-validation": "system",
-            "knowledge-curation": "system",
             "workspace-hygiene": "system",
             "block-context-preflight": None,
             "block-grounded-review": None,
             "block-evidence-anchor": None,
-            "block-human-signoff": None,
         }
         self.assertEqual(set(templates), set(expected_categories))
         for tid, expected_cat in expected_categories.items():
@@ -197,7 +193,6 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             ("project-onboarding", ()),
             ("engineering-research", ("--input", "question=Compare SQLite WAL vs rollback")),
             ("knowledge-validation", ()),
-            ("knowledge-curation", ()),
             ("workspace-hygiene", ()),
         ):
             plan_ws = self.cli("scenario", "plan", workspace_ready_id, *extra_inputs)
@@ -283,7 +278,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertEqual(self.cli("scenario", "review-hub", "--project", "svc")["runs_analyzed"], 0)
 
         # 3. Full `bug-hunt` run 1 on `target=src/service.py` with `record_and_defer` -> finding stays open
-        bh = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/service.py", "--input", "passes=pass-1")
+        bh = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/service.py", "--input", "trajectories=state-and-concurrency")
         bh_id = bh["run_id"]
         finding = {
             "file": "src/service.py",
@@ -308,7 +303,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
 
         # 4. C-02 & C-04: A newer clean `bug-hunt` run on `target=src/other.py` + `skip triage` finishes `done`
         # without blocking `fix_and_verify` and must NOT mark `src/service.py` finding as `likely_fixed`!
-        bh2 = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/other.py", "--input", "passes=pass-1")
+        bh2 = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/other.py", "--input", "trajectories=state-and-concurrency")
         bh2_id = bh2["run_id"]
         sweep_key_2 = [s["key"] for s in self.cli("scenario", "status", bh2_id)["steps"] if s["id"] == "sweep"][0]
         self.cli(*pp, "scenario", "claim", bh2_id, sweep_key_2)
@@ -323,8 +318,8 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.assertEqual(len(revhub["findings"]), 1)
         self.assertFalse(revhub["findings"][0]["likely_fixed"])
 
-        # 5. `bug-hunt` with `fix_blockers` -> `fix_and_verify` (`fixed_files`) marks finding `fixed`!
-        bh3 = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/other.py", "--input", "passes=pass-1")
+        # 5. `bug-hunt` with `fix_blockers` -> `fix_and_verify` (`fixed_files`) + `verify_fix` marks finding `fixed`!
+        bh3 = self.cli(*pp, "scenario", "run", "bug-hunt", "--input", "target=src/other.py", "--input", "trajectories=state-and-concurrency")
         bh3_id = bh3["run_id"]
         other_bug = {
             "file": "src/other.py",
@@ -345,7 +340,13 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             *pp, "scenario", "report", bh3_id, "fix_and_verify", "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "Patched other.py", "data": {"fixed_files": ["src/other.py"], "tests_passed": True}}),
         )
-        self.assertEqual(rep_fix["run_status"], "done")
+        self.assertEqual(rep_fix["run_status"], "running")
+        self.cli(*pp, "scenario", "claim", bh3_id, "verify_fix")
+        rep_ver = self.cli(
+            *pp, "scenario", "report", bh3_id, "verify_fix", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Clean-context verified", "data": {"verified": True, "residual_risks": []}}),
+        )
+        self.assertEqual(rep_ver["run_status"], "done")
         bh3_st = self.cli("scenario", "status", bh3_id, "--findings")
         self.assertEqual(bh3_st["findings"][0]["resolution"], "fixed")
 
@@ -413,7 +414,7 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
     def test_post_rebase_feature_dev_failed_tests_remediation_and_category_all(self):
         pp = ("--project-path", str(self.repo))
         all_tpls = self.cli("scenario", "templates", "--category", "all")
-        self.assertEqual(len(all_tpls["templates"]), 18)
+        self.assertEqual(len(all_tpls["templates"]), 14)
 
         # 1. `feature-development` with `tests_passed: false` MUST pause at `signoff` (never silently complete `done`)
         fd1 = self.cli(*pp, "scenario", "run", "feature-development", "--input", "feature=Broken test guard")
@@ -564,10 +565,10 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
             conn.execute("DELETE FROM metadata WHERE key = ?", (scenarios.CATEGORIES_KEY,))
 
-        # 5. Built-in `review` preserves `base` in `_scope_target_key` even when `branch` is identical
+        # 5. Built-in `review` preserves distinct `target` ranges in `_scope_target_key` while ignoring tuning `depth`/`angles`
         rev_b1_start = self.cli(
             *pp, "scenario", "run", "review",
-            "--input", "branch=HEAD", "--input", "base=HEAD~1", "--input", "angles=security",
+            "--input", "target=HEAD~1...HEAD", "--input", "angles=security-boundaries",
         )
         rev_b1 = rev_b1_start["run_id"]
         angle_key_1 = [s["key"] for s in self.cli("scenario", "status", rev_b1)["steps"] if s["id"] == "angle"][0]
@@ -576,16 +577,16 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             *pp, "scenario", "report", rev_b1, angle_key_1, "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "1 bug", "data": {"findings": [finding]}}),
         )
-        self.cli(*pp, "scenario", "claim", rev_b1, "merge")
+        self.cli(*pp, "scenario", "claim", rev_b1, "validate")
         self.cli(
-            *pp, "scenario", "report", rev_b1, "merge", "--json", "-",
-            stdin_text=json.dumps({"status": "done", "summary": "Merged", "data": {"findings": [finding]}}),
+            *pp, "scenario", "report", rev_b1, "validate", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Validated", "data": {"findings": [finding], "disproved": []}}),
         )
-        self.cli(*pp, "scenario", "answer", rev_b1, "approve", "all")
+        self.cli(*pp, "scenario", "answer", rev_b1, "decision", "approve_as_is")
 
         rev_b2_start = self.cli(
             *pp, "scenario", "run", "review",
-            "--input", "branch=HEAD", "--input", "base=HEAD", "--input", "angles=security",
+            "--input", "target=HEAD...HEAD", "--input", "angles=security-boundaries",
         )
         rev_b2 = rev_b2_start["run_id"]
         angle_key_2 = [s["key"] for s in self.cli("scenario", "status", rev_b2)["steps"] if s["id"] == "angle"][0]
@@ -594,12 +595,12 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
             *pp, "scenario", "report", rev_b2, angle_key_2, "--json", "-",
             stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}),
         )
-        self.cli(*pp, "scenario", "claim", rev_b2, "merge")
+        self.cli(*pp, "scenario", "claim", rev_b2, "validate")
         self.cli(
-            *pp, "scenario", "report", rev_b2, "merge", "--json", "-",
-            stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": []}}),
+            *pp, "scenario", "report", rev_b2, "validate", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Clean", "data": {"findings": [], "disproved": []}}),
         )
-        self.cli(*pp, "scenario", "answer", rev_b2, "approve", "none")
+        self.cli(*pp, "scenario", "answer", rev_b2, "decision", "approve_as_is")
 
         hub_bases = self.cli("scenario", "review-hub", "--project", "svc")
         b1_f = [f for f in hub_bases["findings"] if f["run_id"] == rev_b1]
@@ -844,6 +845,12 @@ class BuiltinTemplatesAndCategoriesCLITests(unittest.TestCase):
         self.cli("project", "add", str(long_repo), "--id", long_pid, "--name", "Long Project")
 
         r_dot = self.cli("--project-path", str(dotted_repo), "scenario", "run", "release-notes", "--input", "version=v1.0.0")["run_id"]
+        c_audit = self.cli("--project-path", str(dotted_repo), "scenario", "next", r_dot, "--claim")
+        self.assertEqual(c_audit["step"]["key"], "release_risk_audit")
+        self.cli(
+            "--project-path", str(dotted_repo), "scenario", "report", r_dot, "release_risk_audit", "--json", "-",
+            stdin_text=json.dumps({"status": "done", "summary": "Audited range", "data": {"resolved_base": "HEAD", "breaking_changes": [], "migration_notes": []}}),
+        )
         c_dot = self.cli("--project-path", str(dotted_repo), "scenario", "next", r_dot, "--claim")
         dot_aid = c_dot["step"]["storage"]["effective_artifact_id"]
         self.assertRegex(dot_aid, r"^[A-Za-z0-9_-]{1,120}$")
@@ -1025,10 +1032,10 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             for tpl_id in (
                 'onboarding', 'project-onboarding', 'feature-development',
                 'release-notes', 'deep-review', 'review', 'bug-hunt',
-                'pre-commit-review', 'engineering-research', 'incident-triage',
-                'baseline-check', 'knowledge-validation', 'knowledge-curation',
+                'engineering-research', 'incident-triage',
+                'knowledge-validation',
                 'workspace-hygiene', 'block-context-preflight', 'block-grounded-review',
-                'block-evidence-anchor', 'block-human-signoff',
+                'block-evidence-anchor',
             ):
                 self.assertIn(f"'{tpl_id}':", ob_js)
 
@@ -1104,8 +1111,8 @@ class ScenarioCategoriesMapHTTPAndUITests(unittest.TestCase):
             + r""";
 const assert = require('node:assert/strict');
 
-// 1. Complete SCN_BUILTIN_RU coverage across all 18 built-ins & every step
-assert.equal(BUILTINS.length, 18);
+// 1. Complete SCN_BUILTIN_RU coverage across all 14 built-ins & every step
+assert.equal(BUILTINS.length, 14);
 for (const b of BUILTINS) {
   const ru = SCN_BUILTIN_RU[b.id];
   assert.ok(ru && ru.title && ru.description && ru.when_to_use, 'Missing RU metadata for ' + b.id);
@@ -1296,8 +1303,8 @@ vm.runInContext(`
 
 let allNodes = walk(elements.get('scenarios-content'));
 const subtabs = allNodes.filter(n => String(n.className || '').includes('scn-subtab'));
-assert.equal(subtabs.find(b => b.textContent.startsWith('Сценарии (')).textContent, 'Сценарии (2 + 14)');
-assert.equal(subtabs.find(b => b.textContent.startsWith('Кубики (')).textContent, 'Кубики (5)');
+assert.equal(subtabs.find(b => b.textContent.startsWith('Сценарии (')).textContent, 'Сценарии (2 + 11)');
+assert.equal(subtabs.find(b => b.textContent.startsWith('Кубики (')).textContent, 'Кубики (4)');
 
 // V-08: No double parentheses in prettyStepLabel, hero badge on `onboarding`, Russian titles rendered
 assert.equal(vm.runInContext(`prettyStepLabel({title: 'Bug sweep ({{matrix.pass_name}})'})`, ctx), 'Bug sweep (по каждому пункту)');
@@ -1320,11 +1327,11 @@ for (let s = 0; s < 5; s++) {
 }
 assert.ok(walk(elements.get('rule-dialog')).some(n => String(n.textContent).includes('Память и свежесть, Санитайзер и ваш первый практический шаг')));
 
-// Collapsible Richi system shelf is <details> open by default with 3 cards
+// Collapsible Richi system shelf is <details> open by default with 2 cards
 const sysShelf = allNodes.find(n => String(n.className || '').includes('scn-system-shelf'));
 assert.equal(sysShelf.tagName, 'DETAILS');
 assert.equal(sysShelf.open, true);
-assert.equal(walk(sysShelf).filter(n => n.tagName === 'ARTICLE').length, 3);
+assert.equal(walk(sysShelf).filter(n => n.tagName === 'ARTICLE').length, 2);
 
 // C-01 / P-12 [P0]: Selecting category 'review' on Scenarios must NOT hide blocks on 'Кубики'!
 vm.runInContext(`
@@ -1333,7 +1340,7 @@ vm.runInContext(`
   renderScenarios();
 `, ctx);
 const blockArticles = walk(elements.get('scenarios-content')).filter(n => n.tagName === 'ARTICLE');
-assert.equal(blockArticles.length, 5, 'All 5 blocks must remain visible when category filter is active');
+assert.equal(blockArticles.length, 4, 'All 4 blocks must remain visible when category filter is active');
 
 // P-13: Empty custom category shows welcoming empty state with direct create CTA
 vm.runInContext(`
@@ -1585,9 +1592,9 @@ function walk(root) {
   }
   console.log('GRAPH_PAYLOADS_JSON=' + JSON.stringify(graphPayloads));
 
-  // 2. Check all 18 built-in + 3 project-scoped DAG layouts in `#dag-svg` have zero overlapping node rectangles and preserve built-in `review`
+  // 2. Check all 14 built-in + 3 project-scoped DAG layouts in `#dag-svg` have zero overlapping node rectangles and preserve built-in `review`
   const catButtons = walk(byId.get('catalog-matrix')).filter(n => n.tagName === 'BUTTON');
-  assert.equal(catButtons.length, 21, 'All 18 built-ins + 3 project-scoped custom scenarios must coexist without colliding');
+  assert.equal(catButtons.length, 17, 'All 14 built-ins + 3 project-scoped custom scenarios must coexist without colliding');
   const catCodes = catButtons.map(b => walk(b).find(n => n.tagName === 'CODE')?.textContent);
   assert.ok(catCodes.includes('review'), 'Built-in review must not be clobbered by project-scoped alpha:review');
   assert.ok(catCodes.includes('alpha:review'));
@@ -1847,6 +1854,61 @@ assert.ok(surf.checks.includes('artifacts_required'));
         )
         res = subprocess.run([node, "-"], input=script, text=True, capture_output=True)
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
+
+
+
+class OnboardingDagParityTests(unittest.TestCase):
+    """The onboarding page draws built-in DAGs from its own copy; it must follow the templates."""
+
+    def test_onboarding_dags_follow_builtin_templates(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        source = (serve.BASE / "map_assets" / "onboarding.js").read_text(encoding="utf-8")
+        start = source.index("  const BUILTIN_DAGS = {")
+        end = source.index("\n  };\n", start) + len("\n  };\n")
+        script = source[start:end] + "\nprocess.stdout.write(JSON.stringify(BUILTIN_DAGS));\n"
+        res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        drawn = json.loads(res.stdout)
+        templates = scenarios.builtin_templates()
+
+        def closure(steps):
+            needs = {step["id"]: set(step.get("needs") or ()) for step in steps}
+            reach = {}
+
+            def ancestors(step_id):
+                if step_id not in reach:
+                    reach[step_id] = set()
+                    for parent in needs[step_id]:
+                        reach[step_id] |= {parent} | ancestors(parent)
+                return reach[step_id]
+
+            return {step_id: ancestors(step_id) for step_id in needs}
+
+        self.assertEqual(set(drawn), set(templates))
+        for template_id, dag in drawn.items():
+            with self.subTest(template=template_id):
+                self.assertIn(template_id, templates)
+                expected = templates[template_id]["definition"]["steps"]
+                self.assertEqual([step["id"] for step in dag["steps"]], [step["id"] for step in expected])
+                self.assertEqual([step["type"] for step in dag["steps"]], [step["type"] for step in expected])
+                for step, source_step in zip(dag["steps"], expected):
+                    # The page may omit edges implied by others, never add new ones.
+                    self.assertLessEqual(set(step["needs"]), set(source_step.get("needs") or ()), step["id"])
+                    if not dag.get("isBlock"):
+                        self.assertEqual(
+                            step.get("role") == "subagent",
+                            bool((source_step.get("hints") or {}).get("subagent")),
+                            step["id"],
+                        )
+                    if template_id == "deep-review":
+                        self.assertEqual(
+                            list(step.get("checks") or ()),
+                            [chk["kind"] for chk in (source_step.get("checks") or ())],
+                            step["id"],
+                        )
+                self.assertEqual(closure(dag["steps"]), closure(expected))
 
 
 if __name__ == "__main__":

@@ -138,7 +138,7 @@ class ReviewR4RegressionTests(unittest.TestCase):
 
     def test_no_dirty_git_unchanged_fails_closed_without_claim_fingerprint(self):
         # B-08: claiming no_dirty_git(unchanged) without --project-path fails fast before granting lease
-        run = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")
+        run = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")
         rid = run["run_id"]
         err = self.cli("scenario", "next", rid, "--claim", ok=False)
         self.assertEqual(err["code"], "invalid_input")
@@ -303,7 +303,7 @@ class ReviewR4RegressionTests(unittest.TestCase):
             "expected_bugs": [{"id": "b1", "file": "src/auth.py", "line_range": [1, 4]}],
         }
         self.cli("--project-path", str(self.repo), "scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case_no_ts))
-        self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+        self.cli("--project-path", str(self.repo), "scenario", "eval", "review",
                  "--case", "no-ts-case", "--memory-mode", "as_of_commit", ok=False)
 
         # Seed a recent fact (after 2020-01-01) and run as_of_commit at 2020-01-01 -> must NOT leak it!
@@ -316,7 +316,7 @@ class ReviewR4RegressionTests(unittest.TestCase):
         case_ts = dict(case_no_ts, id="ts-case", commit_time="2020-01-01T00:00:00+00:00")
         added = self.cli("--project-path", str(self.repo), "scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case_ts))
         self.assertTrue(added["case"]["commit_time"].endswith("Z"))
-        ev = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review",
+        ev = self.cli("--project-path", str(self.repo), "scenario", "eval", "review",
                       "--case", "ts-case", "--memory-mode", "as_of_commit")
         st = self.cli("--project-path", str(self.repo), "scenario", "status", ev["run_id"])
         ctx_step = next(s for s in st["steps"] if s["id"] == "context")
@@ -405,9 +405,9 @@ class ReviewR4RegressionTests(unittest.TestCase):
     # ---- CR-10, CR-16, CR-29: feedback --batch raw list, flag conflict, comma scope_paths, confirmed restore
 
     def test_feedback_batch_raw_list_conflict_and_comma_scope_paths(self):
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "One finding",
                      "data": {"findings": [{"file": "src/auth.py", "line": 4, "severity": "P1", "title": "Token check", "evidence": "return token.startswith('ok_')"}]},
@@ -456,11 +456,11 @@ class ReviewR4RegressionTests(unittest.TestCase):
             ],
         }
         self.cli("--project-path", str(self.repo), "scenario", "golden", "add", "--json", "-", stdin_text=json.dumps(case))
-        ev = self.cli("--project-path", str(self.repo), "scenario", "eval", "pre-commit-review", "--case", "wb-case", "--memory-mode", "clean")
+        ev = self.cli("--project-path", str(self.repo), "scenario", "eval", "review", "--input", "depth=fast", "--case", "wb-case", "--memory-mode", "clean")
         rid = ev["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim")
         # Single finding mentions 'verify_token' (contains substring 'tok', NOT whole word 'tok')!
-        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "Found one",
                      "data": {"findings": [
@@ -546,9 +546,9 @@ class ReviewR4RegressionTests(unittest.TestCase):
     def test_likely_fixed_chronological_and_p0_p1_only(self):
         # Run 1 (older, done): has a P2 nit finding that disappears in Run 2 -> marked likely_fixed on finding,
         # but open_blockers.likely_fixed MUST remain 0 because it is P2 (not P0/P1)!
-        r1 = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        r1 = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", r1, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", r1, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", r1, "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "R1 P2",
                      "data": {"findings": [{"file": "src/auth.py", "line": 4, "severity": "P2", "title": "Minor style issue", "evidence": "return token.startswith('ok_')"}]},
@@ -556,16 +556,16 @@ class ReviewR4RegressionTests(unittest.TestCase):
         self.cli("--project-path", str(self.repo), "scenario", "answer", r1, "decision", "fix_blockers")
 
         # Run 2 (newer, done): clean
-        r2 = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        r2 = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", r2, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", r2, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", r2, "fast_check", "--json", "-",
                  stdin_text=json.dumps({"status": "done", "summary": "R2 clean", "data": {"findings": []}}))
-        self.cli("--project-path", str(self.repo), "scenario", "answer", r2, "decision", "commit_as_is")
+        self.cli("--project-path", str(self.repo), "scenario", "answer", r2, "decision", "approve_as_is")
 
         # Run 3 (newest, STILL RUNNING / waiting on gate): has new P0 finding -> MUST NOT be marked likely_fixed by older done Run 2!
-        r3 = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        r3 = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", r3, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", r3, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", r3, "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "R3 new P0",
                      "data": {"findings": [{"file": "src/pay.py", "line": 4, "severity": "P0", "title": "New critical overdraft", "evidence": "return balance - amount"}]},
@@ -586,9 +586,9 @@ class ReviewR4RegressionTests(unittest.TestCase):
         import http.client
         import threading
         from richi import map_access
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim")
-        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "diff_check", "--json", "-",
+        self.cli("--project-path", str(self.repo), "scenario", "report", rid, "fast_check", "--json", "-",
                  stdin_text=json.dumps({
                      "status": "done", "summary": "Finding",
                      "data": {"findings": [{"file": "src/auth.py", "line": 4, "severity": "P1", "title": "Auth bug", "evidence": "return token.startswith('ok_')"}]},
@@ -641,7 +641,7 @@ class ReviewR4RegressionTests(unittest.TestCase):
         self.assertEqual(d404["code"], "not_found")
 
     def test_hooks_stop_check_project_path_and_eval_isolation(self):
-        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "pre-commit-review")["run_id"]
+        rid = self.cli("--project-path", str(self.repo), "scenario", "run", "review", "--input", "depth=fast")["run_id"]
         self.cli("--project-path", str(self.repo), "scenario", "next", rid, "--claim")
         hook = self.cli("--project-path", str(self.repo), "scenario", "hook", "stop")
         self.assertEqual(hook["decision"], "block")

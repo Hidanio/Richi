@@ -121,7 +121,7 @@ def _admission_conditions(step, context):
 def _execution_contract(step, context):
     """Bind the same parameter and check templates the scenario format validates."""
     params = dict(step.get("params", {}))
-    if step["type"] == "instruction":
+    if step["type"] in ("instruction", "storage"):
         params["text"] = scenario_runs.instruction_text(step, context["run_row"], context["definition"])
     checks = step.get("checks", [])
     fields = []
@@ -227,22 +227,17 @@ def fork_partition(definition, src_def, src_steps, source_run, from_step_id, api
 
     # A compiled block finalizes after its children. The children belong to the fork
     # even though they are DAG ancestors of the finalizer, including nested blocks.
-    owned = set()
-    pending = [from_step_id]
-    while pending:
-        sid = pending.pop()
-        if sid not in owned:
-            owned.add(sid)
-            pending.extend(by_def[sid].get("_block_steps", ()))
+    owned = {from_step_id} | scenario_compose.transitive_block_steps(by_def, from_step_id)
     src_by_def = {s["id"]: s for s in src_def["steps"]}
     contexts = None
     if fork_inputs is not None:
         old_inputs, new_inputs, latest_scope = fork_inputs
+        src_skips = tuple(scenario_runs.decode_run_meta(source_run).get("manual_skips") or ())
         contexts = (
             {"inputs": old_inputs, "definition": src_def, "definitions": src_by_def, "run_row": source_run,
-             "steps": scenario_runs._build_steps_context(src_steps, src_def)},
+             "steps": scenario_runs._build_steps_context(src_steps, src_def, manual_skips=src_skips)},
             {"inputs": new_inputs, "definition": definition, "definitions": by_def, "run_row": dict(source_run, scope=latest_scope),
-             "steps": scenario_runs._build_steps_context(src_steps, definition)},
+             "steps": scenario_runs._build_steps_context(src_steps, definition, manual_skips=src_skips)},
         )
     incompatible = {}
     for sid, spec in by_def.items():
@@ -309,6 +304,56 @@ def _legacy_target_results(run_row, definition, steps):
     return affected.intersection(row["step_id"] for row in steps if row["status"] == "done")
 
 
+def build_fork_run_meta(src_row, src_meta, src_def, src_steps, definition, from_step_id, frozen_ids, *,
+                        use_latest=False, source_retries=None):
+    """Assemble fork run metadata identically for preflight simulation and persisted `fork_run`."""
+    src_is_eval = (
+        scenario_format.row_opt(src_row, "run_kind") == "eval"
+        or src_meta.get("kind") == "eval"
+        or src_meta.get("case_id") is not None
+    )
+    fork_meta = {
+        "kind": "eval" if src_is_eval else "fork",
+        "forked": True,
+        "parent_run_id": src_row["id"],
+        "fork_from": from_step_id,
+        "use_latest": bool(use_latest),
+    }
+    if "definition_scope" in src_meta:
+        fork_meta["definition_scope"] = src_meta["definition_scope"]
+    frozen_set = set(frozen_ids)
+    retries = source_retries or {}
+    fork_meta["frozen_steps"] = list(frozen_ids)
+    fork_meta["failed_retries"] = {
+        skey: retries[skey]
+        for row in src_steps
+        for skey in (scenario_format.row_opt(row, "step_key") or scenario_format.row_opt(row, "step_id"),)
+        if scenario_format.row_opt(row, "step_id") in frozen_set and skey in retries
+    }
+    fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
+    src_manual_set = set(src_meta.get("manual_skips") or ())
+    inherited_skips = [
+        skey
+        for row in src_steps
+        for skey in (scenario_format.row_opt(row, "step_key") or scenario_format.row_opt(row, "step_id"),)
+        if scenario_format.row_opt(row, "step_id") in frozen_set and skey in src_manual_set
+    ]
+    if inherited_skips:
+        fork_meta["manual_skips"] = inherited_skips
+    inherited_worktree_steps = _legacy_target_results(src_row, src_def, src_steps) & frozen_set
+    if inherited_worktree_steps:
+        fork_meta["legacy_worktree_steps"] = sorted(inherited_worktree_steps)
+    for inherit_key in (
+        "memory_mode", "case_id", "case_scope", "case_project_id", "commit_time", "base_rev", "head_rev", "current_fp",
+    ):
+        if src_meta.get(inherit_key) is not None:
+            fork_meta[inherit_key] = src_meta[inherit_key]
+    src_task_id = scenario_format.row_opt(src_row, "user_task_id")
+    if not src_is_eval and src_task_id is not None:
+        fork_meta["user_task_id"] = src_task_id
+    return fork_meta
+
+
 def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=False, dry_run=False,
              checked_project=None, project_path=None, author=None, now_override=None, runtime_io=None):
     """Fork a scenario run from `from_step_id`, freezing compatible terminal non-descendant steps by DAG `needs`."""
@@ -327,7 +372,9 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         resolved = _resolve_safe(conn, api, src_row["scenario_id"], src_row["project_id"],
                                  scope=src_meta.get("definition_scope"))
         if resolved is None:
-            raise api.NotFoundError("Cannot resolve latest definition for scenario: " + src_row["scenario_id"])
+            retired = scenario_registry.RETIRED_BUILTINS.get(src_row["scenario_id"])
+            suffix = (" (" + retired["hint"] + ")") if retired else ""
+            raise api.NotFoundError("Cannot resolve latest definition for scenario: " + src_row["scenario_id"] + suffix)
         try:
             definition = scenarios.expand(
                 conn, resolved["definition"], project_id=src_row["project_id"], parent_scope=resolved["scope"],
@@ -412,35 +459,12 @@ def fork_run(conn, api, database, source_run_id, from_step_id, *, use_latest=Fal
         run_id = cand_id
     else:
         run_id = scenario_runs._next_run_id(conn, src_row["scenario_id"], at_dt)
-    src_is_eval = (src_row["run_kind"] == "eval") or src_meta.get("kind") == "eval" or src_meta.get("case_id") is not None
-    fork_meta = {
-        "kind": "eval" if src_is_eval else "fork",
-        "forked": True,
-        "parent_run_id": source_run_id,
-        "fork_from": from_step_id,
-        "use_latest": bool(use_latest),
-    }
-    if "definition_scope" in src_meta:
-        fork_meta["definition_scope"] = src_meta["definition_scope"]
     source_retries = scenario_runs.failed_retry_counts(conn, source_run_id, src_meta, src_steps)
+    fork_meta = build_fork_run_meta(
+        src_row, src_meta, src_def, src_steps, definition, from_step_id, frozen_ids,
+        use_latest=use_latest, source_retries=source_retries,
+    )
     frozen_set = set(frozen_ids)
-    fork_meta["frozen_steps"] = frozen_ids
-    fork_meta["failed_retries"] = {
-        row["step_key"]: source_retries[row["step_key"]]
-        for row in src_steps if row["step_id"] in frozen_set and row["step_key"] in source_retries
-    }
-    fork_meta["block_entries"] = scenario_compose.inherited_entries(src_meta, definition, src_def, frozen_ids)
-    inherited_worktree_steps = _legacy_target_results(src_row, src_def, src_steps) & frozen_set
-    if inherited_worktree_steps:
-        fork_meta["legacy_worktree_steps"] = sorted(inherited_worktree_steps)
-    # Preserve eval memory isolation and fixed-commit pins if forking from an eval run
-    for inherit_key in (
-        "memory_mode", "case_id", "case_scope", "case_project_id", "commit_time", "base_rev", "head_rev", "current_fp",
-    ):
-        if src_meta.get(inherit_key) is not None:
-            fork_meta[inherit_key] = src_meta[inherit_key]
-    if not src_is_eval and src_row["user_task_id"] is not None:
-        fork_meta["user_task_id"] = src_row["user_task_id"]
     fork_rk, fork_parent, fork_step, fork_user_task_id, fork_meta_json = scenario_runs.split_run_meta(fork_meta)
     conn.execute(
         "INSERT INTO scenario_runs(id, scenario_id, scope, project_id, scenario_version, scenario_sha256, "
@@ -860,11 +884,11 @@ def export_scenario(conn, api, scenario_id, *, project_id=None, scope=None, chec
     else:
         rec = _resolve_safe(conn, api, scenario_id, eff_project)
     if rec is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id)
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     defn = rec["definition"]
     sha = scenario_format.digest(defn)
     ref_blocks, missing_blocks = scenario_compose.inspect_references(
-        defn, lambda sid, scope=None: scenarios.resolve(conn, sid, eff_project, scope=scope)
+        defn, lambda sid, scope=None: scenarios.resolve(conn, sid, eff_project, scope=scope, include_retired_builtin=True)
     )
     out = {
         "view": "scenario-export",
@@ -908,10 +932,29 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     tkey = _trust_key(eff_project, sha)
     already_trusted = _is_trusted(conn, eff_project, sha)
     existing_key = scenarios.storage_key(scope, defn["id"], eff_project)
+    existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
+    prior_def = scenarios.stored_definition(existing_key, existing_row[0]) if existing_row is not None else None
+    prior_triples = set(scenarios.iter_subscenario_triples(prior_def))
+    retired_refs = scenarios.find_retired_block_refs(
+        conn, eff_project, defn, prior_definition=prior_def if replace else None
+    )
+    if retired_refs and prior_triples and not replace:
+        retired_refs = [
+            dict(r, grandfathered_on_replace=((r["step_id"], r["scope"], r["scenario"]) in prior_triples))
+            for r in retired_refs
+        ]
+    retired_warnings = [
+        f"Step '{r['step_id']}' references retired built-in '{r['scenario']}': {r['hint']}"
+        + (
+            " (grandfathered if imported with --replace)"
+            if r.get("grandfathered_on_replace")
+            else " (new references are rejected on save; update the step before importing)"
+        )
+        for r in retired_refs
+    ]
 
     if inspect:
-        existing_exists = conn.execute("SELECT 1 FROM metadata WHERE key = ?", (existing_key,)).fetchone() is not None
-        return {
+        out_inspect = {
             "view": "scenario-import",
             "status": "inspect",
             "id": defn["id"],
@@ -920,9 +963,13 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
             "sha256": sha,
             "requires_trust": bool(sec["requires_trust"]),
             "already_trusted": bool(already_trusted),
-            "exists": bool(existing_exists),
+            "exists": existing_row is not None,
             "security_summary": sec,
         }
+        if retired_refs:
+            out_inspect["retired_subscenarios"] = retired_refs
+            out_inspect["warnings"] = retired_warnings
+        return out_inspect
 
     # Always verify an explicitly supplied --trust-sha256 pin even if already trusted or trust-exempt.
     if trust_sha256 is not None:
@@ -936,6 +983,7 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
     should_record_trust = False
     if sec["requires_trust"] and not already_trusted:
         if trust_sha256 is None:
+            extra_trust = {"retired_subscenarios": retired_refs, "warnings": retired_warnings} if retired_refs else {}
             raise scenario_runs._failure(
                 api,
                 f"Scenario '{defn['id']}' requires explicit SHA-256 trust; inspect security_summary and re-run with --trust-sha256 {sha}",
@@ -948,10 +996,9 @@ def import_scenario(conn, api, raw_definition, *, scope="project", project_id=No
                 sha256=sha,
                 security_summary=sec,
                 note="Review security_summary and re-run with --trust-sha256 " + sha,
+                **extra_trust,
             )
         should_record_trust = True
-
-    existing_row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE key = ?", (existing_key,)).fetchone()
     if existing_row is not None:
         if not replace:
             raise scenario_runs._failure(
@@ -1716,7 +1763,7 @@ def eval_start(conn, api, database, scenario_id, case_id, *, memory_mode="clean"
 
     resolved = _resolve_safe(conn, api, scenario_id, eff_project)
     if resolved is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id)
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     try:
         extra = scenarios.parse_input_options(resolved["definition"], raw_inputs, inputs_json)
         eval_inputs = bind_eval_inputs(resolved["definition"], case, extra)

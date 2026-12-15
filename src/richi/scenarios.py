@@ -120,6 +120,16 @@ def _stored_version(raw):
     return recovery_version(raw)
 
 
+def stored_definition(key, raw):
+    """Return normalized `definition` dict if `(key, raw)` decodes cleanly via `_decode`, else `None`."""
+    if not isinstance(key, str):
+        return None
+    try:
+        return _decode(key, raw)["definition"]
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
 def _optional_utf8_text(value, name):
     if value is None:
         return None
@@ -518,14 +528,31 @@ def _resolution_order(project_id, scope):
     return ([("project", project_id)] if project_id else []) + [("global", None), ("builtin", None)]
 
 
-def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=True):
+def resolve(conn, scenario_id, project_id=None, *, scope=None, include_builtin=True, include_retired_builtin=False):
     """Resolve one scenario by ID: project -> global -> built-in (or exact scope when requested)."""
     if not isinstance(scenario_id, str) or not scenario_format.SCENARIO_ID.fullmatch(scenario_id):
         raise ValueError(scenario_format.SCENARIO_ID_HELP)
     for candidate_scope, candidate_project in _resolution_order(project_id, scope):
         if candidate_scope == "builtin":
             if include_builtin or scope == "builtin":
-                return builtin_templates().get(scenario_id)
+                found = builtin_templates().get(scenario_id)
+                if found is not None:
+                    return found
+                if include_retired_builtin:
+                    retired = scenario_registry.RETIRED_BUILTINS.get(scenario_id)
+                    if retired and "legacy_definition" in retired:
+                        leg_def = scenario_format.normalize(retired["legacy_definition"])
+                        return {
+                            "id": scenario_id,
+                            "scope": "builtin",
+                            "project_id": None,
+                            "version": 1,
+                            "sha256": scenario_format.digest(leg_def),
+                            "definition": leg_def,
+                            "retired": True,
+                            "hint": retired["hint"],
+                        }
+                return None
             continue
         key = storage_key(candidate_scope, scenario_id, candidate_project)
         row = conn.execute("SELECT CAST(value AS BLOB) FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
@@ -613,7 +640,7 @@ def expand(conn, definition, *, project_id=None, parent_scope=None, eval_case=No
     """Expand nested `type: 'scenario'` building blocks against the workspace/project store."""
     return scenario_compose.expand_definition(
         definition,
-        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope, include_retired_builtin=True),
         parent_scope=parent_scope,
         project_id=project_id,
         eval_case=eval_case,
@@ -631,7 +658,7 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     detected = _resolve_agent(agent, settings)
     installed_by_agent = {}
 
@@ -654,7 +681,7 @@ def show(conn, api, scenario_id, *, project_id=None, scope=None, agent=None, set
                     missing_skills.append({"step": step["id"], "agent": target_agent, "skill": chosen})
     ref_blocks, missing_blocks = scenario_compose.inspect_references(
         record["definition"],
-        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope),
+        lambda sid, scope=None: resolve(conn, sid, project_id, scope=scope, include_retired_builtin=True),
     )
     result = dict(record)
     result["view"] = "scenario"
@@ -801,7 +828,7 @@ def plan(conn, api, scenario_id, *, project_id=None, project_path=None, scope=No
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if record is None:
-        raise api.NotFoundError("Unknown scenario: " + scenario_id + "; see scenario list or scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(scenario_id))
     raw_definition = record["definition"]
     try:
         definition = expand(conn, raw_definition, project_id=project_id, parent_scope=record["scope"])
@@ -1410,6 +1437,9 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
     """Check outgoing contracts and newly visible secret bindings before committing a change."""
     stored, _, _ = scan(conn)
     catalog = {}
+    for rid, rinfo in scenario_registry.RETIRED_BUILTINS.items():
+        if "legacy_definition" in rinfo:
+            catalog.setdefault(rid, {})[("builtin", None)] = scenario_format.normalize(rinfo["legacy_definition"])
     for rec in [*builtin_templates().values(), *stored]:
         catalog.setdefault(rec["id"], {})[(rec["scope"], rec["project_id"])] = rec["definition"]
 
@@ -1443,6 +1473,62 @@ def _validate_block_change(conn, api, scope, project_id, scenario_id, definition
                         )
                     except (scenario_format.FormatError, templating.TemplateError) as exc:
                         raise _failure(api, f"Scenario '{caller_id}': {exc}", "invalid_scenario") from exc
+
+
+def iter_subscenario_triples(definition):
+    """Yield validated `(step_id, scope, scenario_id)` triples from a normalized or raw definition dict."""
+    if not isinstance(definition, dict):
+        return
+    steps = definition.get("steps")
+    if not isinstance(steps, (list, tuple)):
+        return
+    for st in steps:
+        if not isinstance(st, dict) or st.get("type") != "scenario":
+            continue
+        step_id = st.get("id")
+        params = st.get("params")
+        if not isinstance(step_id, str) or not isinstance(params, dict):
+            continue
+        req_scope = params.get("scope")
+        target_id = params.get("scenario")
+        if (req_scope is None or isinstance(req_scope, str)) and isinstance(target_id, str):
+            yield (step_id, req_scope, target_id)
+
+
+def find_retired_block_refs(conn, project_id, definition, *, prior_definition=None):
+    """Return unshadowed retired built-in `type: 'scenario'` step references not grandfathered by `prior_definition`."""
+    prior_refs = set(iter_subscenario_triples(prior_definition))
+    found = []
+    for step_id, req_scope, target_id in iter_subscenario_triples(definition):
+        if (step_id, req_scope, target_id) in prior_refs:
+            continue
+        retired = scenario_registry.RETIRED_BUILTINS.get(target_id)
+        if not retired or req_scope not in (None, "builtin"):
+            continue
+        if req_scope is None and conn is not None:
+            keys = scenario_registry.scenario_storage_keys(target_id, project_id)
+            marks = ",".join("?" for _ in keys)
+            if conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key IN (" + marks + ") LIMIT 1", keys).fetchone() is not None:
+                continue
+        found.append({
+            "step_id": step_id,
+            "scenario": target_id,
+            "scope": req_scope,
+            "replacement": retired["replacement"],
+            "hint": retired["hint"],
+        })
+    return found
+
+
+def _reject_new_retired_block_refs(conn, api, project_id, definition, *, prior_definition=None):
+    found = find_retired_block_refs(conn, project_id, definition, prior_definition=prior_definition)
+    if found:
+        first = found[0]
+        raise _failure(
+            api,
+            f"Step '{first['step_id']}' references retired built-in '{first['scenario']}': {first['hint']}",
+            "invalid_scenario",
+        )
 
 
 def change(conn, request, api, *, checked_project=None, author=None):
@@ -1488,6 +1574,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         existing = conn.execute("SELECT 1 FROM metadata WHERE 1=1 AND key = ?", (key,)).fetchone()
         if existing is not None:
             raise _failure(api, "Scenario %s already exists in %s scope" % (scenario_id, scope), "conflict")
+        _reject_new_retired_block_refs(conn, api, project_id, definition)
         _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api)
         record = {
@@ -1539,6 +1626,7 @@ def change(conn, request, api, *, checked_project=None, author=None):
         new_source = current["source"] if "source" not in request else _source(request.get("source"), api)
         if definition == current["definition"] and new_source == current["source"]:
             return {"status": "unchanged", "scenario": current}
+        _reject_new_retired_block_refs(conn, api, project_id, definition, prior_definition=current["definition"])
         _validate_block_change(conn, api, scope, project_id, scenario_id, definition)
         at = _change_time(conn, api, previous=current["updated_at"])
         updated = {
@@ -1595,7 +1683,7 @@ def copy_template(conn, api, template_id, *, new_id=None, scope="global", projec
     except ValueError as exc:
         raise _failure(api, str(exc), "invalid_scenario") from exc
     if source is None:
-        raise api.NotFoundError("Unknown scenario or template: " + template_id + "; see scenario templates")
+        raise api.NotFoundError(scenario_registry.unknown_scenario_message(template_id))
     definition = json.loads(json.dumps(source["definition"]))
     if new_id is not None:
         definition["id"] = new_id

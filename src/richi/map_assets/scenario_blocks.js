@@ -408,7 +408,12 @@
     const sid=String(scenarioId||'').trim();
     if(!sid)return null;
     const {stored,builtins}=allScenarioCatalogEntries();
-    if(reqScope==='builtin')return builtins.find(x=>x.id===sid)||null;
+    const retiredMap=typeof scenariosState!=='undefined'?scenariosState?.data?.platform?.retired_builtins:null;
+    const retiredHit=()=>{
+      const r=retiredMap&&retiredMap[sid];
+      return r&&r.legacy_definition?{id:sid,scope:'builtin',builtin:true,retired:true,hint:r.hint||'',definition:r.legacy_definition}:null;
+    };
+    if(reqScope==='builtin')return builtins.find(x=>x.id===sid)||retiredHit();
     if(reqScope==='global')return stored.find(x=>x.id===sid&&x.scope==='global')||null;
     const effScope=contextScope||(scenariosState.scope.startsWith('project:')?'project':'global');
     const effProj=effScope==='project'?(contextProject||(scenariosState.scope.startsWith('project:')?scenariosState.scope.slice(8):'')):'';
@@ -420,7 +425,7 @@
       const projHit=stored.find(x=>x.id===sid&&x.scope==='project'&&x.project_id===effProj);
       if(projHit)return projHit;
     }
-    return stored.find(x=>x.id===sid&&x.scope==='global')||builtins.find(x=>x.id===sid)||null;
+    return stored.find(x=>x.id===sid&&x.scope==='global')||builtins.find(x=>x.id===sid)||retiredHit();
   }
   function downloadTextFile(filename,content){
     const blob=new Blob([content],{type:'application/json;charset=utf-8'});
@@ -565,6 +570,7 @@
         const targetId=idInp.value.trim()||res.definition.id;
         const existing=findExisting(targetId,scopeSel.value);
         replaceLbl.hidden=!existing;
+        if(!existing)replaceCb.checked=false;
         const surf=res.surface,def=res.definition;
         catFieldWrap.hidden=blockTagCb.checked||scenarioIsBlock(def);
         previewBox.hidden=false;
@@ -583,6 +589,27 @@
         if(surf.subScenarios.length){
           appendSurfaceDetail(previewBox,'Вложенные кубики / сценарии ('+surf.subScenarios.length+'):',
             surf.subScenarios.map(s=>'['+s.stepId+'] '+s.scenario+(s.scope?' (scope: '+s.scope+')':'')+'\n'+JSON.stringify(s.inputs,null,2)));
+          const rMap=scenariosState?.data?.platform?.retired_builtins;
+          const ctxIsProj=scopeSel.value.startsWith('project:');
+          const ctxScope=ctxIsProj?'project':'global',ctxProj=ctxIsProj?scopeSel.value.slice(8):'';
+          const priorSet=new Set(
+            (existing&&replaceCb.checked?list(existing.definition?.steps):[])
+              .filter(st=>st&&st.type==='scenario')
+              .map(st=>st.id+'::'+(st.params?.scope||'')+'::'+(st.params?.scenario||''))
+          );
+          const retiredSubNotes=[];
+          for(const s of surf.subScenarios){
+            if(priorSet.has(s.stepId+'::'+(s.scope||'')+'::'+s.scenario))continue;
+            const rec=resolveScenarioTargetRecord(s.scenario,s.scope||'',ctxScope,ctxProj);
+            if(rec?.retired){
+              retiredSubNotes.push('«'+s.stepId+'» → '+s.scenario+': '+(rec.hint||'выведен из библиотеки'));
+            }else if(!rec&&(!s.scope||s.scope==='builtin')&&rMap?.[s.scenario]){
+              retiredSubNotes.push('«'+s.stepId+'» → '+s.scenario+': '+(rMap[s.scenario].hint||'выведен из библиотеки'));
+            }
+          }
+          if(retiredSubNotes.length){
+            toolWarning(previewBox,'Пакет ссылается на выведенный из библиотеки встроенный шаблон ('+retiredSubNotes.join('; ')+'). Сохранение нового определения будет отклонено — нажмите «Открыть в конструкторе» ниже, чтобы развернуть кубик или заменить шаг.');
+          }
         }
         if(surf.commands.length){
           appendSurfaceDetail(previewBox,'Консольные команды ('+surf.commands.length+', без сокращений):',
@@ -632,6 +659,7 @@
     ta.addEventListener('input',()=>{trustAckCb.checked=false;refreshPreview();});
     idInp.addEventListener('input',()=>{idManuallyEdited=true;refreshPreview();});
     scopeSel.addEventListener('change',refreshPreview);
+    replaceCb.addEventListener('change',refreshPreview);
     catSel.addEventListener('change',refreshPreview);
     blockTagCb.addEventListener('change',()=>{catFieldWrap.hidden=blockTagCb.checked;refreshPreview();});
 
@@ -649,8 +677,10 @@
       refreshPreview();
       const def=buildEditedDef();
       if(!def)return;
+      const isProj=scopeSel.value.startsWith('project:'),pid=isProj?scopeSel.value.slice(8):'';
+      const existing=replaceCb.checked?findExisting(def.id,scopeSel.value):null;
       dialog.close();
-      openScenarioEditorWithDraft(def,{scope:scopeSel.value.startsWith('project:')?'project':'global',project_id:scopeSel.value.startsWith('project:')?scopeSel.value.slice(8):'',returnSubtab:defaultAsBlock?'blocks':'definitions'});
+      openScenarioEditorWithDraft(def,{scope:isProj?'project':'global',project_id:pid,existing,returnSubtab:defaultAsBlock?'blocks':'definitions'});
     });
     const submit=make('button','scn-btn-primary',rulesState.editing?'Импортировать и сохранить':'Показать команду CLI');
     submit.type='submit';
@@ -711,28 +741,36 @@
     dialog.showModal();
   }
   function openScenarioEditorWithDraft(def,opts={}){
-    const clean=scenarioClone(def);
-    if(!clean.inputs||typeof clean.inputs!=='object')clean.inputs={};
-    if(!Array.isArray(clean.tags))clean.tags=[];
-    ensureDraftPositions(clean);
-    const scope=opts.scope||'global',projectId=opts.project_id||'';
+    const prep=raw=>{
+      const d=scenarioNormalizeDraft(scenarioClone(raw));
+      if(!d.inputs||typeof d.inputs!=='object')d.inputs={};
+      if(!Array.isArray(d.tags))d.tags=[];
+      ensureDraftPositions(d);
+      return d;
+    };
+    const existing=opts.existing||null;
+    const clean=prep(def);
+    if(existing)clean.id=existing.id;
+    const baseDef=existing?prep(existing.definition):scenarioClone(clean);
+    const scope=existing?existing.scope:(opts.scope||'global');
+    const projectId=existing?(existing.project_id||''):(opts.project_id||'');
     scenariosState.editing={
-      mode:'add',
-      fromCopy:true,
+      mode:existing?'update':'add',
+      fromCopy:!existing,
       returnSubtab:opts.returnSubtab||(scenarioIsBlock(clean)?'blocks':'definitions'),
-      idTouched:Boolean(clean.id),
-      baselineIdTouched:Boolean(clean.id),
+      idTouched:existing?true:Boolean(clean.id),
+      baselineIdTouched:existing?true:Boolean(clean.id),
       invalidFields:new Map(),
-      original:null,
+      original:existing,
       scope,
       project_id:projectId,
-      expected_updated_at:null,
+      expected_updated_at:existing?(existing.updated_at||null):null,
       draft:clean,
-      baseline:scenarioClone(clean),
+      baseline:baseDef,
       baselineScope:scope,
       baselineProject:projectId,
       undoStack:[],
-      dirty:true,
+      dirty:existing?scenarioDraftChanged(clean,baseDef):true,
     };
     scenariosState.selectedStepId=clean.steps[0]?.id||'';
     scenariosState.saveError='';scenariosState.commandText='';scenariosState.showJson=false;
@@ -985,9 +1023,15 @@
       syncExtractionPreview();
       if(!currentExtract)return;
       const bDef=currentExtract.blockDef;
-      const vErr=scenarioValidateDraft(bDef);
-      if(vErr){problem(vErr);return;}
       const isProj=scopeSel.value.startsWith('project:'),pid=isProj?scopeSel.value.slice(8):'';
+      const vErr=scenarioValidateDraft(bDef,{
+        scope:isProj?'project':'global',
+        projectId:pid,
+        knownScenarios:allScenarioCatalogEntries().all,
+        retiredBuiltins:scenariosState.data?.platform?.retired_builtins||null,
+        priorDefinition:null,
+      });
+      if(vErr){problem(vErr);return;}
       if(ed.scope==='global'&&isProj&&replaceCb.checked){
         problem('Глобальный сценарий не может ссылаться на проектный кубик — выберите глобальную область для кубика или снимите галочку замены.');
         return;
@@ -1102,11 +1146,20 @@
     const targetRec=resolveScenarioTargetRecord(p.scenario,p.scope||'',ed.scope,ed.project_id);
     if(!targetRec){
       if(p.scenario){
-        toolWarning(box,'Кубик или сценарий «'+p.scenario+'» пока не найден в текущем workspace. Импортируйте его на вкладке «Кубики» или выберите существующий выше.');
+        const rMap=scenariosState?.data?.platform?.retired_builtins;
+        const rInfo=(!p.scope||p.scope==='builtin')&&rMap?rMap[p.scenario]:null;
+        if(rInfo){
+          toolWarning(box,'Встроенный сценарий «'+p.scenario+'» выведен из библиотеки: '+(rInfo.hint||'выберите актуальный шаблон выше.'));
+        }else{
+          toolWarning(box,'Кубик или сценарий «'+p.scenario+'» пока не найден в текущем workspace. Импортируйте его на вкладке «Кубики» или выберите существующий выше.');
+        }
       }
       return;
     }
 
+    if(targetRec.retired){
+      toolWarning(box,'Кубик «'+targetRec.id+'» выведен из встроенной библиотеки: '+(targetRec.hint||'разверните его в обычные шаги на холсте кнопкой ниже.'));
+    }
     const tDef=targetRec.definition||{};
     const tInputs=Object.entries(tDef.inputs||{});
     if(tInputs.length){
@@ -1190,12 +1243,14 @@
         scenariosState.saveError=err.message;renderScenarios();
       }
     },'small primary'));
-    pActs.append(toolButton(targetRec.builtin?'Открыть копию кубика':'Редактировать сам кубик',()=>{
-      confirmLeaveScenarioEditor(()=>{
-        if(targetRec.builtin)openScenarioEditor({copyFrom:targetRec,returnSubtab:'blocks'});
-        else openScenarioEditor({record:targetRec,returnSubtab:'blocks'});
-      },'открыть кубик');
-    },'small'));
+    if(!targetRec.retired){
+      pActs.append(toolButton(targetRec.builtin?'Открыть копию кубика':'Редактировать сам кубик',()=>{
+        confirmLeaveScenarioEditor(()=>{
+          if(targetRec.builtin)openScenarioEditor({copyFrom:targetRec,returnSubtab:'blocks'});
+          else openScenarioEditor({record:targetRec,returnSubtab:'blocks'});
+        },'открыть кубик');
+      },'small'));
+    }
     previewCard.append(pActs);
     box.append(previewCard);
   }

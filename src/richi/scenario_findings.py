@@ -1029,6 +1029,34 @@ def resolve_brief_git_spec(repo_path, inputs=None, run_meta=None):
             head_sha = _resolve_commit_quiet(root, "HEAD")
             trunks = ("main", "master", "origin/main", "origin/master")
 
+            def _single_ref_spec(ref_str, t_sha):
+                if ref_str == "HEAD" and head_sha:
+                    wt_files = _list_changed_paths_quiet(root, head_sha, None, True)
+                    if wt_files:
+                        return {
+                            "base": head_sha, "target": None, "worktree": True, "repo": str(root),
+                            "changed_files": wt_files,
+                        }
+                for tr in trunks:
+                    tr_sha = _resolve_commit_quiet(root, tr)
+                    if tr_sha and tr_sha != t_sha:
+                        mb = _merge_base_quiet(root, tr_sha, t_sha) or tr_sha
+                        if mb != t_sha:
+                            return {
+                                "base": mb, "target": t_sha, "worktree": False, "repo": str(root),
+                                "changed_files": _list_changed_paths_quiet(root, mb, t_sha, False),
+                            }
+                p_sha = _resolve_commit_quiet(root, t_sha + "~1")
+                if p_sha:
+                    return {
+                        "base": p_sha, "target": t_sha, "worktree": False, "repo": str(root),
+                        "changed_files": _list_changed_paths_quiet(root, p_sha, t_sha, False),
+                    }
+                return {
+                    "base": t_sha, "target": t_sha, "worktree": False, "repo": str(root),
+                    "changed_files": [],
+                }
+
             raw_target = inputs.get("target")
             if isinstance(raw_target, str) and raw_target.strip():
                 rt = raw_target.strip()
@@ -1053,15 +1081,7 @@ def resolve_brief_git_spec(repo_path, inputs=None, run_meta=None):
                 elif rt != "HEAD":
                     t_sha = _resolve_commit_quiet(root, rt)
                     if t_sha:
-                        for tr in trunks:
-                            tr_sha = _resolve_commit_quiet(root, tr)
-                            if tr_sha and tr_sha != t_sha:
-                                mb = _merge_base_quiet(root, tr_sha, t_sha) or tr_sha
-                                if mb != t_sha:
-                                    return {
-                                        "base": mb, "target": t_sha, "worktree": False, "repo": str(root),
-                                        "changed_files": _list_changed_paths_quiet(root, mb, t_sha, False),
-                                    }
+                        return _single_ref_spec(rt, t_sha)
 
             raw_branch = inputs.get("branch")
             if isinstance(raw_branch, str) and raw_branch.strip():
@@ -1084,43 +1104,48 @@ def resolve_brief_git_spec(repo_path, inputs=None, run_meta=None):
                                 "changed_files": _list_changed_paths_quiet(root, mb, t_sha, False),
                             }
                     else:
-                        if br == "HEAD" and head_sha:
-                            wt_files = _list_changed_paths_quiet(root, head_sha, None, True)
-                            if wt_files:
-                                return {
-                                    "base": head_sha, "target": None, "worktree": True, "repo": str(root),
-                                    "changed_files": wt_files,
-                                }
-                        for tr in trunks:
-                            tr_sha = _resolve_commit_quiet(root, tr)
-                            if tr_sha and tr_sha != t_sha:
-                                mb = _merge_base_quiet(root, tr_sha, t_sha) or tr_sha
-                                if mb != t_sha:
-                                    return {
-                                        "base": mb, "target": t_sha, "worktree": False, "repo": str(root),
-                                        "changed_files": _list_changed_paths_quiet(root, mb, t_sha, False),
-                                    }
-                        p_sha = _resolve_commit_quiet(root, t_sha + "~1")
-                        if p_sha:
-                            return {
-                                "base": p_sha, "target": t_sha, "worktree": False, "repo": str(root),
-                                "changed_files": _list_changed_paths_quiet(root, p_sha, t_sha, False),
-                            }
+                        return _single_ref_spec(br, t_sha)
 
             raw_since = inputs.get("since_ref")
-            if isinstance(raw_since, str) and raw_since.strip() and head_sha:
-                b_sha = _resolve_commit_quiet(root, raw_since.strip())
-                if b_sha is None:
-                    roots_out, r_rc = git_evidence._git(root, ["rev-list", "--max-parents=0", head_sha], allowed=(0, 1))
-                    if r_rc == 0 and roots_out.strip():
-                        first_root = (roots_out.decode("ascii", errors="replace") if isinstance(roots_out, bytes) else roots_out).splitlines()[0].strip()
-                        if re.fullmatch(r"[0-9a-fA-F]{40,64}", first_root):
-                            b_sha = first_root
-                if b_sha:
-                    return {
-                        "base": b_sha, "target": head_sha, "worktree": False, "repo": str(root),
-                        "changed_files": _list_changed_paths_quiet(root, b_sha, head_sha, False),
-                    }
+            if isinstance(raw_since, str) and raw_since.strip():
+                raw_until = inputs.get("until_ref")
+                if isinstance(raw_until, str) and raw_until.strip():
+                    until_sha = _resolve_commit_quiet(root, raw_until.strip())
+                    if not until_sha:
+                        return None
+                else:
+                    until_sha = head_sha
+                if not until_sha:
+                    return None
+                rs = raw_since.strip()
+                b_sha = None
+                if rs == "auto":
+                    for desc_target in (until_sha, until_sha + "~1"):
+                        if desc_target.endswith("~1") and not _resolve_commit_quiet(root, desc_target):
+                            break
+                        d_out, d_rc = git_evidence._git(
+                            root, ["describe", "--tags", "--abbrev=0", desc_target], allowed=(0, 1, 128)
+                        )
+                        if d_rc == 0 and d_out.strip():
+                            tag_name = (d_out.decode("utf-8", errors="replace") if isinstance(d_out, bytes) else d_out).splitlines()[0].strip()
+                            cand_sha = _resolve_commit_quiet(root, tag_name)
+                            if cand_sha and cand_sha != until_sha:
+                                b_sha = cand_sha
+                                break
+                    if b_sha is None:
+                        roots_out, r_rc = git_evidence._git(root, ["rev-list", "--max-parents=0", until_sha], allowed=(0, 1))
+                        if r_rc == 0 and roots_out.strip():
+                            first_root = (roots_out.decode("ascii", errors="replace") if isinstance(roots_out, bytes) else roots_out).splitlines()[0].strip()
+                            if re.fullmatch(r"[0-9a-fA-F]{40,64}", first_root):
+                                b_sha = first_root
+                else:
+                    b_sha = _resolve_commit_quiet(root, rs)
+                if not b_sha:
+                    return None
+                return {
+                    "base": b_sha, "target": until_sha, "worktree": False, "repo": str(root),
+                    "changed_files": _list_changed_paths_quiet(root, b_sha, until_sha, False),
+                }
 
             if head_sha:
                 wt_files = _list_changed_paths_quiet(root, head_sha, None, True)
@@ -1208,7 +1233,8 @@ def _extract_run_findings(defn, step_rows):
             continue
         sid = row["step_id"]
         spec = by_def.get(sid) or {}
-        if spec.get("type") == "scenario":
+        active_paths, can_disprove, declares_disproved = _step_finding_contract(spec)
+        if not active_paths and not can_disprove:
             continue
         matrix_label = ""
         if row["matrix_json"]:
@@ -1220,12 +1246,12 @@ def _extract_run_findings(defn, step_rows):
                 pass
         matrix_mode = spec.get("matrix_mode") or "orthogonal"
 
-        d_list = data.get("disproved")
-        if isinstance(d_list, list):
+        d_list = data.get("disproved") if can_disprove else None
+        if isinstance(d_list, list) and (not d_list or any(_is_finding_dict(it) for it in d_list)):
             critic_step_ids.add(sid)
             per_step_disproved.setdefault(sid, [])
             for item in d_list:
-                if not isinstance(item, dict):
+                if not _is_finding_dict(item):
                     continue
                 per_step_disproved[sid].append({
                     "file": item.get("file", ""),
@@ -1241,19 +1267,15 @@ def _extract_run_findings(defn, step_rows):
                     "matrix_mode": "orthogonal",
                 })
 
-        candidate_paths = ["findings"]
-        for chk in spec.get("checks") or ():
-            if chk.get("kind") == "findings_grounded":
-                p = chk.get("path") or "findings"
-                if p != "disproved" and p not in candidate_paths:
-                    candidate_paths.append(p)
-        for f_path in candidate_paths:
+        for f_path in active_paths:
             found_f, f_list = _lookup_dotted_dict(data, f_path)
-            if not found_f or not isinstance(f_list, list):
+            if not found_f or not isinstance(f_list, list) or (f_list and not any(_is_finding_dict(it) for it in f_list)):
                 continue
+            if declares_disproved:
+                critic_step_ids.add(sid)
             per_step_active.setdefault(sid, [])
             for item in f_list:
-                if not isinstance(item, dict):
+                if not _is_finding_dict(item):
                     continue
                 if item.get("status") == "disproved":
                     critic_step_ids.add(sid)
@@ -1313,6 +1335,28 @@ def _extract_run_findings(defn, step_rows):
     all_disproved_raw = []
     for items in per_step_disproved.values():
         all_disproved_raw.extend(items)
+    if all_disproved_raw and terminal_active_raw:
+        # A later debate step may overrule an earlier critic's disproof and confirm the issue.
+        def _exact_sig(item):
+            return (
+                _normalize_file(item.get("file") or ""),
+                item.get("line"),
+                " ".join(str(item.get("title") or "").strip().lower().split()),
+            )
+
+        def _overturns(active, disp):
+            if disp.get("step_id") not in ancestry.get(active.get("step_id"), ()) or not findings_similar(active, disp):
+                return False
+            kept_siblings = per_step_active.get(disp.get("step_id"), ())
+            disp_sig = _exact_sig(disp)
+            if _exact_sig(active) == disp_sig and all(_exact_sig(kept) != disp_sig for kept in kept_siblings):
+                return True
+            return not any(findings_similar(active, kept) for kept in kept_siblings)
+
+        all_disproved_raw = [
+            disp for disp in all_disproved_raw
+            if not any(_overturns(active, disp) for active in terminal_active_raw)
+        ]
 
     terminal_deduped = dedupe_findings(terminal_active_raw, replicated_totals=replicated_totals)
     disproved_deduped = dedupe_findings(all_disproved_raw, replicated_totals=replicated_totals)
@@ -1416,7 +1460,19 @@ def _extract_run_findings(defn, step_rows):
         }
         critic_active_raw = [it for cid in terminal_critics for it in per_step_active.get(cid, ())]
         critic_survived = len(dedupe_findings(critic_active_raw, replicated_totals=replicated_totals)) if critic_active_raw else 0
-        disprove_candidates = max(upstream_cnt, critic_survived + disprove_removed)
+        critic_descendants = {sid for sid, anc in ancestry.items() if anc & critic_step_ids}
+        uncritiqued_emitting = done_emitting - (critic_step_ids | critic_ancestors | critic_descendants)
+        adjudicated_terminal = []
+        for tf in terminal_deduped:
+            tf_steps = {sk.split(".", 1)[0] for sk in (tf.get("source_steps") or ()) if sk}
+            if tf.get("step_id"):
+                tf_steps.add(tf["step_id"])
+            if (tf_steps & (critic_step_ids | critic_ancestors)) or (
+                (tf_steps & critic_descendants) and not (tf_steps & uncritiqued_emitting)
+            ):
+                adjudicated_terminal.append(tf)
+        survived_cnt = max(critic_survived, len(adjudicated_terminal))
+        disprove_candidates = max(upstream_cnt, survived_cnt + disprove_removed)
 
     combined = terminal_deduped + disproved_deduped
     combined.sort(key=lambda x: (
@@ -1435,38 +1491,196 @@ def _extract_run_findings(defn, step_rows):
     }
 
 
-def remediated_files_by_step(defn, step_rows):
+def _lookup_dotted_field(obj, dotted):
+    cur = obj
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False, None
+        cur = cur[part]
+    return True, cur
+
+
+def _is_finding_dict(item):
+    return isinstance(item, dict) and ("file" in item or "title" in item)
+
+
+def _step_finding_contract(spec):
+    """Return `(active_paths, can_disprove, declares_disproved)` for a step specification."""
+    if not isinstance(spec, dict):
+        return ("findings",), True, False
+    stype = spec.get("type")
+    if stype is not None and stype not in ("instruction", "skill", "command", "storage"):
+        return (), False, False
+    out_data = (spec.get("outputs") or {}).get("data")
+    has_out_schema = isinstance(out_data, dict) and bool(out_data)
+    f_spec = out_data.get("findings") if has_out_schema else None
+    d_spec = out_data.get("disproved") if has_out_schema else None
+    findings_is_list = isinstance(f_spec, dict) and f_spec.get("type") == "list"
+    disproved_is_list = isinstance(d_spec, dict) and d_spec.get("type") == "list"
+    disproved_non_list = isinstance(d_spec, dict) and d_spec.get("type") != "list"
+
+    grounded_paths = []
+    for chk in spec.get("checks") or ():
+        if isinstance(chk, dict) and chk.get("kind") == "findings_grounded":
+            p = chk.get("path") or "findings"
+            if p not in grounded_paths:
+                grounded_paths.append(p)
+
+    if grounded_paths:
+        active = []
+        if "findings" in grounded_paths or findings_is_list or not has_out_schema:
+            active.append("findings")
+        for p in grounded_paths:
+            if p != "disproved" and p not in active:
+                active.append(p)
+        can_disp = ("disproved" in grounded_paths) or not disproved_non_list
+        return tuple(active), can_disp, disproved_is_list
+
+    if has_out_schema:
+        if not findings_is_list and not disproved_is_list:
+            return (), False, False
+        active = ("findings",) if findings_is_list else ()
+        can_disp = disproved_is_list or (findings_is_list and not disproved_non_list)
+        return active, can_disp, disproved_is_list
+
+    return ("findings",), True, False
+
+
+def grounded_check_paths(step_spec, data):
+    """Return ordered `(path, required)` pairs for `findings_grounded`, including implicit `findings`/`disproved` guards."""
+    checks = step_spec.get("checks") or ()
+    out_data = ((step_spec.get("outputs") or {}).get("data") or {})
+    pairs = []
+    seen = set()
+    for chk in checks:
+        if chk.get("kind") != "findings_grounded":
+            continue
+        path = chk.get("path") or "findings"
+        if path in seen:
+            continue
+        seen.add(path)
+        field_spec = out_data.get(path) if isinstance(out_data, dict) else None
+        req = bool(field_spec.get("required", True)) if isinstance(field_spec, dict) else True
+        pairs.append((path, req))
+    if pairs and isinstance(data, dict):
+        active_paths, can_disprove, _ = _step_finding_contract(step_spec)
+        if "findings" in active_paths and "findings" not in seen and "findings" in data:
+            pairs.append(("findings", False))
+        if can_disprove and "disproved" not in seen and "disproved" in data:
+            pairs.append(("disproved", False))
+    return pairs
+
+
+def preflight_findings_grounded_io(step_spec, data, project_path, *, rev=None, cache=None):
+    """Run all `findings_grounded` filesystem/Git checks outside SQLite transactions."""
+    results = dict(cache or {})
+    for path, req in grounded_check_paths(step_spec, data):
+        if path in results:
+            continue
+        found, val = _lookup_dotted_field(data, path)
+        if not found or (val is None and not req):
+            results[path] = [] if not req else [f"check findings_grounded failed: missing data.{path}"]
+        else:
+            results[path] = verify_findings_grounded_io(val, project_path, path_label=path, rev=rev)
+    return results
+
+
+def evaluate_findings_grounded_checks(step_spec, data, project_path, *, rev=None, preflight_io=None, preflight_matches_root=False):
+    """Validate `findings_grounded` checks (reusing preflight results when matching)."""
+    cached = (
+        preflight_io.get("findings_grounded") or {}
+        if (preflight_matches_root and preflight_io.get("data") == data and preflight_io.get("findings_rev") == rev)
+        else {}
+    )
+    reasons = []
+    for path, req in grounded_check_paths(step_spec, data):
+        if path in cached:
+            reasons.extend(cached[path])
+        else:
+            found, val = _lookup_dotted_field(data, path)
+            if not found or (val is None and not req):
+                if req:
+                    reasons.append(f"check findings_grounded failed: missing data.{path}")
+            else:
+                reasons.extend(verify_findings_grounded_io(val, project_path, path_label=path, rev=rev))
+    return reasons
+
+
+def remediated_files_by_step(defn, step_rows, *, manual_skips=()):
     """Map DAG ancestor step IDs to normalized file paths reported in completed `fixed_files` remediation steps."""
     steps_list = defn.get("steps") or () if isinstance(defn, dict) else ()
     rem_step_ids = set()
+    ver_step_ids = set()
     for st in steps_list:
         if not isinstance(st, dict) or not st.get("id"):
             continue
         out_data = (st.get("outputs") or {}).get("data") or {}
-        if isinstance(out_data, dict) and "fixed_files" in out_data:
-            rem_step_ids.add(st["id"])
+        if isinstance(out_data, dict):
+            if "fixed_files" in out_data:
+                rem_step_ids.add(st["id"])
+            ver_spec = out_data.get("verified")
+            if isinstance(ver_spec, dict) and ver_spec.get("type") == "boolean":
+                ver_step_ids.add(st["id"])
     if not rem_step_ids or not step_rows:
         return {}
     try:
         ancestry = scenario_format.ancestors(defn)
     except Exception:
         return {}
+    tracked_ids = rem_step_ids | ver_step_ids
     rows_by_sid = {}
     for srow in step_rows:
-        sid = srow["step_id"]
-        if sid in rem_step_ids:
+        sid = scenario_format.row_opt(srow, "step_id")
+        if sid in tracked_ids:
             rows_by_sid.setdefault(sid, []).append(srow)
+    manual_set = set(manual_skips or ())
     by_ancestor = {}
     for rem_sid in rem_step_ids:
         rows = rows_by_sid.get(rem_sid) or ()
-        if not rows or not all(r["status"] in {"done", "skipped"} for r in rows):
+        if not rows or not all(scenario_format.row_opt(r, "status") in {"done", "skipped"} for r in rows):
             continue
-        done_rows = [r for r in rows if r["status"] == "done"]
+        done_rows = [r for r in rows if scenario_format.row_opt(r, "status") == "done"]
         if not done_rows:
+            continue
+        downstream_verifiers = [vid for vid in ver_step_ids if rem_sid in ancestry.get(vid, ())]
+        verified_ok = True
+        for vid in downstream_verifiers:
+            v_rows = rows_by_sid.get(vid) or ()
+            if not v_rows:
+                verified_ok = False
+                break
+            active_v = [
+                vr for vr in v_rows
+                if not (
+                    scenario_format.row_opt(vr, "status") == "skipped"
+                    and scenario_format.row_opt(vr, "matrix_index") is None
+                    and (scenario_format.row_opt(vr, "step_key") or scenario_format.row_opt(vr, "step_id")) not in manual_set
+                    and (str(scenario_format.row_opt(vr, "reason") or "").strip() == "if evaluated to false")
+                )
+            ]
+            if not active_v:
+                continue
+            for vr in active_v:
+                raw_vres = scenario_format.row_opt(vr, "result_json")
+                if scenario_format.row_opt(vr, "status") != "done" or not raw_vres:
+                    verified_ok = False
+                    break
+                try:
+                    vp = json.loads(raw_vres)
+                except (ValueError, TypeError):
+                    verified_ok = False
+                    break
+                vdata = vp.get("data") if isinstance(vp, dict) else None
+                if not isinstance(vdata, dict) or vdata.get("verified") is not True:
+                    verified_ok = False
+                    break
+            if not verified_ok:
+                break
+        if not verified_ok:
             continue
         fixed_files = set()
         for r in done_rows:
-            raw_res = r["result_json"]
+            raw_res = scenario_format.row_opt(r, "result_json")
             if not raw_res:
                 continue
             try:

@@ -56,7 +56,7 @@ class ScenarioCliTests(unittest.TestCase):
     def test_map_definition_scope_is_independent_of_the_execution_project(self):
         from richi import scenario_findings
 
-        scenario_id = "pre-commit-review"
+        scenario_id = "review"
         for scope in ("global", "project"):
             change = {"action": "add", "scope": scope, "definition": {
                 "format": "richi-scenario", "format_version": 1, "id": scenario_id, "title": scope,
@@ -328,13 +328,13 @@ class ScenarioCliTests(unittest.TestCase):
                     self.assertIn("Fork from 'sign'", latest["error"])
 
     def test_plan_and_run_agree_when_a_project_is_required(self):
-        plan = self.cli("scenario", "plan", "pre-commit-review")
+        plan = self.cli("scenario", "plan", "review", "--input", "depth=fast")
         self.assertFalse(plan["ready_to_run"])
         self.assertEqual(plan["missing_required_inputs"], [])
-        self.assertEqual(self.cli("scenario", "run", "pre-commit-review", ok=False)["code"], "invalid_input")
+        self.assertEqual(self.cli("scenario", "run", "review", "--input", "depth=fast", ok=False)["code"], "invalid_input")
         project = ("--project-path", str(self.repo))
-        self.assertTrue(self.cli(*project, "scenario", "plan", "pre-commit-review")["ready_to_run"])
-        self.assertEqual(self.cli(*project, "scenario", "run", "pre-commit-review")["status"], "running")
+        self.assertTrue(self.cli(*project, "scenario", "plan", "review", "--input", "depth=fast")["ready_to_run"])
+        self.assertEqual(self.cli(*project, "scenario", "run", "review", "--input", "depth=fast")["status"], "running")
 
     def test_e2e_review_cli_walkthrough_and_chat_handoff(self):
         # Discover templates, copy, plan, run.
@@ -342,11 +342,11 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual(
             [item["id"] for item in templates["templates"]],
             [
-                "baseline-check", "block-context-preflight", "block-evidence-anchor",
-                "block-grounded-review", "block-human-signoff", "bug-hunt", "deep-review",
+                "block-context-preflight", "block-evidence-anchor",
+                "block-grounded-review", "bug-hunt", "deep-review",
                 "engineering-research", "feature-development", "incident-triage",
-                "knowledge-curation", "knowledge-validation", "onboarding",
-                "pre-commit-review", "project-onboarding", "release-notes",
+                "knowledge-validation", "onboarding",
+                "project-onboarding", "release-notes",
                 "review", "workspace-hygiene",
             ],
         )
@@ -358,16 +358,20 @@ class ScenarioCliTests(unittest.TestCase):
         shown = self.cli("--project-path", str(self.repo), "scenario", "show", "svc-review", "--agent", "codex")
         self.assertEqual(shown["resolved_skills"]["angle"], "code-review")
         planned = self.cli("--project-path", str(self.repo), "scenario", "plan", "svc-review",
-                           "--input", "branch=feature_x", "--input", "angles=security,tests", "--agent", "codex")
+                           "--input", "target=main...feature_x", "--input", "angles=security-boundaries,tests-breakage", "--agent", "codex")
         self.assertTrue(planned["ready_to_run"])
-        self.assertEqual(planned["run_title"], "Review: feature_x")
+        self.assertEqual(planned["run_title"], "Review (standard): main...feature_x")
 
         # Start run in chat-1.
         started = self.cli("--project-path", str(self.repo), "scenario", "run", "svc-review",
-                           "--input", "branch=feature_x", "--input", "angles=security,tests", chat="claude:chat-1")
+                           "--input", "target=main...feature_x", "--input", "angles=security-boundaries,tests-breakage", chat="claude:chat-1")
         run_id = started["run_id"]
         self.assertEqual(started["status"], "running")
 
+        finding_s1 = {
+            "file": "app.py", "line": 1, "severity": "P1",
+            "title": "Unchecked stdout write in app", "evidence": "print('ok') writes without verifying output channel",
+        }
         # Claim angle.0, get rejected once, then report valid findings.
         step0 = self.cli("--project-path", str(self.repo), "scenario", "next", run_id, "--claim", chat="claude:chat-1")
         self.assertEqual(step0["step"]["key"], "angle.0")
@@ -377,7 +381,7 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual(rejected["status"], "rejected")
         accepted = self.cli("--project-path", str(self.repo), "scenario", "report", run_id, "angle.0",
                             "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "1 issue",
-                                                                  "data": {"findings": ["S1"]}}),
+                                                                  "data": {"findings": [finding_s1]}}),
                             chat="claude:chat-1")
         self.assertEqual(accepted["status"], "accepted")
 
@@ -386,7 +390,7 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual([item["run_id"] for item in active["runs"]], [run_id])
         prefix = ("--project-path", str(self.repo), "scenario", "status", run_id)
         snapshot = self.cli(*prefix, "--step", "angle.0", chat="codex:chat-2")
-        self.assertEqual(snapshot["data"], {"findings": ["S1"]})
+        self.assertEqual(snapshot["data"], {"findings": [finding_s1]})
         self.assertEqual(snapshot["step_key"], "angle.0")
         self.assertEqual(snapshot["status"], "done")
         self.assertEqual(snapshot["attempts"], 1)
@@ -403,17 +407,17 @@ class ScenarioCliTests(unittest.TestCase):
                                                        "data": {"findings": []}}),
                  chat="codex:chat-2")
 
-        # Merge step, then human gate answer.
-        merge = self.cli("--project-path", str(self.repo), "scenario", "next", run_id, "--claim", chat="codex:chat-2")
-        self.assertEqual(merge["step"]["key"], "merge")
-        self.assertIn("S1", merge["step"]["text"])
-        self.cli("--project-path", str(self.repo), "scenario", "report", run_id, "merge",
-                 "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Merged 1 issue",
-                                                       "data": {"findings": ["S1"]}}),
+        # Validate step, then human gate answer.
+        validate = self.cli("--project-path", str(self.repo), "scenario", "next", run_id, "--claim", chat="codex:chat-2")
+        self.assertEqual(validate["step"]["key"], "validate")
+        self.assertIn("Unchecked stdout", validate["step"]["text"])
+        self.cli("--project-path", str(self.repo), "scenario", "report", run_id, "validate",
+                 "--json", "-", stdin_text=json.dumps({"status": "done", "summary": "Validated 1 issue",
+                                                       "data": {"findings": [finding_s1], "disproved": []}}),
                  chat="codex:chat-2")
         gate = self.cli("--project-path", str(self.repo), "scenario", "next", run_id, chat="codex:chat-2")
         self.assertEqual(gate["step"]["type"], "gate")
-        answered = self.cli("--project-path", str(self.repo), "scenario", "answer", run_id, "approve", "all",
+        answered = self.cli("--project-path", str(self.repo), "scenario", "answer", run_id, "decision", "approve_as_is",
                             "--comment", "Ship after fixing S1", chat="codex:chat-2")
         self.assertEqual(answered["run_status"], "done")
 
@@ -435,7 +439,7 @@ class ScenarioCliTests(unittest.TestCase):
         self.assertEqual(self.cli("scenario", "log", "--clear", "--id", "first")["deleted"], 1)
         self.assertTrue(self.cli("scenario", "log", "--id", "second")["entries"])
         run_id = self.cli("--project-path", str(self.repo), "scenario", "run", "second",
-                          "--input", "branch=HEAD")["run_id"]
+                          "--input", "target=HEAD")["run_id"]
         self.assertEqual(self.cli("scenario", "log", "--clear", "--run", run_id, ok=False)["code"], "conflict")
         self.assertTrue(self.cli("scenario", "log", "--run", run_id)["entries"])
         for args in (["--ttl-hours", "0", "--run", "unknown"], ["--older-than-hours", "5"]):

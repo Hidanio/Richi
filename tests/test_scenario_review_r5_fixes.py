@@ -189,10 +189,10 @@ class ReviewR5RegressionTests(unittest.TestCase):
     # ---- R5-IND-02 & R5-SELF-06: export --out "" / --force / DB clobber / io_error
 
     def test_export_out_validation_db_clobber_and_io_error(self):
-        err_empty = self.cli("scenario", "export", "pre-commit-review", "--out", "", ok=False)
+        err_empty = self.cli("scenario", "export", "review", "--out", "", ok=False)
         self.assertIn(err_empty["code"], ("invalid_input", "usage_error"))
 
-        err_force = self.cli("scenario", "export", "pre-commit-review", "--force", ok=False)
+        err_force = self.cli("scenario", "export", "review", "--force", ok=False)
         self.assertIn(err_force["code"], ("invalid_input", "usage_error"))
 
         # Refuses to overwrite DB or WAL/SHM sidecar even with --force and different filename casing
@@ -207,14 +207,14 @@ class ReviewR5RegressionTests(unittest.TestCase):
         if Path(str(self.db).upper()).parent.exists():
             targets.append(str(self.db).upper())
         for target in targets:
-            err = self.cli("scenario", "export", "pre-commit-review", "--out", target, "--force", ok=False)
+            err = self.cli("scenario", "export", "review", "--out", target, "--force", ok=False)
             self.assertIn(err["code"], ("invalid_input", "usage_error"), target)
 
         # Parent path is a regular file -> produces structured io_error (not unhandled OSError)
         blocker = self.root / "not_a_dir"
         blocker.write_text("file", encoding="utf-8")
         missing_out = blocker / "nested" / "out.json"
-        err_io = self.cli("scenario", "export", "pre-commit-review", "--out", str(missing_out), ok=False)
+        err_io = self.cli("scenario", "export", "review", "--out", str(missing_out), ok=False)
         self.assertEqual(err_io["code"], "io_error")
 
     # ---- R5-ARCH-01: security_summary completeness
@@ -638,7 +638,7 @@ class ReviewR5RegressionTests(unittest.TestCase):
         self.assertEqual(err_bind["code"], "project_mismatch")
 
         # eval_start with mismatched --project (when other has no case-iso-1) must fail with project_mismatch
-        err_eval = self.cli("scenario", "eval", "pre-commit-review", "--case", "case-iso-1", "--project", "other", ok=False)
+        err_eval = self.cli("scenario", "eval", "review", "--case", "case-iso-1", "--project", "other", ok=False)
         self.assertEqual(err_eval["code"], "project_mismatch")
 
         # Unscoped `golden remove` must refuse to delete a project-scoped golden case

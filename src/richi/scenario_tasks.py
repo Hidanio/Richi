@@ -9,7 +9,7 @@ import re
 import shlex
 import uuid
 
-from . import rules, scenario_registry, scenario_steps
+from . import rules, scenario_format, scenario_registry, scenario_steps
 from .scenario_findings import (
     _extract_run_findings,
     default_finding_resolution,
@@ -27,6 +27,7 @@ from .scenario_steps import (
     _now_dt,
     _record_event,
     _safe_link_entries,
+    decode_run_meta,
     get_baseline_run_id,
     require_scenario_schema,
 )
@@ -784,8 +785,8 @@ def _summarize_run_findings(defn, run_row, step_rows):
     findings = [f for f in deduped if isinstance(f, dict) and f.get("status") != "disproved"]
     if not findings:
         return {"total": 0, "open": 0, "high": 0}
-    fb_map = parse_feedback_json(run_row.get("feedback_json"))
-    rem_map = remediated_files_by_step(defn, step_rows)
+    fb_map = parse_feedback_json(scenario_format.row_opt(run_row, "feedback_json"))
+    rem_map = remediated_files_by_step(defn, step_rows, manual_skips=decode_run_meta(run_row).get("manual_skips") or ())
     open_count = 0
     high_open = 0
     for item in findings:
@@ -845,7 +846,7 @@ def runs_for_tasks(conn, task_ids, *, project_id=None, per_task_limit=PER_TASK_R
         params.append(project_id)
     raw_runs = conn.execute(
         "SELECT r.id, r.scenario_id, r.scope, r.project_id, r.scenario_version, r.run_kind, "
-        "r.status, r.user_task_id, r.task_entry_id, r.definition_json, r.feedback_json, "
+        "r.status, r.user_task_id, r.task_entry_id, r.definition_json, r.feedback_json, r.meta_json, "
         "r.created_by_agent, r.created_at, r.updated_at "
         "FROM scenario_runs r WHERE " + " AND ".join(clauses) + " ORDER BY r.updated_at DESC, r.id DESC",
         params,

@@ -37,9 +37,9 @@ richi --compact-json scenario category update ml-ops --title 'ML Platform'
 richi --compact-json scenario category remove ml-ops
 richi --compact-json scenario category remove ml-ops --clear-scenarios
 richi --compact-json scenario show review --agent codex
-richi --compact-json scenario plan review --input branch=feature_x --agent codex
-richi --compact-json --project-path /path/to/service-example scenario plan pre-commit-review --definition-scope builtin
-richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review --definition-scope builtin
+richi --compact-json scenario plan review --input target=main...feature_x --agent codex
+richi --compact-json --project-path /path/to/service-example scenario plan review --input depth=fast --definition-scope builtin
+richi --compact-json --project-path /path/to/service-example scenario run review --input depth=fast --definition-scope builtin
 richi --compact-json scenario copy review --project service-example --id service-review
 richi --compact-json scenario apply --json change.json
 ```
@@ -50,12 +50,12 @@ richi --compact-json scenario apply --json change.json
 `builtin_categories` (`onboarding`, `development`, `review`, `research`,
 `system`), `artifact_uri_contract` and domain views. Built-in templates cover
 onboarding (`onboarding`, `project-onboarding`), delivery (`feature-development`,
-`release-notes`), review (`deep-review`, `review`, `pre-commit-review`,
-`bug-hunt`), research (`engineering-research`, `incident-triage`,
-`baseline-check`), periodic Richi system maintenance (`knowledge-validation`,
-`knowledge-curation`, `workspace-hygiene` — run in a dedicated clean service
+`release-notes`), review (`deep-review`, `review`,
+`bug-hunt`), research (`engineering-research`, `incident-triage`),
+periodic Richi system maintenance (`knowledge-validation`,
+`workspace-hygiene` — run in a dedicated clean service
 chat), and composable blocks (`block-context-preflight`,
-`block-grounded-review`, `block-evidence-anchor`, `block-human-signoff`). Each scenario definition may declare an optional
+`block-grounded-review`, `block-evidence-anchor`). Each scenario definition may declare an optional
 lowercase `category` slug starting with an ASCII letter (`1-48` lowercase
 letters, digits, `_` or `-`; `all` and `uncategorized` are reserved, while
 `--category uncategorized` filters uncategorized scenarios), and
@@ -101,8 +101,7 @@ files, always use `scenario import` rather than `scenario apply`):
   `matrix_mode`: `orthogonal` or `replicated`, explicit `needs` arrays; every
   `{{...}}` inside `command.params.command` must end with `| shell`).
 - Tag reusable building blocks with `"block"` (such as built-in
-  `block-context-preflight`, `block-grounded-review`, `block-evidence-anchor`
-  and `block-human-signoff`) and embed another
+  `block-context-preflight`, `block-grounded-review` and `block-evidence-anchor`) and embed another
   scenario as one node with `type: "scenario"` and
   `params: {"scenario": "<id>", "scope": "project"|"global"|"builtin", "inputs": {...}}`
   (secret child inputs require `{{inputs.<parent_secret>}}`). At `plan` and
@@ -163,9 +162,9 @@ scenario uses project-bound checks (`file_exists`, `no_dirty_git`,
 baseline worktree fingerprint at claim time.
 
 ```sh
-richi --compact-json --project-path /path/to/service-example scenario run pre-commit-review
-richi --compact-json --project-path /path/to/service-example scenario next run-pre-commit-review-20261127-0001 --claim
-richi --compact-json --project-path /path/to/service-example scenario report run-pre-commit-review-20261127-0001 diff_check --json - <<'EOF'
+richi --compact-json --project-path /path/to/service-example scenario run review --input depth=fast
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --claim
+richi --compact-json --project-path /path/to/service-example scenario report run-review-20261127-0001 fast_check --json - <<'EOF'
 {"status":"done","summary":"Checked branch diff; 1 grounded issue found.","data":{"findings":[{"file":"src/auth.py","line":42,"severity":"P1","title":"Missing None check on session","evidence":"L42 dereferences session.user before verifying session is not None"}]}}
 EOF
 ```
@@ -248,10 +247,10 @@ Rules inside the loop:
 Parallel steps, explicit lease handoff, human gates and resuming after compaction:
 
 ```sh
-richi --compact-json scenario claim run-review-20261127-0001 angle.1
-richi --compact-json scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
-richi --compact-json scenario release run-review-20261127-0001 angle.1
-richi --compact-json scenario answer run-review-20261127-0001 approve all --comment 'Accepted'
+richi --compact-json --project-path /path/to/service-example scenario claim run-review-20261127-0001 angle.1
+richi --compact-json --project-path /path/to/service-example scenario next run-review-20261127-0001 --step angle.1 --claim --secret-env api_token=API_TOKEN
+richi --compact-json --project-path /path/to/service-example scenario release run-review-20261127-0001 angle.1
+richi --compact-json scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Accepted'
 richi --compact-json scenario link-task run-review-20261127-0001 --task task:auth-fix
 richi --compact-json scenario runs --active --mine
 richi --compact-json scenario runs --unlinked
@@ -304,7 +303,7 @@ reason for each block. Inspect the run with `richi scenario status RUN`.
 
 ```sh
 richi --compact-json scenario skip run-review-20261127-0001 angle.1 --reason 'No test changes'
-richi --compact-json scenario retry run-review-20261127-0001 merge
+richi --compact-json scenario retry run-review-20261127-0001 validate
 richi --compact-json scenario pause run-review-20261127-0001
 richi --compact-json scenario resume run-review-20261127-0001
 richi --compact-json scenario cancel run-review-20261127-0001

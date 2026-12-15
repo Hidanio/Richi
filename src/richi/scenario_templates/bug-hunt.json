@@ -3,8 +3,8 @@
   "format_version": 1,
   "id": "bug-hunt",
   "title": "Bug hunt with adversarial verification",
-  "description": "Replicated read-only bug sweeps followed by an adversarial disprover, a versioned /#storage audit dossier, and optional blocker remediation with Review Hub closure.",
-  "when_to_use": "Before a major release, after a complex refactor, or when hunting deep defects in a critical module or branch.",
+  "description": "Orthogonal read-only defect-hunting sweeps across state/concurrency, trust/I/O boundaries, and error-recovery paths, followed by a clean-context adversarial disprover publishing to /#storage, Red-Green TDD remediation, and clean-context fix verification.",
+  "when_to_use": "Before a major release, after a complex refactor, or when hunting latent defects across a critical module, subsystem or branch.",
   "run_title": "Bug Hunt: {{inputs.target}}",
   "category": "review",
   "tags": ["review", "bug-hunt"],
@@ -15,12 +15,20 @@
       "description": "What to inspect, such as main...HEAD or src/payments",
       "default": "HEAD"
     },
-    "passes": {
+    "trajectories": {
       "type": "multiselect",
-      "title": "Independent search passes",
-      "description": "Replicated independent passes for consensus filtering",
-      "options": ["pass-1", "pass-2", "pass-3"],
-      "default": ["pass-1", "pass-2"]
+      "title": "Hunting trajectories",
+      "description": "Orthogonal failure-class sweeps run in parallel clean contexts",
+      "options": [
+        "state-and-concurrency",
+        "trust-and-io-boundaries",
+        "error-recovery-and-compat"
+      ],
+      "default": [
+        "state-and-concurrency",
+        "trust-and-io-boundaries",
+        "error-recovery-and-compat"
+      ]
     }
   },
   "steps": [
@@ -39,17 +47,16 @@
     {
       "id": "sweep",
       "type": "instruction",
-      "title": "Bug sweep ({{matrix.pass_name}})",
+      "title": "Hunt trajectory: {{matrix.trajectory}}",
       "needs": ["context"],
       "matrix": {
-        "pass_name": "{{inputs.passes}}"
+        "trajectory": "{{inputs.trajectories}}"
       },
-      "matrix_mode": "replicated",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Run an independent read-only bug sweep ({{matrix.pass_name}}) on '{{inputs.target}}' without modifying repository files. Memory & FP learnings: {{steps.context.summary}}. Hunt for logic bugs, race conditions, resource leaks, edge-case errors and security defects. Return data.findings (may be empty []), where each object contains file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (code citation or proof, >= 10 chars)."
+        "text": "In a clean read-only subagent context without modifying repository files, hunt concrete bugs in '{{inputs.target}}' along trajectory '{{matrix.trajectory}}': (1) `state-and-concurrency` — race windows, lock/transaction ordering, non-idempotent retries, CAS/cache invalidation drift; (2) `trust-and-io-boundaries` — untrusted input parsing, path/symlink/command traversal, encoding/size bounds, partial or corrupt file/DB reads; (3) `error-recovery-and-compat` — silent exception swallowing, mid-operation crash/rollback leaks, OS/Python runtime differences, broken caller contracts. Memory & FP context (re-verify against current code): {{steps.context.summary}}. Return data.findings (may be empty []), each with file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (exact code citation and trigger scenario, >= 10 chars)."
       },
       "outputs": {
         "data": {
@@ -72,15 +79,17 @@
     },
     {
       "id": "disprove",
-      "type": "instruction",
-      "title": "Adversarial verification (attempt to disprove)",
+      "type": "storage",
+      "title": "Adversarial falsification and /#storage audit dossier",
       "needs": ["sweep"],
       "if": "steps.sweep.status == 'done'",
       "hints": {
         "subagent": true
       },
       "params": {
-        "text": "Perform read-only adversarial verification of candidates from {{steps.sweep.data.findings}} (if empty, return [] for both lists). Memory context: {{steps.context.summary}}. Attempt to disprove each candidate against real code, callers and tests; split into data.findings (confirmed bugs, status='confirmed') and data.disproved (refuted candidates, status='disproved'), each with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars). In prod runs (`artifact_put_hint` present), publish the audit report via stdin (`richi artifact put - --name bug-hunt.md --id <PROJECT_SLUG>-bug-hunt-<SLUG> --title \"Bug Hunt Audit\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`."
+        "text": "In a clean read-only critic context, deduplicate and attempt to falsify every candidate from {{steps.sweep.data.findings}} (if empty, return [] for both lists). Memory & FP context (verify against live code, never suppress blindly): {{steps.context.summary}}. Trace callers, preconditions, invariants and tests to construct a concrete counterexample or reachability proof; keep confirmed defects (confidence >= 80, status='confirmed') in data.findings and refuted candidates (status='disproved', citing the refuting guard or invariant) in data.disproved, each with file, line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars). In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish the audit dossier to `/#storage` via `step.storage.commands.put_stdin` (`--name bug-hunt.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "bug-hunt",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {
@@ -124,11 +133,11 @@
     {
       "id": "fix_and_verify",
       "type": "instruction",
-      "title": "Fix confirmed blockers and run tests",
+      "title": "Red-Green TDD fix and test run",
       "needs": ["triage"],
       "if": "steps.triage.status == 'done' and steps.triage.answer == 'fix_blockers'",
       "params": {
-        "text": "Fix the confirmed bugs selected in '{{steps.triage.comment | default('all confirmed blockers')}}' ({{steps.disprove.data.findings}}), add regression tests and run the test suite. Report data.fixed_files (marking remediated findings as fixed in Review Hub) and data.tests_passed."
+        "text": "Remediate the confirmed bugs selected in '{{steps.triage.comment | default('all confirmed blockers')}}' ({{steps.disprove.data.findings}}) using strict Red-Green TDD: (1) write a regression test that reproduces each defect and observe it fail (`rc != 0`) before editing production code; (2) apply the minimal root-cause fix; (3) run all impacted test suites across `tests/` and configured architectural linters (`deslop-please` when present). Report data.fixed_files (marking remediated findings as fixed in Review Hub) and data.tests_passed (true only when fresh test & lint runs exited 0); do not emit data.findings or data.disproved."
       },
       "outputs": {
         "data": {
@@ -148,6 +157,37 @@
           "path": "fixed_files"
         }
       ]
+    },
+    {
+      "id": "verify_fix",
+      "type": "instruction",
+      "title": "Clean-context audit of remediation diff",
+      "needs": ["fix_and_verify"],
+      "if": "steps.fix_and_verify.status == 'done' and steps.fix_and_verify.data.tests_passed == true",
+      "hints": {
+        "subagent": true
+      },
+      "params": {
+        "text": "In a clean read-only subagent context without modifying files, audit the remediation diff ({{steps.fix_and_verify.data.fixed_files}}; {{steps.fix_and_verify.summary}}) against {{steps.disprove.data.findings}}: verify that every selected defect is genuinely closed, the regression test is non-tautological, and neighboring working scenarios and existing callers remain intact. Return data.verified (boolean) and data.residual_risks (list, may be empty []); do not emit data.findings or data.disproved."
+      },
+      "outputs": {
+        "data": {
+          "verified": {
+            "type": "boolean",
+            "required": true
+          },
+          "residual_risks": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        }
+      ]
     }
   ],
   "layout": {
@@ -156,7 +196,8 @@
       "sweep": {"x": 352, "y": 80},
       "disprove": {"x": 668, "y": 80},
       "triage": {"x": 984, "y": 80},
-      "fix_and_verify": {"x": 1300, "y": 80}
+      "fix_and_verify": {"x": 1300, "y": 80},
+      "verify_fix": {"x": 1616, "y": 80}
     }
   }
 }

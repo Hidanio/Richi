@@ -48,17 +48,17 @@
 Новые базы сразу создаются со схемой 8; команда `richi migrate` нужна только для
 обновления баз схем 1–7 (перед миграцией она делает резервную копию SQLite). В
 инициализированном workspace с зарегистрированным проектом встроенный шаблон
-`pre-commit-review` не требует внешних скиллов:
+`review` в режиме `depth=fast` не требует внешних скиллов:
 
 ```sh
-richi scenario plan pre-commit-review
-richi --project-path /path/to/service-example scenario run pre-commit-review
+richi scenario plan review --input depth=fast
+richi --project-path /path/to/service-example scenario run review --input depth=fast
 # Подставьте run_id, который вернула команда scenario run:
-richi --project-path /path/to/service-example scenario next run-pre-commit-review-20261127-0001 --claim
-richi --project-path /path/to/service-example scenario report run-pre-commit-review-20261127-0001 diff_check --json - <<'EOF'
+richi --project-path /path/to/service-example scenario next run-review-20261127-0001 --claim
+richi --project-path /path/to/service-example scenario report run-review-20261127-0001 fast_check --json - <<'EOF'
 {"status":"done","summary":"Проверен текущий diff; проблем не найдено.","data":{"findings":[]}}
 EOF
-richi --project-path /path/to/service-example scenario answer run-pre-commit-review-20261127-0001 decision commit_as_is --comment 'Проверено'
+richi --project-path /path/to/service-example scenario answer run-review-20261127-0001 decision approve_as_is --comment 'Проверено'
 ```
 
 ## Сценарии в `richi map`
@@ -83,8 +83,8 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
   группировкой по категориям (`onboarding`, `development`, `review`, `research`,
   пользовательские категории через `richi scenario category list` / `add` /
   `update` / `remove` с необязательным `--clear-scenarios` и сворачиваемый
-  системный блок `system` для обслуживания самого Richi: `knowledge-validation`,
-  `knowledge-curation`, `workspace-hygiene`), а также визуальный редактор графа и
+  системный блок `system` для обслуживания самого Richi: `knowledge-validation` и
+  `workspace-hygiene`), а также визуальный редактор графа и
   списка (включая сохранение выбранных шагов в кубики и развёртку узла `scenario`
   в редактируемые шаги). Страница, открытая через `richi map`, сохраняет
   определения и категории напрямую; страница из закладки собирает команды
@@ -94,16 +94,15 @@ richi --project-path /path/to/service-example scenario answer run-pre-commit-rev
 
   | Категория | Встроенные шаблоны | Когда выбирать |
   |---|---|---|
-  | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория, досье архитектуры в `/#storage` и стартовая база знаний |
-  | `development` | `feature-development`, `release-notes` | Полный цикл разработки фичи (спецификация в `/#storage`, код и тесты, встроенный кубик `block-grounded-review`, запись решений и Git-привязок) и выпуск релизов с changelog в `/#storage` |
-  | `review` | `pre-commit-review`, `review`, `deep-review`, `bug-hunt` | Быстрая самопроверка перед коммитом, параллельное ревью PR, семиэтапное ревью кода и архитектуры с ADR-отчётом в `/#storage` и охота на баги с критиком и доработкой |
-  | `research` | `engineering-research`, `incident-triage`, `baseline-check` | Гипотезы и эксперименты с отчётами замеров в `/#storage`, разбор инцидентов (RCA) и сверка метрик с эталонным запуском |
-  | `system` | `knowledge-validation`, `knowledge-curation`, `workspace-hygiene` | Периодическое обслуживание самого Richi (в отдельном чистом сервисном чате): проверка условного TTL и Git-дрейфа (Gate D4), ревизия карантина гипотез и дубликатов, а также чистка SQLite, `/#storage` (`verify`/`repack`/`backup`), временных папок и журналов |
+  | `onboarding` | `onboarding`, `project-onboarding` | Интерактивное знакомство со всеми возможностями Richi после установки (со страницей `/onboarding`), а также изучение существующего репозитория с проверкой команд, досье архитектуры в `/#storage` и привязанная к файлам база знаний |
+  | `development` | `feature-development`, `release-notes` | Разработка фичи по спеке (`code-explorer`, 2–3 варианта архитектуры в `/#storage`, Red-Green TDD, проверка Default-FAIL, двухфазный кубик `block-grounded-review`) и выпуск релизов с аудитом `git diff` и changelog в `/#storage` |
+  | `review` | `review`, `deep-review`, `bug-hunt` | Масштабируемое ревью diff и PR (`depth=fast` перед коммитом или `depth=standard` параллельные линзы + валидатор `>= 80`), 9-этапное исследовательское ревью кода и архитектуры с дебатами в `/#storage` и охота на баги по ортогональным траекториям с Red-Green фиксом |
+  | `research` | `engineering-research`, `incident-triage` | Масштабируемые исследования и сверка с baseline (`baseline_only` / `standard` / `deep` параллельная разведка, замеры в `/#storage`, `compare` дельты, сверка цифр и Pre-mortem) и системная отладка инцидентов (конкурирующие гипотезы RCA, предохранитель 3 попыток) |
+  | `system` | `knowledge-validation`, `workspace-hygiene` | Периодическое обслуживание самого Richi (в отдельном чистом сервисном чате): единый аудит условного TTL, Git-дрейфа, противоречий, карантина гипотез и CAS-дедупликации (Gate D4), а также чистка SQLite, `/#storage` (`verify`/`repack`/`backup`), временных папок и журналов |
 
 - **Кубики**: библиотека переиспользуемых последовательностей шагов
   (`tags: ["block"]`, включая встроенные `block-context-preflight`,
-  `block-grounded-review`, `block-evidence-anchor` и
-  `block-human-signoff`), создание заготовок, вставка кубика в сценарий единым
+  `block-grounded-review` и `block-evidence-anchor`), создание заготовок, вставка кубика в сценарий единым
   узлом `scenario` или развёрнутыми шагами, а также переносимый экспорт и импорт
   `.json` с проверкой поверхности безопасности (на странице из закладки формируются
   команды `richi scenario import --inspect` / `--trust-sha256`).

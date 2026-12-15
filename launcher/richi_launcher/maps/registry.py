@@ -178,6 +178,15 @@ def wait_for_restarts(ports, timeout=RESTART_TIMEOUT):
     return busy
 
 
+def _same_store(recorded, selected):
+    if recorded == str(selected) or os.path.realpath(recorded) == os.path.realpath(str(selected)):
+        return True
+    try:
+        return os.path.samefile(recorded, selected)
+    except OSError:
+        return False
+
+
 def store_restarts(ports, database, timeout=RESTART_TIMEOUT):
     """Wait for our store or a legacy registration with unknown storage.
 
@@ -197,7 +206,7 @@ def store_restarts(ports, database, timeout=RESTART_TIMEOUT):
                 or abs(time.time() - entry["restarting"]) > RESTART_STALE):
             continue
         other = (database is not None and isinstance(entry.get("database"), str)
-                 and os.path.isabs(entry["database"]) and entry["database"] != str(database))
+                 and os.path.isabs(entry["database"]) and not _same_store(entry["database"], database))
         while not is_map(read_health(port, timeout=0.2)):
             try:
                 os.kill(entry["pid"], 0)

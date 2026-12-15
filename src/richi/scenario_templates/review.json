@@ -2,59 +2,98 @@
   "format": "richi-scenario",
   "format_version": 1,
   "id": "review",
-  "title": "Branch review",
-  "description": "Review the full diff of a branch against its target across parallel review angles with project memory context and a consolidated /#storage PR review report.",
-  "when_to_use": "When reviewing a branch, diff or pull request across orthogonal specialist angles (security, tests, API, migrations, performance).",
-  "run_title": "Review: {{inputs.branch}}",
+  "title": "Code, diff and PR review",
+  "description": "Unified diff and pull-request review with Effort Scaling: run a fast single-pass pre-commit check (<2 min) or parallel specialist lenses (security boundaries, silent failures, contracts/migrations, test breakage, concurrency) filtered by a clean-context >=80 confidence validator and published to /#storage.",
+  "when_to_use": "Before git commit (`depth=fast`) or when reviewing a branch/PR across specialist lenses with adversarial noise filtering (`depth=standard`).",
+  "run_title": "Review ({{inputs.depth}}): {{inputs.target}}",
   "category": "review",
-  "tags": ["review"],
+  "tags": ["review", "pre-commit"],
   "inputs": {
-    "branch": {
+    "target": {
       "type": "string",
-      "title": "Branch",
-      "description": "Branch or local ref to review",
-      "required": true,
-      "picker": "git-branch"
+      "title": "Git diff or branch range",
+      "description": "Working-tree diff or Git range such as main...HEAD",
+      "eval_role": "range",
+      "default": "the local git diff (staged and unstaged, or current branch vs base)"
     },
-    "base": {
-      "type": "string",
-      "title": "Base branch",
-      "description": "Target branch for the full diff",
-      "default": "main",
-      "picker": "git-branch"
+    "depth": {
+      "type": "select",
+      "title": "Review depth",
+      "description": "Standard parallel specialist lenses + clean-context validator, or fast 1-pass pre-commit check",
+      "options": ["standard", "fast"],
+      "default": "standard"
     },
     "angles": {
       "type": "multiselect",
-      "title": "Review angles",
-      "description": "Independent review focuses run in parallel",
-      "options": ["security", "tests", "api", "migrations", "performance"],
-      "default": ["security", "tests"]
+      "title": "Specialist lenses (standard depth)",
+      "description": "Orthogonal pr-review-toolkit lenses executed in parallel subagents",
+      "options": [
+        "security-boundaries",
+        "silent-failures",
+        "contracts-migrations",
+        "tests-breakage",
+        "concurrency-performance"
+      ],
+      "default": [
+        "security-boundaries",
+        "silent-failures",
+        "tests-breakage"
+      ]
     },
-    "strict": {
-      "type": "boolean",
-      "title": "Strict mode",
-      "description": "Report minor issues and edge cases as well",
-      "default": false
+    "focus": {
+      "type": "string",
+      "title": "Review focus",
+      "description": "Optional module, risk area or task context",
+      "default": ""
     }
   },
   "steps": [
     {
       "id": "context",
       "type": "memory.brief",
-      "title": "Load prior memory for the diff",
+      "title": "Load project memory and prior false-positive learnings",
       "needs": [],
       "params": {
-        "question": "{{inputs.branch}}",
-        "limit": 12,
+        "question": "{{inputs.target}} {{inputs.focus}}",
+        "limit": 10,
         "include_past_runs": true,
         "include_learnings": true
       }
     },
     {
+      "id": "fast_check",
+      "type": "instruction",
+      "title": "Fast read-only diff review",
+      "needs": ["context"],
+      "if": "inputs.depth == 'fast'",
+      "params": {
+        "text": "Inspect {{inputs.target}} (including deleted files and callers of modified functions) strictly in read-only mode without modifying repository files. Memory & FP learnings (re-verify against current code; never treat past FP patterns as blind ignore rules): {{steps.context.summary}}. Check active project `#rules`, hunt silent failures (swallowed errors, unchecked status codes, partial writes), security/trust-boundary bugs, broken caller contracts, and missing tests on modified logic branches. Score candidates 0-100 on factual code proof and report only issues with confidence >= 80 (skip stylistic nitpicks). Return data.findings (may be empty []), each with file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
+      },
+      "outputs": {
+        "data": {
+          "findings": {
+            "type": "list",
+            "required": true
+          }
+        }
+      },
+      "checks": [
+        {
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "findings"
+        }
+      ]
+    },
+    {
       "id": "angle",
       "type": "skill",
-      "title": "Review: {{matrix.angle}}",
+      "title": "Specialist lens: {{matrix.angle}}",
       "needs": ["context"],
+      "if": "inputs.depth == 'standard'",
       "matrix": {
         "angle": "{{inputs.angles}}"
       },
@@ -62,7 +101,7 @@
         "skill": {
           "default": "code-review"
         },
-        "instruction": "Review the full diff {{inputs.base}}...{{inputs.branch}} focusing on {{matrix.angle}} (strict={{inputs.strict}}). Prior memory & FP learnings: {{steps.context.summary}}. Return data.findings as a list of objects (may be empty []), each with file (relative path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars)."
+        "instruction": "In a clean read-only subagent context without modifying repository files, review {{inputs.target}} (include deleted files and existing callers of touched functions) strictly through specialist lens '{{matrix.angle}}': (1) `security-boundaries` — trust boundaries, path/shell/SQL/authz sinks, secret or cross-tenant leaks; (2) `silent-failures` — swallowed exceptions, masked error returns, partial state writes, resource/lock leaks; (3) `contracts-migrations` — CLI/API/schema compatibility, forward-only migration safety, caller invariants; (4) `tests-breakage` — formulate concrete plausible breakages in changed code and verify whether tests catch them; (5) `concurrency-performance` — lock/transaction ordering, race windows, unbounded I/O inside transactions. Optional focus hint: '{{inputs.focus}}'. Memory & FP context (verify against live code): {{steps.context.summary}}. Return data.findings (may be empty []), each with file (relative POSIX path), line (>= 1), severity (P0|P1|P2|nit), title (3-300 chars) and evidence (>= 10 chars citing exact code)."
       },
       "hints": {
         "subagent": true
@@ -77,23 +116,36 @@
       },
       "checks": [
         {
-          "kind": "data_required",
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
           "path": "findings"
         }
       ]
     },
     {
-      "id": "merge",
-      "type": "instruction",
-      "title": "Merge, rank and publish PR review report",
+      "id": "validate",
+      "type": "storage",
+      "title": "Clean-context confidence validation and /#storage report",
       "needs": ["angle"],
-      "if": "steps.angle.status == 'done'",
+      "if": "inputs.depth == 'standard' and steps.angle.status == 'done'",
+      "hints": {
+        "subagent": true
+      },
       "params": {
-        "text": "Deduplicate and rank all findings from {{steps.angle.data.findings}} by severity. In prod runs with a registered project (`artifact_put_hint` present), publish the consolidated PR review report via stdin (`richi artifact put - --name pr-review.md --id <PROJECT_SLUG>-pr-review-<BRANCH_SLUG> --title \"<SHORT_REVIEW_TITLE>\" --type report --base 0 --project <ID> --request-id <REQ_ID>`, following `artifact_put_hint`; omit `--title`/`--type` on `--base <HEAD_UUID>` v2+ updates) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`. Return ranked data.findings."
+        "text": "In a clean read-only validator context, deduplicate and attempt to refute every candidate in {{steps.angle.data.findings}} for {{inputs.target}} (if empty, return [] for both lists). Re-read the actual code, callers, tests, `git merge-tree` compatibility with the target branch when reviewing a branch, and memory/FP context ({{steps.context.summary}} — re-verify any FP safety condition against current code before dismissing). Score each candidate 0-100 on concrete proof and real impact: keep confirmed issues (confidence >= 80, status='confirmed') ranked by severity in data.findings, and place refuted or low-confidence (< 80) candidates (status='disproved', citing the exact guard or counterexample) in data.disproved. In prod runs with a registered project (`step.storage.initialized` and `artifact_put_hint` present), publish the consolidated review report to `/#storage` via `step.storage.commands.put_stdin` (`--name code-review.md`, `--base` from `step.storage.recommended_base`, omitting `--title`/`--type` when `step.storage.existing` is present) + `richi artifact shorten <URI>` and attach `artifacts: [\"<SHORT_URI>\"]`.",
+        "artifact_id": "code-review",
+        "artifact_type": "report"
       },
       "outputs": {
         "data": {
           "findings": {
+            "type": "list",
+            "required": true
+          },
+          "disproved": {
             "type": "list",
             "required": true
           }
@@ -101,25 +153,39 @@
       },
       "checks": [
         {
-          "kind": "data_required",
+          "kind": "no_dirty_git",
+          "mode": "unchanged"
+        },
+        {
+          "kind": "findings_grounded",
           "path": "findings"
+        },
+        {
+          "kind": "findings_grounded",
+          "path": "disproved"
         }
       ]
     },
     {
-      "id": "approve",
+      "id": "decision",
       "type": "gate",
       "title": "Review decision",
-      "needs": ["merge"],
-      "if": "steps.merge.status == 'done'",
+      "needs": ["fast_check", "validate"],
+      "if": "steps.fast_check.status == 'done' or steps.validate.status == 'done'",
       "params": {
-        "question": "Merged findings for {{inputs.branch}} ({{steps.merge.summary}}). Which review findings should be accepted?",
-        "options": ["all", "selected", "none"],
+        "question": "Review findings for {{inputs.target}}:\n{{steps.validate.summary | default('')}}{{steps.fast_check.summary | default('')}}\n\nHow should we proceed?",
+        "options": ["approve_as_is", "fix_blockers", "reject"],
         "allow_comment": true
       }
     }
   ],
   "layout": {
-    "mode": "list"
+    "positions": {
+      "context": {"x": 36, "y": 102},
+      "fast_check": {"x": 500, "y": 36},
+      "angle": {"x": 352, "y": 168},
+      "validate": {"x": 668, "y": 168},
+      "decision": {"x": 984, "y": 102}
+    }
   }
 }
