@@ -93,6 +93,8 @@ class FirstInstallFailureTests(unittest.TestCase):
         ok = {"status": "already_current", "current": {"version": self.args.version}}
         with patch.object(installer, "_run", side_effect=[json.dumps(ok), "{}"]) as run:
             self.assertEqual(self.run_install()["status"], "configured")
+        self.assertEqual(run.call_args_list[0].args[0],
+                         [self.prefix / "bin/richi", "update", "apply", "--version", self.args.version])
         self.assertGreater(run.call_args_list[0].kwargs["timeout"], 7 * installer.releases.TRANSFER_TIMEOUT + 8 * 180)
         self.assertNotIn("timeout", run.call_args_list[1].kwargs)
 
