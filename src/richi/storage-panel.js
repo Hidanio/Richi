@@ -560,65 +560,208 @@
 
   const savedPrefs = loadLayoutPrefs();
 
-  function renderSafeMarkdown(sourceText) {
-    const lines = String(sourceText || '').replace(/\r\n/g, '\n').split('\n');
+  const markdownTokens = new RegExp([
+    /\\[\\`*_[\]()|!<>]/,
+    /``(?<quoted>(?:[^`]|`(?!`))+)``|`(?<code>[^`]+)`/,
+    /!?\[(?<label>[^\[\]]*)\]\((?<target>(?:[^\s()]|\([^\s()]*\))+)\)/,
+    /\*{1,3}|_{1,3}/,
+  ].map(pattern => pattern.source).join('|'), 'gu');
+
+  function markdownInline(text) {
+    // Pair delimiters in one pass so unmatched emphasis never rescans a long report.
+    const stack = [];
+    let parts = [];
+    let last = 0;
+    for (const match of text.matchAll(markdownTokens)) {
+      const token = match[0];
+      const { quoted, code, label, target } = match.groups;
+      const end = match.index + token.length;
+      const marker = token[0] === '*' || token[0] === '_';
+      const before = text[match.index - 1] || '';
+      const after = text[end] || '';
+      const close = marker && stack.at(-1)?.token === token && /\S/.test(before) &&
+        (token[0] === '*' || !/[\p{L}\p{N}]/u.test(after));
+      if (marker && !close && (stack.length >= 8 || !/\S/.test(after) ||
+          (token[0] === '_' && /[\p{L}\p{N}]/u.test(before)))) continue;
+      if (match.index > last) parts.push(text.slice(last, match.index));
+      if (token.startsWith('\\')) parts.push(token.slice(1));
+      else if (quoted || code) parts.push(h('code', null, quoted || code));
+      else if (token.startsWith('!')) parts.push(label);
+      else if (target) parts.push(markdownLink(markdownInline(label), target, token));
+      else if (close) {
+        const inner = token.length === 3 ? h('em', null, parts) : parts;
+        parts = stack.pop().parts;
+        parts.push(h(token.length === 1 ? 'em' : 'strong', null, inner));
+      } else {
+        stack.push({ token, parts });
+        parts = [];
+      }
+      last = end;
+    }
+    if (last < text.length) parts.push(text.slice(last));
+    while (stack.length) {
+      const open = stack.pop();
+      open.parts.push(open.token, parts);
+      parts = open.parts;
+    }
+    return parts;
+  }
+
+  function markdownCells(line) {
+    const cells = [''];
+    for (const token of line.trim().match(/\\[\\|]|./gsu) || []) {
+      if (token === '|') cells.push('');
+      else cells[cells.length - 1] += token === '\\|' ? '|' : token;
+    }
+    if (cells[0] === '') cells.shift();
+    if (cells[cells.length - 1] === '') cells.pop();
+    return cells.map(value => value.trim());
+  }
+
+  function markdownTableStart(lines, start) {
+    const separator = lines[start + 1];
+    return lines[start].includes('|') && separator?.includes('|') && /^[\s|:-]+$/.test(separator);
+  }
+
+  function markdownTable(lines, start) {
+    if (!markdownTableStart(lines, start)) return null;
+    const columns = markdownCells(lines[start + 1]);
+    if (!columns.length || !columns.every(cell => /^:?-+:?$/.test(cell))) return null;
+    const header = markdownCells(lines[start]);
+    const rows = [];
+    let end = start + 2;
+    while (lines[end]?.includes('|') && !markdownBlockStart.test(lines[end])) {
+      rows.push(markdownCells(lines[end++]));
+    }
+    // Padding or discarding cells can silently move a measurement to another column.
+    if (header.length !== columns.length || rows.some(row => row.length !== columns.length)) {
+      return { end, node: h('div', null,
+        h('div', { className: 'st-banner is-warn', role: 'status' },
+          'В строках таблицы разное число ячеек. Показан исходник таблицы.'),
+        h('pre', null, lines.slice(start, end).join('\n'))) };
+    }
+    const align = columns.map(cell => cell.endsWith(':') ? cell.startsWith(':') ? 'center' : 'right' : 'left');
+    const renderRow = (cells, tag) => h('tr', null, cells.map((value, i) =>
+      h(tag, { style: { textAlign: align[i] }, scope: tag === 'th' ? 'col' : null }, markdownInline(value))));
+    return { end, node: h('div', { className: 'st-md-table', tabindex: '0' },
+      h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td'))))) };
+  }
+
+  const markdownBlockStart = /^ {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|>|(?:[-*+]|\d{1,9}[.)])\s+|---+\s*$)/;
+  const markdownListItem = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
+
+  function markdownList(lines, start, depth) {
+    const [, indent, marker] = markdownListItem.exec(lines[start]);
+    const ordered = /^\d/.test(marker);
+    const items = [];
+    let end = start;
+    while (end < lines.length) {
+      const match = markdownListItem.exec(lines[end]);
+      if (!match || match[1] !== indent || /^\d/.test(match[2]) !== ordered) break;
+      const item = [match[4]];
+      const width = match[0].length - match[4].length;
+      end++;
+      while (end < lines.length) {
+        const line = lines[end];
+        const spaces = line.length - line.trimStart().length;
+        if (line.trim() && spaces <= indent.length) break;
+        item.push(line.slice(Math.min(spaces, width)));
+        end++;
+      }
+      items.push(h('li', null, markdownBlocks(item, depth + 1)));
+    }
+    const node = ordered ? h('ol', { start: parseInt(marker, 10) }, items) : h('ul', null, items);
+    return { end, node };
+  }
+
+  function markdownBlocks(lines, depth = 0) {
+    if (depth >= 12) return [h('pre', null, lines.join('\n'))];
     const blocks = [];
     let i = 0;
-    const inlineParts = (line) => {
-      const out = [];
-      const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
-      let last = 0;
-      let m;
-      while ((m = re.exec(line)) !== null) {
-        if (m.index > last) out.push(line.slice(last, m.index));
-        const tok = m[0];
-        if (tok.startsWith('`')) out.push(h('code', null, tok.slice(1, -1)));
-        else out.push(h('strong', null, tok.slice(2, -2)));
-        last = m.index + tok.length;
-      }
-      if (last < line.length) out.push(line.slice(last));
-      return out;
-    };
     while (i < lines.length) {
       const line = lines[i];
-      if (line.startsWith('```')) {
-        const codeLines = [];
+      if (!line.trim()) { i++; continue; }
+      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+      const heading = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/.exec(line);
+      if (fence) {
+        const start = ++i;
+        const closing = new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+        while (i < lines.length && !closing.test(lines[i])) i++;
+        blocks.push(h('pre', null, h('code', null, lines.slice(start, i).join('\n'))));
         i++;
-        while (i < lines.length && !lines[i].startsWith('```')) {
-          codeLines.push(lines[i]);
-          i++;
+      } else if (heading) {
+        blocks.push(h('h' + heading[1].length, null, markdownInline(heading[2].trimEnd().replace(/(?:^|\s)#+$/, ''))));
+        i++;
+      } else if (/^ {0,3}>/.test(line)) {
+        const quote = [];
+        while (i < lines.length && /^ {0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+        blocks.push(h('blockquote', null, markdownBlocks(quote, depth + 1)));
+      } else if (/^ {0,3}---+\s*$/.test(line)) {
+        blocks.push(h('hr'));
+        i++;
+      } else if (markdownListItem.test(line)) {
+        const list = markdownList(lines, i, depth);
+        blocks.push(list.node);
+        i = list.end;
+      } else {
+        const table = markdownTable(lines, i);
+        if (table) {
+          blocks.push(table.node);
+          i = table.end;
+          continue;
         }
-        i++;
-        blocks.push(h('pre', null, h('code', null, codeLines.join('\n'))));
-        continue;
-      }
-      const hm = /^(#{1,4})\s+(.*)$/.exec(line);
-      if (hm) {
-        blocks.push(h('h' + hm[1].length, null, inlineParts(hm[2])));
-        i++;
-        continue;
-      }
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push(h('li', null, inlineParts(lines[i].replace(/^\s*[-*]\s+/, ''))));
-          i++;
+        const para = [lines[i++]];
+        while (i < lines.length && lines[i].trim() && !markdownBlockStart.test(lines[i]) &&
+               !markdownTableStart(lines, i)) {
+          para.push(lines[i++]);
         }
-        blocks.push(h('ul', null, items));
-        continue;
+        blocks.push(h('p', null, markdownInline(para.join(' '))));
       }
-      if (!line.trim()) {
-        i++;
-        continue;
-      }
-      const para = [];
-      while (i < lines.length && lines[i].trim() && !lines[i].startsWith('```') && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i])) {
-        para.push(lines[i]);
-        i++;
-      }
-      blocks.push(h('p', null, inlineParts(para.join(' '))));
     }
-    return h('div', { className: 'st-md-box' }, blocks);
+    return blocks;
+  }
+
+  function renderSafeMarkdown(sourceText) {
+    const lines = String(sourceText || '').replace(/\r\n?/g, '\n').split('\n');
+    return h('div', { key: 'viewer-md', className: 'st-md-box', tabindex: '0',
+      onScroll: event => rememberFilePosition(event.currentTarget) }, markdownBlocks(lines));
+  }
+
+  function markdownLink(label, target, original) {
+    if (!label.length || /[\\\s\x00-\x1f\x7f]/.test(target)) return original;
+    if (/^https?:\/\/[^/]/i.test(target)) {
+      try {
+        const url = new URL(target);
+        if (!url.hostname || url.username || url.password) return original;
+        return h('a', { className: 'st-md-link', href: url.href, title: url.href,
+          target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }, label);
+      } catch {
+        return original;
+      }
+    }
+
+    const isArtifact = target.startsWith('richi://artifact/') || /^ra:[a-zA-Z0-9_-]+$/.test(target);
+    if (!isArtifact && /^(?:[a-z][a-z0-9+.-]*:|\/)|[?#]/i.test(target)) return original;
+    return h('button', { type: 'button', className: 'st-md-link', title: target,
+      onClick: () => followMarkdownLink(target, isArtifact) }, label);
+  }
+
+  function markdownPath(source, target) {
+    const parts = source.split('/').slice(0, -1);
+    try {
+      for (const raw of target.split('/')) {
+        const segment = decodeURIComponent(raw);
+        if (!segment || /[\/\\\x00-\x1f\x7f]/.test(segment)) return null;
+        if (segment === '..') {
+          if (!parts.pop()) return null;
+        } else if (segment !== '.') {
+          parts.push(segment);
+        }
+      }
+      return parts.join('/');
+    } catch {
+      return null;
+    }
   }
 
   function buildSandboxedSrcdoc(rawHtml) {
@@ -1347,9 +1490,61 @@
     }
   }
 
+  async function readVersionSelection(uri, project, signal, current) {
+    const initial = await apiGet('/api/artifacts/show', { uri, project, limit: 200 }, signal);
+    if (!current()) return;
+    if (initial.file || initial.has_more) {
+      const firstPage = !initial.file && initial.files?.length ? initial : null;
+      initial.files = await fetchVersionSection(initial.version_uri, project, 'files', signal, firstPage);
+      if (!current()) return;
+    }
+    const versions = await fetchVersionSection(initial.version_uri, project, 'versions', signal);
+    return { initial, versions };
+  }
+
+  async function followMarkdownLink(target, isArtifact) {
+    const project = state.project;
+    const navigation = ++activationSeq;
+    const origin = location.hash;
+    detailController?.abort();
+    const ctrl = new AbortController();
+    detailController = ctrl;
+    const current = () => ctrl === detailController && navigation === activationSeq && !mountRoot.hidden &&
+      location.hash === origin && state.project === project && state.inspectorSubTab === 'files' && !state.fileViewRaw;
+    try {
+      // Keep the source visible until the destination's complete manifest and checked bytes are available.
+      const selection = isArtifact ? await readVersionSelection(target, project, ctrl.signal, current)
+        : { initial: { ...state.showData, file: null }, versions: state.versionsList };
+      if (!current()) return;
+      const { initial } = selection;
+      const path = isArtifact ? initial.file?.path || initial.entry_path || (initial.files.length === 1 && initial.files[0].path)
+        : markdownPath(state.selectedFilePath, target);
+      if (!path) throw new Error(isArtifact ? 'Укажите ссылку на конкретный файл комплекта.' : 'Некорректный путь: ' + target);
+      const file = initial.files.find(item => item.path === path);
+      if (!file) throw new Error(`В этой версии нет файла «${path}».`);
+      const uri = buildCanonicalFileUri(initial.version_uri, path);
+      const canonical = target.replace(/%[a-f0-9]{2}/gi, code => code.toUpperCase());
+      if (uri !== buildCanonicalFileUri(initial.version_uri, path, [file]) ||
+          (initial.file?.uri && uri !== initial.file.uri) ||
+          (target.startsWith('richi://') && canonical !== (initial.file ? uri : initial.version_uri))) {
+        throw new Error('Ссылка не совпадает с полученной версией или файлом.');
+      }
+      selection.content = await readFileContent(uri, project, ctrl.signal);
+      if (!current()) return;
+      if (file.sha256 && selection.content.sha256 !== file.sha256) throw new Error('SHA-256 файла не совпадает с манифестом.');
+      // An automatic preview has no file in its address yet. Pin it before adding the next history entry.
+      state.mobileDetailOpen = true;
+      syncUrlHash(false);
+      rememberFilePosition(mountRoot.querySelector('.st-md-box'));
+      return openUriInternal(initial.version_uri, { preferredFilePath: path, exactFile: true, selection });
+    } catch (err) {
+      if (current() && err.name !== 'AbortError') setToast('Не удалось открыть ссылку: ' + err.message, true);
+    }
+  }
+
   async function openUriInternal(
     uri,
-    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false, routeHash = '' } = {}
+    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false, routeHash = '', selection = null } = {}
   ) {
     if (!uri) return;
     const previousVersion = state.selectedVersionUri;
@@ -1375,27 +1570,13 @@
     state.fileError = '';
     render();
     try {
-      const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj, limit: 200 }, ctrl.signal);
+      const result = selection || await readVersionSelection(uri, scopeProj, ctrl.signal, current);
       if (!current()) return;
-
+      const { initial, versions } = result;
       const versionUri = initial.version_uri;
       const requestedFile = initial.file?.path || preferredFilePath;
-      let manifestFiles = initial.files;
-
-      if (initial.file) {
-        state.inspectorSubTab = 'files';
-        manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal);
-        if (!current()) return;
-        initial.files = manifestFiles;
-      } else if (initial.has_more) {
-        const firstPage = initial.files?.length ? initial : null;
-        manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal, firstPage);
-        if (!current()) return;
-        initial.files = manifestFiles;
-      }
-
-      const versions = await fetchVersionSection(versionUri, scopeProj, 'versions', ctrl.signal);
-      if (!current()) return;
+      const manifestFiles = initial.files;
+      if (initial.file) state.inspectorSubTab = 'files';
 
       state.showData = initial;
       state.selectedVersionUri = versionUri;
@@ -1446,7 +1627,7 @@
       if (state.inspectorSubTab === 'forks') await loadSelectedGraph();
       if (!current()) return;
       if (targetFile) {
-        await loadSelectedFileContent(versionUri, targetFile, scopeProj);
+        await loadSelectedFileContent(versionUri, targetFile, scopeProj, result.content);
       }
       if (current() && state.inspectorSubTab === 'tasks') {
         await loadVersionTasks(versionUri, scopeProj);
@@ -1526,7 +1707,7 @@
     return content;
   }
 
-  async function loadSelectedFileContent(versionUri, filePath, project = state.project) {
+  async function loadSelectedFileContent(versionUri, filePath, project = state.project, checkedContent = null) {
     fileController?.abort();
     const ctrl = new AbortController();
     fileController = ctrl;
@@ -1539,7 +1720,7 @@
     state.fileLinkPages = ['outgoing', 'incoming'].map((section) => newSectionPage(fileUri, project, section, 100));
     const links = Promise.all(state.fileLinkPages.map(readFileLinks));
     try {
-      const content = await readFileContent(fileUri, project, ctrl.signal);
+      const content = checkedContent || await readFileContent(fileUri, project, ctrl.signal);
       if (!ctrl.signal.aborted) state.fileContent = { ...content, fileUri };
     } catch (err) {
       if (!ctrl.signal.aborted) {
@@ -3795,6 +3976,8 @@
       : files[0] || null;
     const fc = state.fileContent;
     const kind = activeFileObj ? detectFileKind(activeFileObj.path, fc?.binary) : 'text';
+    const partialMarkdown = kind === 'markdown' && fc?.truncated;
+    const showSource = state.fileViewRaw || partialMarkdown;
     const isTableKind = (kind === 'csv' || kind === 'tsv') && !state.fileViewRaw;
     const dataTableKey = `csv:${d.version_uri}:${activeFileObj?.path || ''}`;
 
@@ -3803,8 +3986,8 @@
       formattedText = formatJsonPreview(formattedText);
     }
 
-    const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || state.fileViewRaw);
-    const codeRender = fc && !fc.binary && !isTableKind && (kind === 'json' || kind === 'text' || state.fileViewRaw)
+    const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || showSource);
+    const codeRender = canSearchInFile && !isTableKind
       ? renderCodeWithLineNumbers(formattedText, state.fileFindQuery)
       : null;
 
@@ -3825,10 +4008,8 @@
         h('p', { style: { fontSize: '12.5px' } }, `Размер: ${formatBytes(fc.size_bytes)}. Скачайте проверенную копию для локального открытия.`),
         h('button', { type: 'button', className: 'primary', onClick: () => triggerDownload(fc.fileUri) }, 'Скачать проверенный файл')
       );
-    } else if (kind === 'markdown' && !state.fileViewRaw) {
-      const mdNode = renderSafeMarkdown(fc.text);
-      mdNode.key = 'viewer-md';
-      bodyNode = mdNode;
+    } else if (kind === 'markdown' && !showSource) {
+      bodyNode = renderSafeMarkdown(fc.text);
     } else if (kind === 'html' && !state.fileViewRaw) {
       bodyNode = h('iframe', {
         key: 'viewer-html',
@@ -3927,7 +4108,7 @@
             onClick: () => handleCopyShortOrCanonical(buildCanonicalFileUri(d.version_uri, activeFileObj.path, files)) }, 'URI файла') : null,
           activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
           tableRowsTruncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'показаны первые 300 строк') : null,
-          fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } },
+          fc?.truncated && !partialMarkdown ? h('span', { style: { color: 'var(--st-warn)' } },
             isTableKind ? 'Показаны только целые строки из начала файла' : 'первые 64 КБ') : null
         ),
         fc && !fc.binary
@@ -3986,7 +4167,7 @@
                       : null,
                   ]
                 : null,
-              ['markdown', 'html', 'csv', 'tsv', 'json'].includes(kind)
+              !partialMarkdown && ['markdown', 'html', 'csv', 'tsv', 'json'].includes(kind)
                 ? h(
                     'button',
                     {
@@ -3996,7 +4177,7 @@
                       onClick: () => {
                         state.fileViewRaw = !state.fileViewRaw;
                         render();
-                        rememberFilePosition(mountRoot.querySelector('.st-code-scroll') || mountRoot.querySelector('.st-data-table-wrap'));
+                        rememberFilePosition(mountRoot.querySelector('.st-code-scroll, .st-data-table-wrap, .st-md-box'));
                       },
                     },
                     state.fileViewRaw
@@ -4010,7 +4191,7 @@
                       : 'Исходник'
                   )
                 : null,
-              !isTableKind && (kind === 'text' || kind === 'json' || state.fileViewRaw)
+              codeRender
                 ? h(
                     'button',
                     {
@@ -4039,6 +4220,13 @@
             )
           : null
       ),
+      partialMarkdown ? h('div', { key: 'partial-markdown', className: 'st-strip is-warn', role: 'status' },
+        h('span', null, 'Показано только начало исходника Markdown',
+          Number.isInteger(fc.returned_bytes) && Number.isInteger(fc.size_bytes)
+            ? ` (${fc.returned_bytes.toLocaleString('ru-RU')} из ${fc.size_bytes.toLocaleString('ru-RU')} байт)` : '',
+          '. Последняя строка может обрываться внутри числа или ссылки.'),
+        h('button', { type: 'button', className: 'small', onClick: () => triggerDownload(fc.fileUri) },
+          'Скачать полную версию')) : null,
       bodyNode
     );
   }

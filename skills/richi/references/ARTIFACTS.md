@@ -80,6 +80,12 @@ Use `artifact suggest PREFIX` to find words in titles, file names and tags acros
 
 In the map, storage search also checks earlier versions in the selected project and task. When multiple matching versions contain the same path in a card, its suggestion opens the newest of those versions. In List, a card row opens the edition shown on its badge. To open a particular historical file, choose its path in a search suggestion or in Tree.
 
+The **Storage** tab renders complete `.md` and `.markdown` previews with headings, emphasis, lists, quotes, code, tables and links. **Исходник** opens the source. **Копировать** copies the source in either view. If the table rows have different numbers of cells, the viewer shows the original table with a warning. Escape a pipe inside a cell as `\|`.
+
+The preview reads up to 65,536 bytes. If it ends in the middle of a file, Storage shows only the raw prefix with a warning. The last line can cut through a number or link. Choose **Скачать полную версию** to download the verified file from that version.
+
+Follow a relative link to open a file from the same version. Links to `ra:` and `richi://artifact/` targets use the current project filter. If the target cannot be verified, the document stays open. HTTP(S) links open in a new tab. The viewer displays HTML as text and images as their captions.
+
 Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
 
 For file dependencies across a whole version, use its URI with `--section outgoing` (sources) or `--section incoming` (dependents). Each link includes its local file path and the exact URI of the related file. Use a file URI with the same section to restrict the result to that file.

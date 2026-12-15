@@ -77,6 +77,11 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   <div class="st-viewer-meta"><select class="st-file-switcher"><option>metrics.json (16 Б)</option></select>
                     <span>1/2</span><button>URI файла</button><span title="SHA-256: digest">sha256:35e9c583ea…</span></div>
                 </section>
+                <section class="st-viewer-card" style="height:340px">
+                  <article class="st-md-box">
+                    <p></p><div class="st-md-table"><table><tr><td></td></tr></table></div>
+                  </article>
+                </section>
                 <section class="st-diff-wrap"><article class="st-card">
                   <div class="st-table-wrap"><table class="st-table">
                     <thead><tr><th>Изменение</th><th>Файл отчёта</th><th>Целевой источник</th></tr></thead>
@@ -171,6 +176,15 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       });
                       measurements.push((meta === single ? 'reader-uri:' : 'bundle-controls:') + width + ':' + controlsFit);
                     }
+                    const report = doc.querySelector('.st-md-box');
+                    const table = report.querySelector('.st-md-table');
+                    report.querySelector('p').textContent = 'long-report-'.repeat(500);
+                    table.querySelector('td').textContent = '1'.repeat(400);
+                    report.scrollTop = report.scrollHeight;
+                    table.scrollLeft = table.scrollWidth;
+                    measurements.push('markdown:' + width + ':' + (report.scrollTop > 0 && table.scrollLeft > 0 &&
+                      report.scrollWidth <= report.clientWidth + 1 &&
+                      table.getBoundingClientRect().right <= doc.documentElement.clientWidth));
                     const view = doc.querySelector('.st-table-wrap');
                     const bounds = view.getBoundingClientRect();
                     const rows = [...view.querySelectorAll('tbody tr')];
