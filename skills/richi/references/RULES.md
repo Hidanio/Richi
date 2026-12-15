@@ -20,7 +20,7 @@ richi --compact-json --project-path /work/example rules show
 
 Run it after the chat is bound (and after `project check` for repository work),
 again after context compaction or restore, and when work moves to another
-project. `rules` holds every applicable rule in full: global ones first, then
+project. `rules` holds every applicable standing rule in full, global ones first, then
 the project's, each with its `id`, optional `title`, scope, `text`, skills,
 optional recommended `scenario`, and `updated_at`. When the chat has active or terminal-started scenario
 runs on schema 8, `rules show` also includes `active_scenarios` to remind the

@@ -88,6 +88,7 @@ class StorageMarkdownTests(unittest.TestCase):
             '| name | score |\n| --- | --- |\n| 7.42 |',
             'alg | p95\n---|---\nA | 7.42\nB\nC | 6.5',
             'alg | p95\n---|---\nA | 7.42\nB',
+            'alg | p95\n---|---\n| A | 7.42 | x |\n| - | - | - |\n| B | 6.5 | y |',
           ]) {
             text = '# Result\n\n' + table + '\n\nNext paragraph';
             await RichiStorage.activate(route);
@@ -110,10 +111,26 @@ class StorageMarkdownTests(unittest.TestCase):
             assert.deepEqual(all(doc(), 'td').map(td => td.textContent), ['A', '7.42', '', '']);
             assert.equal(doc().childNodes[1].tag, tag);
           }
-          text = table + '\n| note |\n| --- |\nNext';
+          const next = '| note |\n| --- |\nNext';
+          text = table + '\n' + next;
+          await RichiStorage.activate(route);
+          assert.equal(all(doc(), 'pre')[0].textContent, text);
+          assert.match(doc().textContent, /разное число ячеек/);
+          text = table + '\n\n' + next;
           await RichiStorage.activate(route);
           assert.equal(all(doc(), 'table').length, 2);
           assert.deepEqual(all(doc(), 'td').map(td => td.textContent), ['A', '7.42', '', '', 'Next']);
+        """)
+
+    def test_markdown_dashes_inside_a_table_are_data(self):
+        self.run_markdown_viewer(r"""
+          for (const dash of ['-', '---']) {
+            text = '| Версия | p95 |\n| --- | --- |\n| A | 7.42 |\n| ' + dash + ' | ' + dash + ' |\n| B | 6.5 |';
+            await RichiStorage.activate(route);
+            assert.equal(all(doc(), 'table').length, 1);
+            assert.deepEqual(all(doc(), 'th').map(cell => cell.textContent), ['Версия', 'p95']);
+            assert.deepEqual(all(doc(), 'td').map(cell => cell.textContent), ['A', '7.42', dash, dash, 'B', '6.5']);
+          }
         """)
 
     def test_markdown_cut_inside_number_offers_raw_prefix_and_verified_download(self):
