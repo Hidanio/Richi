@@ -819,6 +819,8 @@ def main(argv=None):
                         help="Run only this source release (repeatable); skips the chained path")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
     parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
+    parser.add_argument("--require-runtime", action="store_true",
+                        help="Fail if this host cannot exercise installation and migration to private Python")
     parser.add_argument("--verify-other-runtimes", action="store_true",
                         help="Also download, unpack and hash each non-native Python archive (case-sensitive disk)")
     args = parser.parse_args(argv)
@@ -846,6 +848,8 @@ def main(argv=None):
         if args.verify_other_runtimes:
             verify_other_runtimes(work)
         archive = runtime_archive(work, args.python_archive)
+        if args.require_runtime and not archive:
+            parser.error("This job requires a pinned Python runtime for the current platform")
         if archive:
             fresh_runtime(work, candidate, archive)
             print("Passed fresh private Python installation", flush=True)

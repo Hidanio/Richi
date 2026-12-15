@@ -107,7 +107,7 @@ jobs:
       - name: Update every published release to this release in place
         run: |
           python -m pip install build
-          python tests/update_matrix_e2e.py dist ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.15' && '--verify-other-runtimes' || '' }}
+          python tests/update_matrix_e2e.py dist --require-runtime ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.15' && '--verify-other-runtimes' || '' }}
 
   publish:
     needs: [build, test]

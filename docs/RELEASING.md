@@ -25,6 +25,9 @@ release environments and the original launcher, then checks another scheduled
 run and offline rollback where compatible. To repeat with a local copy of the
 matching archive, pass `--python-archive PATH` to `tests/update_matrix_e2e.py`.
 The updater checks its size and digest even for a local copy.
+Both CI workflows pass `--require-runtime` so missing platform support fails
+the job. Local runs on unsupported platforms can still test wheel updates
+without that flag.
 The matrix also installs the candidate from scratch using the same archive,
 changes `XDG_DATA_HOME` and checks that a repeat needs no runtime download.
 For a switch within one release it checks the map's active generation and

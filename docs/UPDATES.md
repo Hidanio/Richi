@@ -62,7 +62,10 @@ Existing installations first accept a compatible wheel on their original Python.
 On the next `update apply` or scheduled installation, Richi prepares both the
 requested release and the rollback release on the private interpreter. This
 can run even when the application version is unchanged. Check-only policies
-never install it. Richi switches only dedicated environments created by its
+never install it. A scheduled check without installation reports `up_to_date`
+when the wheel matches and only the Python switch is pending. Run
+`richi update check` to see that switch.
+Richi switches only dedicated environments created by its
 installer on supported systems. It skips the switch if it detects extra
 packages or commands, modified Richi files or unexpected interpreter links.
 It cannot detect every use of a shared environment. For example, it does

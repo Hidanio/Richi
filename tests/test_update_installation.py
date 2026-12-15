@@ -820,6 +820,49 @@ class InstallationTests(unittest.TestCase):
             with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
                 self.assertEqual(auto.run()["status"], "updated")
 
+    def test_prepared_switch_retries_local_io_before_pointer_commit(self):
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            write = installation._atomic_json
+            for name, replaced in (("setup-pending.json", False), ("setup-pending.json", True),
+                                   ("state.json", False)):
+                def fail(path, value):
+                    if path == self.root / name:
+                        if replaced:
+                            write(path, value)
+                        raise OSError("activation write failed")
+                    write(path, value)
+                with self.subTest(name=name, replaced=replaced), \
+                        patch.object(auto, "_now", return_value=auto.status()["next_due"]), \
+                        patch.object(installation, "_atomic_json", side_effect=fail):
+                    result = auto.run()
+                    self.assertEqual(result["status"], "interrupted_check")
+                    self.assertIsNone(auto.status()["quarantine"])
+                    self.assertIsNone(auto.status()["in_progress"])
+                    self.assertFalse(installation.files_pending(self.ctx))
+                    self.assertEqual(self.state(), before)
+                    self.assertFalse((self.prefix / "bin/python").is_symlink())
+            with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+
+    def test_prepared_switch_still_rejects_invalid_plans(self):
+        from richi_launcher import setup_files
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            with patch.object(setup_files, "begin", side_effect=ConfigError("plan changed")):
+                self.assertEqual(auto.run()["status"], "candidate_failed")
+            self.assertEqual(self.state(), before)
+            self.assertEqual(auto.status()["quarantine"]["version"], "0.4.0")
+
+    def test_prepared_switch_recovers_committed_generation_after_non_io_failure(self):
+        from richi_launcher import setup_files
+        with self.scheduled_switch() as auto:
+            with patch.object(setup_files, "finish", side_effect=ConfigError("finish interrupted")):
+                self.assertEqual(auto.run()["status"], "recovered_updated")
+            self.assertFalse(installation.files_pending(self.ctx))
+            self.assertIsNone(auto.status()["quarantine"])
+            self.assertEqual(auto._state(self.ctx)["approved_generation"], self.state()["current"])
+
     def test_approval_error_after_pointer_commit_recovers_the_selected_pair(self):
         with self.scheduled_switch() as auto:
             write = auto._write

@@ -332,8 +332,9 @@ class PlatformTests(unittest.TestCase):
                 with patch.object(runtime.sys, "platform", "darwin"):
                     self.assertEqual(runtime.target(), runtime._PREFIX + arch + "-apple-darwin")
                 with patch.object(runtime.sys, "platform", "linux"):
-                    with patch.object(os, "confstr", return_value="glibc 2.36"):
+                    with patch.object(os, "confstr", return_value="glibc 2.36") as confstr:
                         self.assertEqual(runtime.target(), runtime._PREFIX + arch + "-unknown-linux-gnu")
+                        confstr.assert_called_once_with("CS_GNU_LIBC_VERSION")
                     for other in (None, "musl 1.2"):
                         with patch.object(os, "confstr", return_value=other):
                             self.assertIsNone(runtime.target())

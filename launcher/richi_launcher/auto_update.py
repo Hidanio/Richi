@@ -545,9 +545,13 @@ def run():
         except (ConfigError, OSError) as exc:
             active = _state(ctx).get("in_progress")
             if (active and active["attempt_id"] == pending["attempt_id"]
-                    and active.get("target_generation")
-                    and installation._state(ctx)["current"] == active["target_generation"]):
-                return _recovery(ctx, active)
+                    and active.get("target_generation")):
+                # A prepared activation can fail while writing the file journal
+                # or replacing the pointer. Reconcile under both locks as after
+                # an interruption. apply_release wraps local I/O in ConfigError.
+                if (isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+                        or installation._state(ctx)["current"] == active["target_generation"]):
+                    return _recovery(ctx, active)
             return _finish(ctx, pending, "candidate_failed", version=version, error=exc,
                            quarantine={"version": version, "wheel_sha256": checksum, "reason": _error(exc)})
         outcome = result["status"]

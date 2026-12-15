@@ -138,4 +138,4 @@ jobs:
       - run: python -m build --wheel --outdir dist
       - run: python -m pip install --no-deps dist/*.whl
       - run: python scripts/release_manifest.py dist/*.whl
-      - run: python tests/update_matrix_e2e.py dist
+      - run: python tests/update_matrix_e2e.py dist --require-runtime
