@@ -150,6 +150,89 @@ class StorageMarkdownTests(unittest.TestCase):
           assert.equal(field().value,'my draft');
         """)
 
+    def test_markdown_links_preserve_tag_drafts_per_card_in_this_tab(self):
+        self.run_storage_panel_script(r"""
+          const previous = fetch, source = {path:'README.md',uri:v1+'/README.md',sha256:'4'.repeat(64)};
+          const target = {path:'metrics.json',uri:reportV1+'/metrics.json',sha256:'2'.repeat(64)};
+          const ok = data => ({ok:true,status:200,json:async()=>data});
+          let release;
+          globalThis.fetch = async (url, init) => {
+            const {pathname,searchParams:q} = new URL(url,'http://localhost');
+            const uri = q.get('uri');
+            if (pathname === '/api/artifacts/show') {
+              const section = q.get('section');
+              if (uri === v1 && !section) {
+                const current = await (await previous(url,init)).json();
+                return ok({...current,files:[source],entry_path:source.path});
+              }
+              if (uri === reportV1 || uri === target.uri) {
+                if (!section) return ok({version_uri:reportV1,version:1,artifact_id:'report',
+                  file:uri === target.uri ? target : null,files:[target],entry_path:target.path,
+                  card:{artifact_id:'report',title:'Report',projects:['search'],updated_at:'2026-12-05T06:00:00Z'}});
+                if (section === 'files') return ok({files:[target]});
+                if (section === 'versions') return ok({versions:[{version:1,version_uri:reportV1}]});
+              }
+            }
+            if (pathname === '/api/artifacts/content' && uri === source.uri)
+              return ok({binary:false,sha256:source.sha256,text:'[Metrics]('+v2+'/metrics.json) [Report]('+target.uri+')'});
+            if (pathname === '/api/artifacts/tag') await new Promise(resolve => { release = resolve; });
+            return previous(url,init);
+          };
+          history.replaceState = history.pushState = (s,_title,url) => {history.state=s;location.hash=url;};
+          const origin = '#storage?' + new URLSearchParams({project:'search',uri:v1,file:source.path});
+          const click = label => findNode(mount,n=>n.tag==='button'&&n.textContent.startsWith(label)).dispatchAsync('click');
+          const field = () => findNode(mount,n=>n.tag==='input'&&n.attrs.placeholder?.includes('Новый тег'));
+          const type = value => field().dispatchAsync('input',{target:{value}});
+          await RichiStorage.activate(location.hash=origin);
+          await click('Задачи и теги');
+          await type('bench-draft');
+          await click('Просмотр файла');
+          await click('Metrics');
+          assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'),v2);
+          assert.ok(RichiStorage.hasUnsavedDraft());
+          await click('Задачи и теги');
+          assert.equal(field().value,'bench-draft');
+          await RichiStorage.activate(location.hash=origin);
+          await click('Report');
+          const foreign = location.hash;
+          assert.equal(new URLSearchParams(foreign.split('?')[1]).get('uri'),reportV1);
+          await click('Задачи и теги');
+          assert.equal(field().value,'');
+          await type('report-draft');
+          await RichiStorage.activate(location.hash=origin);
+          await click('Задачи и теги');
+          assert.equal(field().value,'bench-draft');
+          assert.deepEqual(recordedPosts,[]);
+          await field().parentNode.dispatchAsync('submit',{preventDefault(){}});
+          await RichiStorage.activate(location.hash=foreign);
+          await click('Задачи и теги');
+          release();
+          await new Promise(setImmediate);
+          assert.equal(field().value,'report-draft');
+          assert.deepEqual(recordedPosts.map(p=>[p.path,p.body.id,p.body.add]),[
+            ['/api/artifacts/tag','bench',['bench-draft']]]);
+          await RichiStorage.activate(location.hash=origin);
+          await click('Задачи и теги');
+          assert.equal(field().value,'');
+          assert.ok(RichiStorage.hasUnsavedDraft());
+          await RichiStorage.activate(location.hash=foreign);
+          await click('Задачи и теги');
+          secretTok = null;
+          RichiStorage.syncAuth(false);
+          assert.equal(field(),null);
+          assert.equal(findNode(mount,n=>n.value==='report-draft'),null);
+          RichiStorage.deactivate();
+          await RichiStorage.activate(location.hash);
+          const locked = findNode(mount,n=>n.tag==='input'&&n.attrs.placeholder?.includes('Изменение тегов'));
+          assert.ok(locked.disabled);
+          assert.equal(locked.value,'');
+          await locked.parentNode.dispatchAsync('submit',{preventDefault(){}});
+          await RichiStorage.activate(location.hash=origin);
+          RichiStorage.notifyStoreChanged();
+          assert.match(mount.textContent,/report: report-draft/);
+          assert.equal(recordedPosts.length,1);
+        """)
+
     def test_markdown_ambiguous_table_shows_every_source_cell_and_warning(self):
         self.run_markdown_viewer(r"""
           for (const table of [
@@ -265,6 +348,8 @@ class StorageMarkdownTests(unittest.TestCase):
             '[Alias](' + alias + ')', '[Other](ra:BBBBBBBBBBBBBBBB)', '[Missing](unknown.txt)',
             '[Bad path](../../outside)', '[Forged](' + v1 + '/forged.json)', '[Broken](../broken.txt)',
             '[Changed](../changed.txt)', '[No checksum](../absent.txt)',
+            '[Missing digest](../missing-digest.txt)', '[Malformed digest](../malformed-digest.txt)',
+            '[Inconsistent alias](ra:CCCCCCCCCCCCCCCC)', '[Missing URI](../missing-uri.txt)',
             '[Anchor](readme.md#section)', '[Query](readme.md?mode=1)',
           ].join(' ');
           const scope = [], reads = [];
@@ -280,11 +365,19 @@ class StorageMarkdownTests(unittest.TestCase):
                 q.set('uri', v2 + '/metrics.json');
                 return previous(pathname + '?' + q, init);
               }
+              if (uri === 'ra:CCCCCCCCCCCCCCCC') {
+                q.set('uri', v2 + '/metrics.json');
+                const details = await (await previous(pathname + '?' + q,init)).json();
+                return ok({...details,file:{...details.file,sha256:'c'.repeat(64)}});
+              }
               if (uri === v1 && !q.has('section'))
                 return ok({version_uri:v1,version:1,artifact_id:'bench',files:[source],entry_path:source.path,
                   has_more:true,next_after:'more'});
               if (uri === v1 && q.get('after') === 'more')
-                return ok({files:[output, {path:'broken.txt',uri:v1+'/broken.txt'},
+                return ok({files:[output, {path:'broken.txt',uri:v1+'/broken.txt',sha256:'b'.repeat(64)},
+                  {path:'missing-digest.txt',uri:v1+'/missing-digest.txt'},
+                  {path:'malformed-digest.txt',uri:v1+'/malformed-digest.txt',sha256:'wrong'},
+                  {path:'missing-uri.txt',sha256:'d'.repeat(64)},
                   {path:'changed.txt',uri:v1+'/changed.txt',sha256:'b'.repeat(64)},
                   {path:'absent.txt',uri:v1+'/absent.txt',sha256:'b'.repeat(64)}]});
             }
@@ -294,6 +387,7 @@ class StorageMarkdownTests(unittest.TestCase):
               if (uri === output.uri) return ok({binary:false,text:'old observation',sha256:output.sha256});
               if (uri.endsWith('/changed.txt')) return ok({binary:false,text:'other version',sha256:'c'.repeat(64)});
               if (uri.endsWith('/absent.txt')) return ok({binary:false,text:'unverified'});
+              if (uri.endsWith('-digest.txt')) return ok({binary:false,text:'unverified',sha256:'wrong'});
               if (uri.endsWith('/broken.txt'))
                 return {ok:false,status:409,json:async()=>({error:'SHA-256 mismatch'})};
             }
@@ -312,7 +406,9 @@ class StorageMarkdownTests(unittest.TestCase):
           await docNode.dispatchAsync('scroll',{currentTarget:docNode});
           for (const [label,reason] of [['Other','Not in this project'],['Missing','unknown.txt'],['Bad path','Некорректный путь'],
               ['Forged','Ссылка не совпадает'],['Broken','SHA-256 mismatch'],['Changed','SHA-256 файла не совпадает'],
-              ['No checksum','SHA-256 файла не совпадает']]) {
+              ['No checksum','SHA-256 файла не совпадает'],['Missing digest','нет корректной контрольной суммы'],
+              ['Malformed digest','нет корректной контрольной суммы'],['Inconsistent alias','Ссылка не совпадает'],
+              ['Missing URI','Ссылка не совпадает']]) {
             await click(label);
             assert.ok(mount.textContent.includes(reason), label + ' reports why opening failed');
             assert.equal(location.hash,origin);

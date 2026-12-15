@@ -32,11 +32,18 @@ const rules=[{text:'Use only test data.\\n<img src=x>',source:'human:local',crea
              {text:'⚠ '.repeat(800)+'end of second rule'}];
 const active={project,task_id:'a',board_stage:'in_progress',revision:2,version:2,rules};
 const done={...active,board_stage:'done',revision:3,review_token:'token-1'};
+const deleted=({review_token,...set})=>({...set,rules:[],version:0,deleted_version:set.version});
 const taskPage=set=>({...card,workspace:'local',card:{kind:'task',title:'Task A',native_id:'a',id:cardRef,project_ids:['demo','other']},
   memberships:[{role:'task',project_id:'demo'},{role:'task',project_id:'other'}],task_rules:set});
 editing=true;data=taskPage(active);
 const section=()=>nodes(renderDetail()).find(n=>n.id==='task-rules');
 const dialogButton=key=>buttonFor(modal,key);
+const prepareWrite=set=>{
+  const remove=set.board_stage==='done';
+  buttonFor(section(),remove?'taskRulesRemove':'taskRuleAdd').click();
+  if(!remove)nodes(modal).find(n=>n.tagName==='TEXTAREA').value='Private draft';
+  return dialogButton(remove?'taskRulesDelete':'taskRuleAdd');
+};
 """
         self.run_page(words + detail + setup + checks)
 
@@ -59,6 +66,11 @@ assert.ok(!buttonFor(section(),'taskRuleAdd'));
 delete data.task_rules_problem;
 data.task_rules={...active,task_id:'b'};
 assert.equal(section(),undefined);
+for(const bad of [{...done,rules:null},{...done,rules:[rules[0]]},{...done,rules:[rules[0],{}]}]){
+  data.task_rules=bad;
+  assert.ok(parts(section()).includes('taskRulesIncomplete'));
+  assert.ok(!buttonFor(section(),'taskRulesRemove'));
+}
 """)
 
     def test_add_uses_the_rendered_version_without_persisting_the_text(self):
@@ -150,7 +162,7 @@ for(const timing of ['before','during','after']){
   const read=load();
   buttonFor(section(),'taskRulesRemove').click();
   if(timing==='before'){complete(respond(taskPage(done)));await read;}
-  const empty={...done,review_token:null,version:0,rules:[]};
+  const empty=deleted(done);
   let save;replies.push(new Promise(resolve=>{save=resolve}));
   const write=dialogButton('taskRulesDelete').click();
   if(timing==='during'){complete(respond(taskPage(done)));await read;}
@@ -164,6 +176,94 @@ for(const timing of ['before','during','after']){
 assert.deepEqual(requests.map(r=>r.method),Array(3).fill(['GET','GET','POST']).flat());
 """)
 
+    def test_incomplete_success_cannot_acknowledge_changes_or_reuse_consent(self):
+        self.run_rules("""
+const added={...active,version:3,rules:[...rules,{text:'Private draft'}]};
+for(const [set,responses] of [
+  [done,[done,{...done,review_token:null},{...deleted(done),deleted_version:undefined},
+         {...deleted(done),deleted_version:1},{...deleted(done),review_token:'token-1'},
+         {...deleted(done),revision:4},{...deleted(done),task_id:'other'}]],
+  [active,[active,{...added,project:'other'},{...added,board_stage:'done'},{...added,rules},
+           {...added,rules:[...rules,{text:'Wrong draft'}]},{...added,rules:[null,...added.rules.slice(1)]},
+           {...added,rules:[{text:rules[0].text},...added.rules.slice(1)]},
+           {...added,rules:[{text:'Wrong rule'},...added.rules.slice(1)]}]]
+]){
+  for(const payload of responses){
+    data=taskPage(set);
+    const submit=prepareWrite(set),start=requests.length;
+    replies.push(respond(payload),respond(taskPage(set)));
+    await submit.click();await submit.click();
+    assert.deepEqual(requests.slice(start).map(r=>r.method),['POST','GET']);
+    assert.equal(modal.open,false);assert.equal(modal.children.length,0);
+    assert.equal($('feedback').textContent,'taskRulesUnknown');
+    assert.equal(data.task_rules,set);
+    assert.equal(storage.size,0);assert.equal(pending,null);
+  }
+}
+""")
+
+    def test_validation_preserves_the_draft_and_permission_loss_removes_rule_text(self):
+        self.run_rules("""
+const add=prepareWrite(active);
+replies.push(respond({error:'Too many rules'},400));
+await add.click();
+assert.ok(modal.open);assert.ok(parts(modal).includes('Too many rules'));
+assert.equal(nodes(modal).find(n=>n.tagName==='TEXTAREA').value,'Private draft');
+dialogButton('cancel').click();
+data=taskPage(done);
+const remove=prepareWrite(done);
+replies.push(respond({error:'Private token-1'},400),respond(taskPage(done)));
+await remove.click();await remove.click();
+assert.equal(modal.open,false);assert.equal(modal.children.length,0);
+assert.equal($('feedback').textContent,'taskRulesRejected');
+for(const set of [done,active]){
+  data=taskPage(set);editing=true;
+  const submit=prepareWrite(set);
+  replies.push(respond({code:'not_editing'},403),respond({...taskPage(undefined),editing:false}));
+  await submit.click();await submit.click();
+  assert.equal($('feedback').textContent,'taskRulesForbidden');
+  assert.equal(editing,false);assert.equal(modal.open,false);
+  assert.equal(modal.children.length,0);assert.equal(section(),undefined);
+  assert.equal(storage.size,0);assert.equal(pending,null);
+}
+assert.deepEqual(requests.map(r=>r.method),['POST','POST','GET','POST','GET','POST','GET']);
+""")
+
+    def test_failed_write_after_navigation_reports_only_the_original_scope_and_never_retries(self):
+        self.run_rules("""
+for(const set of [active,done]){
+  for(const [status,reason] of [[400,'taskRulesRejected'],[403,'taskRulesForbidden'],[409,'taskRulesChanged'],[503,'taskRulesUnknown']]){
+    for(const target of ['list','card','hash']){
+      const start=requests.length;
+      project='demo';cardRef='entry:a';location.href='http://localhost/tracker?project=demo&ref=entry%3Aa';
+      replies.push(respond(taskPage(set)));await load();
+      $('feedback').textContent='';
+      const submit=prepareWrite(set);
+      let save;replies.push(new Promise(resolve=>{save=resolve}));
+      const write=submit.click();
+      if(target==='hash')location.href+='#task-rules';
+      else{
+        project='other';cardRef=target==='list'?'':'entry:b';
+        location.href='http://localhost/tracker?project=other'+(cardRef?'&ref=entry%3Ab':'');
+      }
+      navigationChanged();
+      const destination=target==='list'?{projects:[],editing:true,store_id:'demo',items:[]}:
+        target==='card'?{...card,card:{kind:'task',native_id:'b'}}:taskPage(set);
+      replies.push(respond(destination));await load();
+      if(target==='hash')replies.push(respond(taskPage(set)));
+      save(status===503?unavailable:respond({error:'Private draft token-1',code:'conflict'},status));
+      await write;await submit.click();
+      assert.equal(modal.open,false);assert.equal(modal.children.length,0);
+      assert.equal($('feedback').textContent,'demo · a · '+reason);
+      if(target!=='hash')assert.equal(data,destination);
+      assert.deepEqual(requests.slice(start).map(r=>r.method),
+        target==='hash'?['GET','POST','GET','GET']:['GET','POST','GET']);
+      assert.equal(storage.size,0);assert.equal(pending,null);
+    }
+  }
+}
+""")
+
     def test_same_card_navigation_during_write_cannot_replace_the_pending_result(self):
         self.run_rules("""
 replies.push(respond(taskPage(done)));await load();
@@ -173,7 +273,7 @@ const write=dialogButton('taskRulesDelete').click();
 location.href+='#task-rules';navigationChanged();
 assert.equal(modal.open,false);
 replies.push(respond(taskPage(done)));await load();
-save(respond({...done,review_token:null,version:0,rules:[]}));await write;
+save(respond(deleted(done)));await write;
 assert.equal(data.task_rules.version,0);
 assert.ok(!buttonFor(section(),'taskRulesRemove'));
 assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET']);
@@ -192,7 +292,7 @@ replies.push(respond({projects:[],editing:true,store_id:'demo',items:[]}));await
 navigationChanged();cardRef='entry:a';location.href=taskUrl;
 let release;replies.push(new Promise(resolve=>{release=resolve}));
 const earlierRead=load();
-const empty={...done,review_token:null,version:0,rules:[]};
+const empty=deleted(done);
 replies.push(respond(taskPage(empty)));
 save(respond(empty));await write;
 release(respond(taskPage(done)));await earlierRead;
@@ -228,7 +328,7 @@ assert.deepEqual(JSON.parse(requests[0].body),{action:'task-rules-delete',task_i
 assert.equal($('feedback').textContent,'taskRulesChanged');
 open();assert.ok(parts(modal).includes('Third instruction'));await confirm.click();
 assert.equal(requests.length,2);
-replies.push(respond({...done,version:4,rules:[],review_token:null}));
+replies.push(respond(deleted(updated)));
 await dialogButton('taskRulesDelete').click();
 assert.deepEqual(JSON.parse(requests[2].body),{action:'task-rules-delete',task_id:'a',project,revision:3,expected_version:3,review_token:'token-2'});
 assert.ok(!buttonFor(section(),'taskRulesRemove'));
@@ -250,7 +350,7 @@ const pendingWrite=submit.click();await submit.click();
 assert.equal(requests.length,1);
 navigationChanged();project='other';cardRef='entry:b';
 const destination=taskPage({...active,project,task_id:'b'});data=destination;
-complete(respond({...done,rules:[]}));await pendingWrite;
+complete(respond(deleted(done)));await pendingWrite;
 assert.equal(data,destination);assert.equal(busy,false);
 """)
 
@@ -260,7 +360,7 @@ data=taskPage(done);replies.push(respond(data));await load();
 let complete;replies.push(new Promise(resolve=>{complete=resolve}));
 const poll=refreshBoard();
 buttonFor(section(),'taskRulesRemove').click();
-const empty={...done,review_token:null,version:0,rules:[]};
+const empty=deleted(done);
 replies.push(respond(empty));await dialogButton('taskRulesDelete').click();
 complete(respond(taskPage(done)));await poll;
 assert.ok(!parts(section()).includes(rules[0].text));

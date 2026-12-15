@@ -669,16 +669,16 @@
     return link;
   }
 
-  function reportText(text,project,cls='rw-step-text'){
+  function reportText(text,project,{cls='rw-step-text',recordedSummary=false}={}){
     if(!globalThis.RichiMarkdown)return el('div',cls,text);
     const box=el('div',cls);
-    box.append(globalThis.RichiMarkdown.render(text,{project,language:rwState.lang,onArtifactClick}));
+    box.append(globalThis.RichiMarkdown.render(text,{project,language:rwState.lang,onArtifactClick,recordedSummary}));
     return box;
   }
 
   function stepSummary(step,project){
     // Keep literal human answers and generated memory excerpts intact.
-    if(['gate','checklist','memory.brief','memory.recall','scenario'].includes(step.type)){
+    if(['gate','checklist','memory.brief','memory.recall','memory.record','scenario'].includes(step.type)){
       return el('div','rw-step-text',step.summary);
     }
     return reportText(step.summary,project);
@@ -731,7 +731,10 @@
       else if(!artifacts.size)body.append(el('p','rw-muted-note',wt('noStepSummary')));
     }
     for(const step of records){
-      if(step.recorded_summary)body.append(outcomeText(step.recorded_summary,reportText(step.recorded_summary,run.project_id)));
+      if(step.recorded_summary){
+        const content=reportText(step.recorded_summary,run.project_id,{recordedSummary:true});
+        body.append(outcomeText(step.recorded_summary,content));
+      }
       const params=new URLSearchParams({ref:step.record_ref});
       if(run.project_id)params.set('project',run.project_id);
       const link=el('a','',wt('recordedEntry')+' · '+(step.title||step.key));
@@ -756,7 +759,7 @@
     const items=observations.map(({observation,limitation})=>{
       const item=el('li');
       item.append(outcomeText(observation,reportText(observation,project)));
-      if(limitation)item.append(reportText(limitation,project,'rw-muted-note'));
+      if(limitation)item.append(reportText(limitation,project,{cls:'rw-muted-note'}));
       return item;
     });
     const list=el('ul','rw-observations');
@@ -870,7 +873,7 @@
           const list=el(isList?'ul':'div');
           for(const item of values){
             if(typeof item==='string'&&reportFields.has(key)){
-              const line=reportText(item,run.project_id);
+              const line=reportText(item,run.project_id,{recordedSummary:key==='recorded_summary'});
               if(isList){const row=el('li');row.append(line);list.append(row);}
               else list.append(line);
             }else{

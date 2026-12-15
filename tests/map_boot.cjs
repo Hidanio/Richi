@@ -209,6 +209,20 @@ function checkMarkdownCards() {
   vm.runInContext("renderNodeDetail(note);", context);
   assert.ok(descendants(detail).some(node => node.textContent === context.note.summary));
   assert.ok(!descendants(detail).some(node => node.tag === 'table'));
+  const comment = 'keep /tmp/__scratch__ only\n[raw](ra:other)';
+  context.note.kind = 'experiment';
+  context.note.tags = ['scenario:engineering-research'];
+  for (const label of ['Reviewer comment:', 'Outcome (adopt_recommendation):', 'Confirmed via gate:', 'Mitigation selected:']) {
+    context.note.summary = '**Verified**\n\n' + label + ' ' + comment;
+    vm.runInContext("renderNodeDetail(note);", context);
+    const body = descendants(detail).find(node => node.className === 'richi-markdown');
+    assert.ok(body.textContent.endsWith(comment));
+    assert.deepEqual(descendants(body).filter(node => node.tag === 'strong').map(node => node.textContent), ['Verified']);
+    assert.ok(!descendants(body).some(node => node.tag === 'a' || node.tag === 'details'));
+  }
+  context.note.tags = [];
+  vm.runInContext("renderNodeDetail(note);", context);
+  assert.ok(descendants(detail).some(node => node.tag === 'a' && node.textContent === 'raw'));
   context.entry = {id:'sample',definition:{title:'Sample',when_to_use:'~~~sh\n[cmd](ra:sample)\n~~~',steps:[]}};
   const sample = vm.runInContext("renderScenarioCard(entry)", context);
   assert.ok(descendants(sample).some(node => node.tag === 'code' && node.textContent === '[cmd](ra:sample)'));

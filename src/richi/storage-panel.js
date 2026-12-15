@@ -673,7 +673,8 @@
     taskPagesError: '',
 
     // Tag & Link Forms
-    newTagInput: '',
+    // Tags belong to the card. Versions and files share its draft in this tab.
+    tagDrafts: new Map(),
     linkTaskInput: '',
     linkTaskProject: '',
     linkTaskFilterQuery: '',
@@ -1056,7 +1057,7 @@
       graphPages: new Map(), showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
       versionsList: [], fileContent: null, fileError: '', fileLoading: false, fileFindQuery: '',
       fileLinkPages: [], taskPages: [], taskPagesError: '', reasonModal: null,
-      newTagInput: '', linkTaskInput: '', linkTaskProject: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
+      linkTaskInput: '', linkTaskProject: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
     });
   }
 
@@ -1332,7 +1333,7 @@
     detailController?.abort();
     const ctrl = new AbortController();
     detailController = ctrl;
-    const current = () => ctrl === detailController && navigation === activationSeq && visit === markdownVisit && !mountRoot.hidden &&
+    const current = () => ctrl === detailController && navigation === activationSeq && visit === markdownVisit && !mountRoot.hidden && !state.storeFrozen &&
       location.hash === origin && state.project === project && state.inspectorSubTab === 'files' && !state.fileViewRaw;
     try {
       // Keep the source visible until the destination's complete manifest and checked bytes are available.
@@ -1347,14 +1348,17 @@
       if (!file) throw new Error(`В этой версии нет файла «${path}».`);
       const uri = buildCanonicalFileUri(initial.version_uri, path);
       const canonical = target.replace(/%[a-f0-9]{2}/gi, code => code.toUpperCase());
-      if (uri !== buildCanonicalFileUri(initial.version_uri, path, [file]) ||
-          (initial.file?.uri && uri !== initial.file.uri) ||
+      if (!uri || uri !== file.uri ||
+          (initial.file && (uri !== initial.file.uri || file.sha256 !== initial.file.sha256)) ||
           (target.startsWith('richi://') && canonical !== (initial.file ? uri : initial.version_uri))) {
         throw new Error('Ссылка не совпадает с полученной версией или файлом.');
       }
+      if (typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+        throw new Error('В манифесте нет корректной контрольной суммы SHA-256 файла.');
+      }
       selection.content = await readFileContent(uri, project, ctrl.signal);
       if (!current()) return;
-      if (file.sha256 && selection.content.sha256 !== file.sha256) throw new Error('SHA-256 файла не совпадает с манифестом.');
+      if (selection.content.sha256 !== file.sha256) throw new Error('SHA-256 файла не совпадает с манифестом.');
       // An automatic preview has no file in its address yet. Pin it before adding the next history entry.
       state.mobileDetailOpen = true;
       syncUrlHash(false);
@@ -2227,8 +2231,8 @@
 
   async function submitTagChange(addList, removeList) {
     const card = state.showData?.card;
-    if (!card) return;
-    const submittedInput = addList.length ? state.newTagInput : null;
+    if (!card || card.artifact_id !== state.showData.artifact_id || !isCatalogWritable(state.overview)) return;
+    const submittedInput = addList.length ? state.tagDrafts.get(card.artifact_id) : null;
     const sameCard = () => state.showData?.artifact_id === card.artifact_id;
     try {
       await apiPost('/api/artifacts/tag', {
@@ -2238,7 +2242,7 @@
         remove: removeList,
         expected_updated_at: card.updated_at,
       });
-      if (sameCard() && state.newTagInput === submittedInput) state.newTagInput = '';
+      if (state.tagDrafts.get(card.artifact_id) === submittedInput) state.tagDrafts.delete(card.artifact_id);
       await Promise.all([
         sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
         loadOverview(false),
@@ -4278,6 +4282,7 @@
 
   function renderTasksAndTagsTab(d, writable, taskCorrections) {
     const card = d.card || {};
+    const tagDraft = writable || state.storeFrozen ? state.tagDrafts.get(d.artifact_id) || '' : '';
     const cardTags = card.tags || [];
     const cardProjects = card.projects || [d.project_id].filter(Boolean);
     const candidateTasks = linkTaskCandidates(cardProjects);
@@ -4326,7 +4331,8 @@
             style: { display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '420px' },
             onSubmit: (e) => {
               e.preventDefault();
-              const val = state.newTagInput.trim().replace(/^#+/, '');
+              if (!writable || state.showData?.artifact_id !== d.artifact_id) return;
+              const val = (state.tagDrafts.get(d.artifact_id) || '').trim().replace(/^#+/, '');
               if (val) submitTagChange([val], []);
             },
           },
@@ -4336,11 +4342,13 @@
             className: 'st-input',
             style: { flex: '1 1 200px' },
             placeholder: writable ? 'Новый тег (например, verified)…' : 'Изменение тегов доступно в режиме редактирования на схеме v7 или новее',
-            disabled: !writable && !(state.storeFrozen && state.newTagInput.trim()),
-            readOnly: state.storeFrozen && Boolean(state.newTagInput.trim()),
-            value: state.newTagInput,
+            disabled: !writable && !(state.storeFrozen && tagDraft.trim()),
+            readOnly: state.storeFrozen && Boolean(tagDraft.trim()),
+            value: tagDraft,
             onInput: (e) => {
-              state.newTagInput = e.target.value;
+              if (!writable || state.storeFrozen) return;
+              if (e.target.value) state.tagDrafts.set(d.artifact_id, e.target.value);
+              else state.tagDrafts.delete(d.artifact_id);
             },
           }),
           h('button', { type: 'submit', className: 'small primary', disabled: !writable }, 'Добавить тег')
@@ -5517,6 +5525,12 @@
       'div',
       { className: 'st-root' },
       renderTopBar(),
+      state.storeFrozen && state.tagDrafts.size
+        ? h('div', { key: 'tag-drafts', className: 'st-banner', role: 'status' },
+            h('div', { style: { minWidth: '0', maxHeight: '25vh', overflow: 'auto', whiteSpace: 'pre-wrap' } },
+              h('strong', null, 'Скопируйте несохранённые теги перед перезагрузкой'),
+              [...state.tagDrafts].map(([id, value]) => h('p', { key: id }, id + ': ' + value))))
+        : null,
       state.databaseReplacedMessage
         ? h(
             'div',
@@ -5882,7 +5896,7 @@
   }
 
   function hasUnsavedDraft() {
-    return Boolean(state.newTagInput.trim() || (state.reasonModal && state.reasonModal.reason.trim()));
+    return [...state.tagDrafts.values()].some(value => value.trim()) || Boolean(state.reasonModal?.reason.trim());
   }
 
   function syncAuth(hasSecret) {

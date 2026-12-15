@@ -1558,7 +1558,7 @@ def _md_cell(value):
     return text or "—"
 
 
-def _render_report_markdown(data, lang):
+def _render_report_markdown(data, lang, *, web=False):
     ru = lang == "ru"
     task = data["task"]
     counts = data["counts"]
@@ -1668,6 +1668,9 @@ def _render_report_markdown(data, lang):
     if data["measurements"]:
         lines.append("## {}".format("Сводная таблица измерений" if ru else "Consolidated measurements"))
         lines.append("")
+        if web:
+            # Authored tables can have the same header. Identify only the generated one.
+            data["measurement_table_line"] = sum(line.count("\n") + 1 for line in lines)
         lines.append("| Метрика | Значение | Выборка | Тема и точка | Источник |" if ru
                      else "| Metric | Value | Sample | Topic & checkpoint | Source |")
         lines.append("|---|---|---|---|---|")
@@ -1676,6 +1679,8 @@ def _render_report_markdown(data, lang):
             if row.get("locator"):
                 src = "{} ({})".format(src, row["locator"])
             state_note = "" if row["current"] else (" [история]" if ru else " [historical]")
+            if web:
+                row["display_source"] = src
             lines.append("| {} | {} | {} | {} ({}){} | {} |".format(
                 _md_cell(row["metric"]), _md_cell(row["value"] + " " + row["unit"]), _md_cell(row["sample"]),
                 _md_cell(row["topic"]), _md_code(row["checkpoint_id"]).replace("|", "\\|"), state_note, _md_cell(src)))
@@ -1736,7 +1741,7 @@ def _bound_rows(rows, is_current, limit):
     return kept, len(rows) - len(kept)
 
 
-def report(conn, task_id, project, *, language=None, journal=None):
+def report(conn, task_id, project, *, language=None, journal=None, web=False):
     """Assemble a sourced decision and experiment report from all checkpoints of a task."""
     from . import artifact_shortlinks
 
@@ -1868,7 +1873,7 @@ def report(conn, task_id, project, *, language=None, journal=None):
         "open_items": open_items, "measurements": measurements, "measurements_omitted": measurements_omitted,
         "sources": bibliography, "sources_omitted": sources_omitted,
     }
-    payload["markdown"] = _render_report_markdown(payload, lang)
+    payload["markdown"] = _render_report_markdown(payload, lang, web=web)
     return payload
 
 

@@ -45,17 +45,18 @@
   function projectScope(ids,current){
     return current&&ids.includes(current)?current:(ids.length===1?ids[0]:'');
   }
-  function mapMarkdown(text,project,cls='summary'){
+  function mapMarkdown(text,project,cls='summary',recordTags){
     const box=make('div',cls);
-    if(globalThis.RichiMarkdown)box.append(globalThis.RichiMarkdown.render(text,{project}));
+    if(globalThis.RichiMarkdown)box.append(globalThis.RichiMarkdown.render(text,{project,recordTags}));
     else box.textContent=String(text);
     return box;
   }
   function recordSummary(record,project){
     if(!record.summary)return make('p','','Описание пока не добавлено.');
     // A run card combines shortened human answers and generated labels.
-    return list(record.tags).includes('scenario-run')
-      ?make('div','summary',record.summary):mapMarkdown(record.summary,project);
+    const tags=list(record.tags);
+    return tags.includes('scenario-run')
+      ?make('div','summary',record.summary):mapMarkdown(record.summary,project,'summary',tags);
   }
   function storageLink(label,fields,classes='small',owner=null){
     const query=new URLSearchParams(fields);

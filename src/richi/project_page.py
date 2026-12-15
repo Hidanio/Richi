@@ -473,7 +473,7 @@ def _checkpoint_page(conn, record, params, *, schema=0):
             conn, task_id, scope, params["checkpoint_impact"], journal=journal
         )
     if params.get("checkpoint_report") == "1":
-        result["report"] = checkpoints.report(conn, task_id, scope, journal=journal)
+        result["report"] = checkpoints.report(conn, task_id, scope, journal=journal, web=True)
     return result
 
 

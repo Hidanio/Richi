@@ -25,8 +25,14 @@ def _key(project, task_id):
     return "task-rules:" + json.dumps([project, task_id], separators=(",", ":"))
 
 
+def _key_variants(key, encoding):
+    # A BLOB key can shadow a TEXT key. Check both UTF-8 bytes and SQLite's native encoding.
+    return key, key.encode(), key.encode(encoding)
+
+
 def retained(conn, project, task_id):
-    return conn.execute("SELECT 1 FROM metadata WHERE key=?", (_key(project, task_id),)).fetchone() is not None
+    keys = _key_variants(_key(project, task_id), rules.database_encoding(conn))
+    return conn.execute("SELECT 1 FROM metadata WHERE key IN (?, ?, ?)", keys).fetchone() is not None
 
 
 def retained_elsewhere(conn, project, task_id):
@@ -39,13 +45,17 @@ def retained_elsewhere(conn, project, task_id):
 
 def _read(conn, key, api):
     # Decode inside the validation boundary so a damaged TEXT value affects only this set.
-    row = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata WHERE key=?", (key,)).fetchone()
-    if row is None:
+    encoding = rules.database_encoding(conn)
+    rows = conn.execute(
+        "SELECT typeof(key), typeof(value), CAST(value AS BLOB) FROM metadata WHERE key IN (?, ?, ?)",
+        _key_variants(key, encoding)).fetchall()
+    if not rows:
         return {"format": 1, "version": 0, "rules": []}
     try:
-        if row[0] != "text":
+        [(key_type, value_type, raw)] = rows
+        if key_type != "text" or value_type != "text":
             raise ValueError
-        record = json.loads(row[1].decode(rules.database_encoding(conn)))
+        record = json.loads(raw.decode(encoding))
         if (not isinstance(record, dict) or set(record) != {"format", "version", "rules", "uid"}
                 or type(record["format"]) is not int or record["format"] != 1
                 or type(record["version"]) is not int or not isinstance(record["rules"], list)
@@ -58,7 +68,9 @@ def _read(conn, key, api):
                 raise ValueError
             total += len(rules.rule_text(item["text"], api))
             api.string(item["source"], "source").encode()
-            api.timestamp(api.string(item["created_at"], "created_at"), "created_at")
+            created_at = api.string(item["created_at"], "created_at")
+            created_at.encode()
+            api.timestamp(created_at, "created_at")
         if total > rules.MAX_TOTAL:
             raise ValueError
         return record

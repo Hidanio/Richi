@@ -143,6 +143,8 @@ class TrackerBoardTests(unittest.TestCase):
                 for project in ("a", "b"):
                     response = rules("show", project=project, **active)
                     self.assertEqual([r["text"] for r in response["rules"]], ["Rule for " + project])
+                with self.assertRaises(task_rules.Conflict):
+                    rules("show", revision=2, actor=operator, claim_id=claim["claim_id"])
             finished = self.write("finish", "finish-" + item, task_id=item, result="OK", **active)
             self.assertTrue(finished["task_rules_disabled"])
             self.assertEqual(finished.get("other_task_rules_disabled", False), item == task)
@@ -151,6 +153,20 @@ class TrackerBoardTests(unittest.TestCase):
         view = rules("task-review")
         self.assertEqual((view["version"], view["revision"], view["applies"]), (1, 3, False))
         params = dict(revision=3, expected_version=1, review_token=view["review_token"])
+        with closing(memory.connect(self.path.with_name("copy.db"), create=True)) as copy:
+            self.conn.backup(copy)
+            with self.assertRaises(task_rules.Conflict), memory.transaction(copy):
+                tracker.board_rules(copy, "test", "a", task, operator, "task-delete", **params)
+            self.assertTrue(task_rules.retained(copy, "a", task))
+        with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value='new-generation' WHERE key='artifact_generation'")
+            tracker.board_rules(self.conn, "test", "a", task, operator, "task-delete", **params)
+        with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
+            key = task_rules._key("a", task)
+            record = json.loads(self.conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0])
+            record["uid"] = "0" * 32
+            self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(record), key))
+            tracker.board_rules(self.conn, "test", "a", task, operator, "task-delete", **params)
         for changed in (dict(task=other), dict(project="b"), dict(workspace="another"),
                         dict(revision=2), dict(expected_version=2), dict(review_token=None),
                         dict(review_token="wrong"), dict(expected_version=True)):
@@ -166,6 +182,81 @@ class TrackerBoardTests(unittest.TestCase):
         self.assertEqual(rules("task-review", project="b")["rules"][0]["text"], "Rule for b")
         self.assertEqual(rules("task-review", other)["rules"][0]["text"], "Rule for a")
         self.assertNotIn("Rule for ", json.dumps(tracker.history(self.conn, task)))
+
+    def test_only_one_concurrent_deletion_can_consume_the_same_confirmation(self):
+        task = self.direct()
+        args = ("test", "a", task, "human:local")
+        self.write("plan", "plan", task_id=task)
+        with memory.transaction(self.conn):
+            tracker.board_rules(self.conn, *args, "task-add", text="Keep private", revision=1, expected_version=0)
+        claim = self.write("claim", "claim", task_id=task, actor="human:local", revision=1)
+        self.write("finish", "finish", task_id=task, actor="human:local", revision=2,
+                   claim_id=claim["claim_id"], result="Done")
+        with memory.transaction(self.conn):
+            token = tracker.board_rules(self.conn, *args, "task-review")["review_token"]
+        gate = threading.Barrier(2)
+
+        def delete():
+            with closing(memory.connect(self.path)) as conn:
+                gate.wait(timeout=10)
+                try:
+                    with memory.transaction(conn):
+                        deleted = tracker.board_rules(conn, *args, "task-delete", revision=3, expected_version=1,
+                                                      review_token=token)
+                    return deleted["deleted_version"]
+                except task_rules.Conflict:
+                    return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(delete) for _ in range(2)]
+            self.assertCountEqual([request.result() for request in requests], [1, "conflict"])
+        self.assertFalse(task_rules.retained(self.conn, "a", task))
+
+    def test_task_rule_count_and_character_limits_apply_per_project(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        with memory.transaction(self.conn):
+            for project, count, text in (("a", 100, "Short"), ("b", 10, "🧭" * 2000)):
+                args = (self.conn, "test", project, task, "human:local")
+                for version in range(count):
+                    saved = tracker.board_rules(*args, "task-add", text=text, revision=1, expected_version=version)
+                self.assertEqual(saved["version"], count)
+                with self.assertRaisesRegex(memory.MemoryError, "at most 100 rules and 20000 characters"):
+                    tracker.board_rules(*args, "task-add", text="x", revision=1, expected_version=count)
+                self.assertEqual(tracker.board_rules(*args, "task-review"), saved)
+
+    def test_blob_keys_block_shadow_sets_without_hiding_retained_rules(self):
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            for as_utf8 in (False, True):
+                with self.subTest(encoding=encoding, as_utf8=as_utf8), closing(sqlite3.connect(":memory:")) as conn:
+                    conn.execute("PRAGMA encoding = '%s'" % encoding)
+                    conn.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                    board = {"stage": "planned", "revision": 1, "task_id": "sample", "title": "Review"}
+                    params = (conn, memory, "test", "a", board, "human:local", False)
+                    with memory.transaction(conn):
+                        task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Keep")
+                        board.update(stage="done", revision=3)
+                        review = task_rules.run(*params, "task-review")
+                        key, value = conn.execute("SELECT key, value FROM metadata").fetchone()
+                        if as_utf8:
+                            conn.execute("INSERT INTO metadata VALUES (?, ?)", (key.encode(), value))
+                        else:
+                            conn.execute("INSERT INTO metadata SELECT CAST(key AS BLOB), value FROM metadata")
+                        for version in (1, 0):
+                            if version == 0:
+                                conn.execute("DELETE FROM metadata WHERE key=?", (key,))
+                            self.assertTrue(task_rules.retained(conn, "a", "sample"))
+                            self.assertFalse(task_rules.retained(conn, "b", "sample"))
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-review")
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-delete", revision=3, expected_version=1,
+                                               review_token=review["review_token"])
+                            board.update(stage="planned", revision=1)
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-add", revision=1, expected_version=version, text="New")
+                            board.update(stage="done", revision=3)
+                        self.assertEqual(conn.execute("SELECT value FROM metadata").fetchall(), [(value,)])
 
     def test_task_rule_text_round_trips_in_the_database_encoding(self):
         for encoding in ("UTF-16le", "UTF-16be"):

@@ -31,6 +31,12 @@
   const markdownListItem = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
   const indented = /^(?: {4}| {0,3}\t)/;
 
+  function indentColumns(space, start = 0) {
+    let end = start;
+    for (const c of space) end += c === '\t' ? 4 - end % 4 : 1;
+    return end - start;
+  }
+
   // Match equal-length runs in linear time even when a closing delimiter is missing.
   function codeClosers(text) {
     const last = new Map(), pairs = new Map();
@@ -40,6 +46,13 @@
       last.set(length, run.index);
     }
     return pairs;
+  }
+
+  function table(header, rows, { align = [], h = element, format = value => value } = {}) {
+    const renderRow = (cells, tag) => h('tr', null, cells.map((value, i) =>
+      h(tag, { style: { textAlign: align[i] || 'left' }, scope: tag === 'th' ? 'col' : null }, format(value))));
+    return h('div', { className: 'st-md-table', tabindex: '0' },
+      h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td')))));
   }
 
   function blocks(source, h, { project, onArtifactClick, followLink, language = globalThis.document?.documentElement?.lang } = {}) {
@@ -61,6 +74,8 @@
         const marker = /^[*_~]/.test(token);
         let toClose = 0;
         if (marker) {
+          // Keep multiplication in measurements such as 1920*1080*3 legible.
+          if (token === '*' && /\d/.test(before) && /\d/.test(after)) continue;
           if (/\S/.test(before) && (token[0] !== '_' || !/[\p{L}\p{N}]/u.test(after))) {
             let rest = token;
             for (let i = stack.length - 1; i >= 0 && rest.startsWith(stack[i].token); i--) {
@@ -150,10 +165,7 @@
           h('pre', null, lines.slice(start, end).join('\n'))) };
       }
       const align = columns.map(cell => cell.endsWith(':') ? cell.startsWith(':') ? 'center' : 'right' : 'left');
-      const renderRow = (cells, tag) => h('tr', null, cells.map((value, i) =>
-        h(tag, { style: { textAlign: align[i] }, scope: tag === 'th' ? 'col' : null }, markdownInline(value))));
-      return { end, node: h('div', { className: 'st-md-table', tabindex: '0' },
-        h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td'))))) };
+      return { end, node: table(header, rows, { align, h, format: markdownInline }) };
     }
 
     function markdownList(lines, start, depth) {
@@ -164,14 +176,18 @@
       while (end < lines.length) {
         const match = markdownListItem.exec(lines[end]);
         if (!match || match[1] !== indent || /^\d/.test(match[2]) !== ordered) break;
-        const item = [match[4]];
-        const width = match[0].length - match[4].length;
+        const prefix = indent.length + match[2].length;
+        const padding = indentColumns(match[3], prefix);
+        // Five or more columns start indented code, after one separator.
+        const width = prefix + (padding > 4 ? 1 : padding);
+        const item = [' '.repeat(prefix + padding - width) + match[4]];
         end++;
         while (end < lines.length) {
           const line = lines[end];
-          const spaces = line.length - line.trimStart().length;
+          const leading = /^[ \t]*/.exec(line)[0];
+          const spaces = indentColumns(leading);
           if (line.trim() && spaces <= indent.length) break;
-          item.push(line.slice(Math.min(spaces, width)));
+          item.push(' '.repeat(Math.max(0, spaces - width)) + line.slice(leading.length));
           end++;
         }
         items.push(h('li', null, markdownBlocks(item, depth + 1)));
@@ -266,9 +282,40 @@
     return markdownBlocks(String(source ?? '').replace(/\r\n?/g, '\n').split('\n'));
   }
 
-  function render(source, options) {
-    return element('div', { className: 'richi-markdown' }, blocks(source, element, options));
+  function recordedBlocks(source, options) {
+    // memory.record stores prose and the gate reply in one string. A reply can
+    // itself contain labels, newlines and Markdown-looking file names. Keep
+    // everything from the first gate label literal within each recorded run.
+    const text = String(source ?? '');
+    const parts = text.split(/(\r?\n\r?\n--- Run run-[\w-]{1,40}-\d{8}-\d{4,} ---\r?\n)/);
+    const literal = value => element('div', { className: 'rw-step-text' }, value);
+    const body = [];
+    let showSource = parts.length > 1;
+    for (let i = 0; i < parts.length; i += 2) {
+      if (i) body.push(literal(parts[i - 1]));
+      const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected):/m);
+      if (start < 0) {
+        body.push(blocks(parts[i], element, options));
+        showSource = true;
+      } else {
+        body.push(blocks(parts[i].slice(0, start), element, options), literal(parts[i].slice(start)));
+      }
+    }
+    // A custom template or appended run has no unambiguous reply boundary.
+    if (showSource) {
+      const lang = options.language ?? globalThis.document?.documentElement?.lang;
+      body.push(element('details', null,
+        element('summary', null, lang === 'en' ? 'Original text' : 'Исходный текст'), literal(text)));
+    }
+    return body;
   }
 
-  globalThis.RichiMarkdown = Object.freeze({ render, blocks });
+  function render(source, options) {
+    const recorded = options?.recordedSummary || options?.recordTags?.some(
+      tag => tag === 'scenario-record' || tag.startsWith('scenario:'));
+    return element('div', { className: 'richi-markdown' },
+      recorded ? recordedBlocks(source, options) : blocks(source, element, options));
+  }
+
+  globalThis.RichiMarkdown = Object.freeze({ render, blocks, table });
 })();

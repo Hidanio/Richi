@@ -1,0 +1,66 @@
+"""Use real checkpoint reports and the two renderers to check literal content."""
+
+from contextlib import closing
+import json
+import shutil
+import unittest
+
+from richi import checkpoints, memory
+try:
+    import test_checkpoints as points
+    import test_storage_markdown as storage
+    import test_tracker_markdown as tracker
+except ModuleNotFoundError:
+    from tests import test_checkpoints as points, test_storage_markdown as storage, test_tracker_markdown as tracker
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is required for Markdown previews")
+class MarkdownReaderTests(unittest.TestCase):
+    def test_measurements_are_literal_even_beside_an_identical_authored_table(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.put(points.point("a1", status="accepted", summary=(
+            "## Consolidated measurements\n\n"
+            "| Metric | Value | Sample | Topic & checkpoint | Source |\n"
+            "|---|---|---|---|---|\n| Author | *20* | User | Doc | Example |"
+        ), sources=[dict(reference="trial.csv", locator="__row__ 7", measurements=[
+            dict(metric="volume", value="1920*1080*3", unit="B", sample="10*20*30"),
+            dict(metric="__rows__", value="2", unit="ms", sample="[x](https://example.test/) | `y`"),
+        ])]))
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                cli = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                self.assertEqual(cli["markdown"], report["markdown"])
+                self.assertNotIn("measurement_table_line", cli)
+                self.assertNotIn("display_source", cli["measurements"][0])
+                tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
+const panel=renderCheckpointReportPanel(report,'task:compare','search',node('a'));
+const [preview]=formats(panel);
+const [authored,generated]=find(preview,'TABLE');
+assert.deepEqual(find(authored,'EM').map(text),['20']);
+assert.equal(find(generated,'A').length,0);
+assert.equal(find(generated,'STRONG').length,0);
+const cells=find(generated,'TD').map(text);
+assert.deepEqual(cells.slice(0,3),['volume','1920*1080*3 B','10*20*30']);
+assert.ok(cells[4].includes('trial.csv (__row__ 7)'));
+assert.deepEqual(cells.slice(5,8),['__rows__','2 ms','[x](https://example.test/) | `y`']);
+assert.equal(find(find(panel,'DETAILS')[0],'PRE')[0].textContent,report.markdown);
+assert.ok(find(preview,'H2').some(n=>text(n)===(report.language==='en'?'Sources':'Источники')));
+""")
+
+    def test_list_code_and_numeric_expressions_in_storage(self):
+        storage.StorageMarkdownTests().run_markdown_viewer(r"""
+const query='SELECT 10*20*30; [data](data.csv)';
+for (const prefix of ['-     ', '1.     ', '-\t  ', '- item\n\n      ', '    ']) {
+  text=prefix+query;await RichiStorage.activate(route);
+  assert.equal(all(doc(),'button').length,0);
+  assert.deepEqual(all(doc(),'code').map(n=>n.textContent),[query]);
+}
+text='-    10*20*30 and *20*\n\n| factors |\n|---|\n| 1920*1080*3 |';
+await RichiStorage.activate(route);
+assert.deepEqual(all(doc(),'em').map(n=>n.textContent),['20']);
+assert.equal(all(doc(),'li')[0].textContent,'10*20*30 and 20');
+assert.equal(all(doc(),'td')[0].textContent,'1920*1080*3');
+""")

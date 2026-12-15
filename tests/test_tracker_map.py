@@ -608,8 +608,11 @@ class TrackerMapTests(unittest.TestCase):
         delete = dict(params, action="task-rules-delete", revision=3, expected_version=review["version"],
                       review_token=review["review_token"])
         self.assertEqual(self.fetch("POST", "/api/tracker", delete)[0], 403)
+        self.assertEqual(self.fetch("POST", "/api/tracker", dict(delete, request_id="illegal-retry"), self.key)[0], 400)
         self.assertEqual(self.fetch("POST", "/api/tracker", dict(delete, review_token="bad"), self.key)[0], 409)
-        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[1]["rules"], [])
+        status, deleted = self.fetch("POST", "/api/tracker", delete, self.key)
+        self.assertEqual((status, deleted["version"], deleted["deleted_version"], deleted["rules"]), (200, 0, 1, []))
+        self.assertNotIn("review_token", deleted)
         self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 409)
         self.assertNotIn(add["text"], json.dumps(self.fetch("GET", scoped, key=self.key)[1]))
 
@@ -632,6 +635,31 @@ class TrackerMapTests(unittest.TestCase):
                     self.assertNotIn("task_rules", card)
                     self.assertNotIn("task_rules_problem", self.fetch("GET", path)[1])
                     self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, expected_version=1), self.key)[0], 400)
+
+    def test_invalid_unicode_timestamp_cannot_break_the_finished_task_card(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        add = dict(params, action="task-rule-add", text="Keep private", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        claim = self.write("claim", "claim", revision=1, **params)
+        self.write("finish", "finish", revision=2, claim_id=claim["claim_id"], result="Done", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        token = self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"]
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            key, raw = conn.execute("SELECT key, value FROM metadata WHERE key LIKE 'task-rules:%'").fetchone()
+            damaged = json.loads(raw)
+            # Some ISO parsers allow any character between date and time.
+            damaged["rules"][0]["created_at"] = "2026-01-02\ud80012:00:00Z"
+            conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(damaged), key))
+        status, card = self.fetch("GET", path, key=self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(card["board"]["board_stage"], "done")
+        self.assertIn("complete task rule set", card["task_rules_problem"])
+        self.assertNotIn("task_rules", card)
+        self.assertNotIn(add["text"], json.dumps(card))
+        delete = dict(params, action="task-rules-delete", revision=3, expected_version=1, review_token=token)
+        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 400)
 
     def test_human_recovery_fences_a_claim_and_history_is_public(self):
         task_id = self.write("add", "add-board", text="Measure vector recall", outcome="One report")["id"]

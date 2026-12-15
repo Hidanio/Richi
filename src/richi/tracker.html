@@ -351,6 +351,9 @@ const words={
   taskRulesKeep:['Оставить отключёнными','Keep disabled'],taskRulesDelete:['Удалить текст','Delete text'],
   taskRulesDeleted:['Текст правил удалён.','Rule text deleted.'],
   taskRulesChanged:['Задача или набор правил изменились. Проверьте карточку ещё раз.','The task or its rules changed. Review the card again.'],
+  taskRulesRejected:['Изменение отклонено. Проверьте правила в карточке задачи.','Change rejected. Check the rules on the task card.'],
+  taskRulesForbidden:['Нет доступа к изменению правил этой задачи.','You cannot change this task’s rules.'],
+  taskRulesIncomplete:['Не удалось загрузить все правила задачи. Обновите карточку.','Could not load all task rules. Refresh the card.'],
   taskRuleDraftConflict:['Задача или правила изменились. Правило не сохранено. Скопируйте текст перед закрытием окна. Карточка обновится после закрытия.','The task or its rules changed. Your rule was not saved. Copy the text before closing this dialog. The card will refresh when you close it.'],
   taskRulesUnknown:['Не удалось подтвердить изменение. Проверьте текущий набор правил.','Could not confirm the change. Check the current rule set.'],
   taskFiles:['Разобрать файлы задачи','Review task files'],experimentFiles:['Эксперимент с файлами задачи (необязательно)','Experiment containing task files (optional)'],
@@ -1265,6 +1268,22 @@ function renderCheckpointImpactPanel(impact,task,scope,closeLink,panelLink){
   }
   return panel;
 }
+function reportPreview(report,scope){
+  if(!report.measurements?.length)return readingText(report.markdown,scope);
+  const start=report.measurement_table_line,lines=report.markdown.split('\n');
+  const end=start+2+report.measurements.length;
+  if(!Number.isInteger(start)||start<0||end>lines.length||!globalThis.RichiMarkdown.table)
+    return node('pre',report.markdown,'checkpoint-code');
+  const headers=lines[start].split('|').slice(1,-1).map(label=>label.trim());
+  const historical=report.language==='ru'?' [история]':' [historical]';
+  const rows=report.measurements.map(row=>[
+    row.metric,row.value+' '+row.unit,row.sample,
+    [row.topic+' (',node('code',row.checkpoint_id),')'+(row.current?'':historical)],row.display_source
+  ]);
+  const preview=readingText(lines.slice(0,start).join('\n'),scope);
+  preview.append(RichiMarkdown.table(headers,rows),readingText(lines.slice(end).join('\n'),scope));
+  return preview;
+}
 function renderCheckpointReportPanel(report,task,scope,closeLink){
   const panel=node('section',undefined,'checkpoint-panel');
   const head=node('div',undefined,'checkpoint-nav');
@@ -1278,7 +1297,7 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
   if(globalThis.RichiMarkdown){
     const source=node('details',undefined,'checkpoint-source');
     source.append(node('summary',t('checkpointMarkdownSource')),mdPre);
-    panel.append(readingText(report.markdown,scope),source);
+    panel.append(reportPreview(report,scope),source);
   }else panel.append(mdPre);
   const safeScope=(slugifyArtifactId(scope,'project').slice(0,48).replace(/-+$/g,''))||'project';
   const safeSlug=(slugifyArtifactId(task,'task').slice(0,56).replace(/-+$/g,''))||'task';
@@ -1423,6 +1442,17 @@ function taskRuleList(set){
   }
   return list;
 }
+function taskRuleSetValid(set){
+  return Number.isInteger(set.revision)&&set.revision>0&&Array.isArray(set.rules)&&set.version===set.rules.length&&
+    set.rules.every(rule=>typeof rule?.text==='string'&&rule.text.length>0);
+}
+function taskRuleChangeMatches(set,change,updated){
+  if(updated?.task_id!==set.task_id||updated.project!==set.project||updated.revision!==set.revision||
+     updated.board_stage!==set.board_stage||updated.review_token||!taskRuleSetValid(updated))return false;
+  if(change.action==='task-rules-delete')return updated.version===0&&updated.deleted_version===set.version;
+  return updated.version===set.version+1&&updated.rules[set.version].text===change.text&&
+    set.rules.every((rule,i)=>['text','source','created_at'].every(key=>rule[key]===updated.rules[i][key]));
+}
 function openTaskRules(set){
   const dialog=$('task-rules-dialog'),page=data,removing=set.board_stage==='done';
   const sameTask=()=>project===set.project&&cardRef==='entry:'+set.task_id;
@@ -1460,24 +1490,25 @@ function openTaskRules(set){
     busy=true;taskRuleWritePage=page;panel.inert=true;error.textContent='';
     try{
       const updated=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body});
+      if(!taskRuleChangeMatches(set,change,updated))throw Error(t('taskRulesUnknown'));
       // Leaving and returning can start another read of this task before the write commits.
-      if(data!==page)return await reloadTask();
-      if(updated?.task_id!==set.task_id||updated.project!==set.project||!Array.isArray(updated.rules))throw Error(t('taskRulesUnknown'));
+      if(data!==page||!sameTask())return await reloadTask();
       if(dialog.open)dialog.close();
       data={...page,task_rules:updated};
       message(t(removing?'taskRulesDeleted':'saved'));
     }catch(exc){
-      if(data!==page)return await reloadTask();
-      if(exc.http===400){error.textContent=exc.message;return;}
-      if(!removing&&dialog.open&&exc.http===409&&exc.code==='conflict'){
+      const inDialog=data===page&&sameTask()&&dialog.open;
+      if(inDialog&&!removing&&exc.http===400){error.textContent=exc.message;return;}
+      if(inDialog&&!removing&&exc.http===409&&exc.code==='conflict'){
         // Keep the draft in this dialog only. Its version is stale, so never retry it.
         confirm.disabled=true;error.textContent=t('taskRuleDraftConflict');
         return;
       }
-      if(dialog.open)dialog.close();
-      message(exc.http===409?t('taskRulesChanged'):exc.http===403?t('readonly'):t('taskRulesUnknown'),true);
-      taskRuleWritePage=null;
-      await load();
+      if(inDialog)dialog.close();
+      const reason=exc.http===400?'taskRulesRejected':exc.http===409?'taskRulesChanged':
+        exc.http===403?'taskRulesForbidden':'taskRulesUnknown';
+      message(inDialog?t(reason):[set.project,set.task_id,t(reason)].join(' · '),true);
+      await reloadTask();
     }finally{
       busy=false;taskRuleWritePage=null;panel.inert=false;
       if(!dialog.open)draw();
@@ -1510,6 +1541,7 @@ function taskRulesSection(record){
   }
   if(data.task_rules_problem){section.append(node('p',data.task_rules_problem));return section;}
   if(!set||set.project!==project||set.task_id!==record.native_id)return null;
+  if(!taskRuleSetValid(set)){section.append(node('p',t('taskRulesIncomplete')));return section;}
   const done=set.board_stage==='done';
   section.append(node('p',t(done?'taskRulesDisabled':'taskRulesHint'),'summary'));
   if(set.rules.length){
@@ -1538,11 +1570,14 @@ function renderDetail(){
   const cardProject=scope||(record.project_ids.length===1?record.project_ids[0]:'');
   const full=new URL(location.href).searchParams.get('full')==='1';
   let hasMore=false;
-  function body(parent,text,excerpt){
+  function body(parent,text,excerpt,recordTags){
     // An excerpt can end inside a Markdown span or link. Only format complete fields.
     const shown=full?text:(excerpt??text);
     const complete=shown===text&&!(record.tags||[]).includes('scenario-run');
-    if(shown)parent.append(complete?readingText(text,cardProject):node('p',shown,'summary'));
+    if(shown){
+      const reader=complete&&globalThis.RichiMarkdown;
+      parent.append(reader?reader.render(text,{project:cardProject,language,recordTags}):node('p',shown,'summary'));
+    }
     if(shown!==text)hasMore=true;
   }
   if(data.board?.result){
@@ -1555,7 +1590,7 @@ function renderDetail(){
   if(data.research_result){
     const result=node('section',undefined,'detail-zone'),{choice,comment,observations}=data.research_result;
     result.append(node('h3',t('decision')),node('strong',t(choice)));
-    if(comment)result.append(readingText(comment,cardProject));
+    if(comment)result.append(node('p',comment,'summary'));
     result.append(node('h3',t('observations')));
     body(result,observations,data.result_excerpt);
     mainCol.append(result);
@@ -1563,7 +1598,7 @@ function renderDetail(){
   if(record.summary&&record.summary!==data.board?.result){
     const hasResult=Boolean((full&&record.decision_card)||data.board?.result||data.research_result);
     if(full&&hasResult)mainCol.append(node('h3',t(record.kind==='task'?'taskDescription':'fullText')));
-    body(mainCol,record.summary,hasResult?'':data.summary_excerpt);
+    body(mainCol,record.summary,hasResult?'':data.summary_excerpt,record.tags);
   }
   if(record.decision_card&&!full){
     const status={accepted:'decisionAccepted',rejected:'decisionRejected',pending:'decisionPending'};

@@ -111,15 +111,60 @@ data={card:{...record,kind:'experiment',decision_card:null},memberships:[],summa
 assert.equal(formats(renderDetail()).length,0);
 delete data.summary_excerpt;
 assert.deepEqual(strong(renderDetail()),['Goal']);
-data.research_result={choice:'adopt_recommendation',comment:'**Comment**',observations:excerpt+' and **end**'};
+const comment='Keep /tmp/__scratch__\n**Comment** [raw](ra:sample)';
+data.research_result={choice:'adopt_recommendation',comment,observations:excerpt+' and **end**'};
 data.result_excerpt=excerpt;
-assert.deepEqual(strong(renderDetail()),['Comment']);
+assert.deepEqual(strong(renderDetail()),[]);
+assert.ok(text(renderDetail()).includes(comment));
 location.href=cardUrl(cardRef,true).href;
-assert.deepEqual(strong(renderDetail()),['Comment','Lead','end','Goal']);
+assert.deepEqual(strong(renderDetail()),['Lead','end','Goal']);
 const answer='Decisions: ready **only here** [text](ra:sample)';
 data={card:{...record,decision_card:null,tags:['scenario-run'],summary:answer},memberships:[]};
 assert.equal(formats(renderDetail()).length,0);
 assert.ok(text(renderDetail()).includes(answer));
+""")
+
+    def test_recorded_reports_keep_gate_paths_literal_even_in_the_full_legacy_summary(self):
+        self.run_reader(r"""
+const comment='delete /tmp/__scratch__ only\r\nReviewer comment: **raw** [raw](ra:other)';
+const observations='**Verified** [Proof](ra:sample)';
+const choice='record_experiment_only';
+const record={id:cardRef,native_id:'a',kind:'experiment',title:'Test',project_ids:['demo'],sources:[],
+  tags:['scenario:engineering-research']};
+data={card:record,memberships:[]};
+for(const old of [true,false]){
+  record.summary=old?'Hypotheses & criteria: latency\nMeasurements: p95\nVerified observations & trade-offs: '+
+    observations+'\nOutcome ('+choice+'): '+comment:
+    'Stable. Measurements: 1. Outcome: '+choice+'\n\n## Details\n'+observations+'\n\nReviewer comment: '+comment;
+  data.research_result=old?{comment,observations,choice}:null;
+  location.href=cardUrl(cardRef,true).href;
+  const card=renderDetail(),body=formats(card).at(-1);
+  assert.deepEqual(find(body,'STRONG').map(text),['Verified']);
+  assert.deepEqual(find(body,'A').map(text),['Proof']);
+  assert.equal(artifactQuery(find(body,'A')[0]).get('project'),'demo');
+  assert.ok(text(body).endsWith(comment));
+  assert.equal(find(body,'DETAILS').length,0);
+}
+location.href=cardUrl(cardRef).href;
+data.summary_excerpt=record.summary.slice(0,-5);
+assert.equal(formats(renderDetail()).length,0);
+assert.ok(text(renderDetail()).includes(data.summary_excerpt));
+delete data.summary_excerpt;
+record.summary+='\n\n--- Run run-engineering-research-20260102-0002 ---\n'+
+  '**Second run**\n\nReviewer comment: keep /tmp/__other__';
+const combined=formats(renderDetail())[0];
+assert.deepEqual(find(combined,'STRONG').map(text),['Verified','Second run']);
+assert.deepEqual(find(combined,'A').map(text),['Proof']);
+const answers=combined.children.filter(child=>child.className==='rw-step-text').map(text);
+assert.equal(answers[0],'Reviewer comment: '+comment);
+assert.equal(answers.at(-1),'Reviewer comment: keep /tmp/__other__');
+assert.equal(text(find(find(combined,'DETAILS')[0],'DIV')[0]),record.summary);
+record.summary=observations+'\nCustom approval: /tmp/__scratch__';
+for(language of ['ru','en']){
+  const body=formats(renderDetail())[0],source=find(body,'DETAILS')[0];
+  assert.equal(text(find(source,'SUMMARY')[0]),language==='en'?'Original text':'Исходный текст');
+  assert.equal(text(find(source,'DIV')[0]),record.summary);
+}
 """)
 
     def test_checkpoint_prose_renders_but_exact_conditions_commands_and_rules_stay_literal(self):

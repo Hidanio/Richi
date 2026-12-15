@@ -107,7 +107,7 @@ class RunWindowAPITests(unittest.TestCase):
         conclusion = "No repeatable result yet. Saturation is untested."
         missing = "Missing the control trace."
         choice = "record_experiment_only"
-        comment = "Keep the current configuration. " + "x" * 3900
+        comment = "Keep /tmp/__scratch__ only.\n" + "x" * 3900
         args = {"project_path": self.repo, "author": scenario_runs.rules.Author(by="codex:research", agent="codex")}
         with closing(memory.connect(self.db)) as conn, memory.transaction(conn):
             memory.entry_put(conn, {"id": "queue-baseline", "kind": "fact", "title": question,
@@ -135,13 +135,14 @@ class RunWindowAPITests(unittest.TestCase):
             self.assertTrue(lead.startswith(conclusion))
             self.assertIn(missing, lead)
             self.assertIn(choice, lead)
-            self.assertIn(comment, details)
+            self.assertTrue(details.endswith("\n\nReviewer comment: " + comment))
 
         url = "/api/scenarios/run?" + urlencode({"id": run_id})
         status, payload, _ = self.fetch("GET", url)
         self.assertEqual(status, 200)
         steps = {step["key"]: step for step in payload["run"]["steps"]}
         self.assertEqual(steps["record_research"]["recorded_summary"], saved["summary"])
+        self.assertIn(comment, steps["decision_gate"]["summary"])
         self.assertTrue(steps["decision_gate"]["verifies_record"])
         self.assertNotIn("verifies_record", steps["approve_experiment"])
         self.assertIn(conclusion, steps["decision_gate"]["gate"]["question"])
@@ -661,7 +662,7 @@ const sandbox = {
   history: historyObj,
   fetch: async (url, opts = {}) => {
     const u = String(url);
-    if (u.includes('step=work')) return {ok:true, json:async()=>workResult};
+    if (u.includes('step=work') || u.includes('step=save')) return {ok:true, json:async()=>workResult};
     if (u.includes('step=snapshot')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{cards:[savedCard]}})};
     if (u.includes('step=prior')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{
       cards:[], planning_leads:[{ref:'entry:task:trial',title:'Queue test',project_ids:['alpha'],
@@ -1008,15 +1009,29 @@ function allText(el) {
 
   sandbox.document.getElementById = id => id === 'scenarios-panel' ? body : id === 'run-dialog' ? runDlg : null;
   const recordRun = payloads['run-record'].run;
+  const comment = 'delete /tmp/__scratch__ only\n[raw](ra:other) **unaltered**';
+  recordRun.scenario_id = 'engineering-research';
   recordRun.project_id = 'beta';
   recordRun.revision++;
-  recordRun.steps[1].recorded_summary = full + '\n\n[Источник](ra:sample)';
+  recordRun.steps[0].summary = 'record_experiment_only: ' + comment;
+  const recorded_summary = full + '\n\n[Источник](ra:sample)\n\nReviewer comment: ' + comment;
+  Object.assign(recordRun.steps[1], {recorded_summary,has_result_data:true,attempts:1,
+    summary:'Recorded experiment: /tmp/__scratch__'});
+  workResult = {status:'done',attempts:1,data:{recorded_summary}};
   for (const pathname of ['/', '/map.html']) {
     locationObj.pathname = pathname;
     sandbox.window.openScenarioRunWindow('run-record', {lang:'ru',fromUrlSync:true});
     await new Promise(r => setImmediate(r));
-    const recorded = runDlg.querySelector('.rw-results').querySelector('details');
-    assert.ok(allText(recorded.querySelector('h2')).includes('Details'));
+    const results = runDlg.querySelector('.rw-results');
+    assert.ok(allText(results).includes(recordRun.steps[0].summary));
+    assert.ok(allText(runDlg).includes(recordRun.steps[1].summary));
+    const recorded = results.querySelector('details');
+    for (const report of [recorded,await openData()]) {
+      assert.ok(allText(report.querySelector('h2')).includes('Details'));
+      assert.ok(allText(report).includes('Reviewer comment: ' + comment));
+      assert.equal(report.querySelectorAll('a').length,1);
+      assert.equal(report.querySelector('.richi-markdown').querySelector('strong'),null);
+    }
     const artifact = recorded.querySelector('a');
     assert.equal(artifact.getAttribute('href'), '#storage?uri=ra%3Asample&project=beta');
     artifact.dispatch('click', {button:0,ctrlKey:true});

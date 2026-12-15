@@ -605,10 +605,10 @@ class StoragePanelLogicTests(unittest.TestCase):
             const sec = s.get('section');
             const isV1 = reqUri === v1 || reqUri.startsWith(v1 + '/');
             const files = isV1
-              ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json' }]
+              ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json', sha256: '1'.repeat(64) }]
               : [
-                  { path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json' },
-                  { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html' },
+                  { path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json', sha256: '2'.repeat(64) },
+                  { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html', sha256: '3'.repeat(64) },
                 ];
             if (!sec) {
               body = {
@@ -633,14 +633,14 @@ class StoragePanelLogicTests(unittest.TestCase):
             const targetUri = s.get('uri') || '';
             assert.ok(!targetUri.startsWith('ra:'), 'Content endpoint must receive canonical URI, never shortlink/path');
             if (targetUri.endsWith('/report.html')) {
-              body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false };
+              body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false, sha256: '3'.repeat(64) };
             } else {
               const metrics = new Map([
                 [v1 + '/metrics.json', oldText], [v2 + '/metrics.json', newText],
                 [reportV1 + '/metrics.json', oldReportText], [reportV2 + '/metrics.json', newReportText],
               ]);
               assert.ok(metrics.has(targetUri), 'Unexpected content URI: ' + targetUri);
-              body = { status: 'ok', binary: false, size_bytes: 184, text: metrics.get(targetUri), truncated: false };
+              body = { status: 'ok', binary: false, size_bytes: 184, text: metrics.get(targetUri), truncated: false, sha256: (targetUri.startsWith(v1) ? '1' : '2').repeat(64) };
             }
           } else if (p === '/api/artifacts/diff') {
             const cursor = s.get('after');
