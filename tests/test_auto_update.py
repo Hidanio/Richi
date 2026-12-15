@@ -607,6 +607,50 @@ class AutoUpdateTests(unittest.TestCase):
                 "policy_id": json.loads((self.root / "auto.json").read_text())["policy_id"]}
         self.save(state)
 
+    def prepare_activation(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        attempt = self.state()["in_progress"]
+        with auto_update._activation_guard(self.ctx, attempt) as prepare:
+            prepare("staged-release")
+            self.assertEqual(self.state()["in_progress"]["target_generation"], "staged-release")
+        self.assertEqual(self.state()["approved_generation"], "seed")
+
+    def test_recover_exact_target_before_final_approval(self):
+        self.prepare_activation()
+        self.current = {"version": "0.2.0", "generation": "staged-release", "wheel_sha256": "a" * 64}
+        self.assertEqual(auto_update.run()["status"], "recovered_updated")
+        self.assertEqual(self.state()["approved_generation"], "staged-release")
+        self.assertIsNone(self.state()["in_progress"])
+        releases.fetch_release.assert_not_called()
+
+    def test_reject_manual_activation_even_if_prepared_bytes_match(self):
+        self.prepare_activation()
+        self.current = {"version": "0.2.0", "generation": "manual-release", "wheel_sha256": "a" * 64}
+        self.assertEqual(auto_update.run()["status"], "superseded")
+        self.assertEqual(self.state()["approved_generation"], "seed")
+        self.assertEqual(auto_update.run()["status"], "paused")
+
+    def test_restart_before_pointer_recovers_files_and_retries(self):
+        self.prepare_activation()
+        with patch("richi_launcher.setup_files.recover") as recover:
+            self.assertEqual(auto_update.run()["status"], "interrupted_check")
+            recover.assert_called_once_with(self.ctx)
+        self.assertIsNone(self.state()["quarantine"])
+        self.due()
+        self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_same_wheel_needs_explicit_install_consent_for_python_switch(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        with patch("richi_launcher.runtime_transition.pending", return_value=True) as pending:
+            auto_update.enable()
+            self.assertEqual(auto_update.run()["status"], "up_to_date")
+            pending.assert_not_called()
+            installation.apply_release.assert_not_called()
+            auto_update.enable(auto_install=True)
+            self.assertEqual(auto_update.run()["status"], "updated")
+            installation.apply_release.assert_called_once()
+
     def test_crash_after_verified_activation_recovers_without_reinstalling(self):
         auto_update.enable(auto_install=True)
         self.pending()

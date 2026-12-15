@@ -4,62 +4,16 @@ The journal and backups are private local files. An interrupted setup is undone;
 an interrupted release activation is completed or undone according to state.json.
 Callers hold the installation update and state locks through the transaction.
 """
-import base64
 import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import uuid
 
 from .config import ConfigError
+from .installation_files import MAX_FILE, change, contents, file_value, safe_path, snapshot
 
 JOURNAL = "setup-pending.json"
-MAX_FILE = 1024 * 1024
-
-
-def safe_path(path):
-    path = Path(os.path.abspath(os.path.expanduser(str(path))))
-    if any(ord(c) < 32 or ord(c) == 127 for c in str(path)):
-        raise ConfigError("Setup paths cannot contain control characters")
-    if path.parent.resolve() != path.parent:
-        raise ConfigError("Setup refuses symlinked parent directories: " + str(path))
-    return path
-
-
-def snapshot(path):
-    path = safe_path(path)
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return {"kind": "absent"}
-    if stat.S_ISLNK(info.st_mode):
-        return {"kind": "link", "target": os.readlink(path)}
-    if stat.S_ISDIR(info.st_mode):
-        return {"kind": "directory", "device": info.st_dev, "inode": info.st_ino}
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
-        raise ConfigError("Setup requires a regular file of at most 1 MiB: " + str(path))
-    return {"kind": "file", "data": base64.b64encode(path.read_bytes()).decode("ascii"),
-            "mode": stat.S_IMODE(info.st_mode)}
-
-
-def file_value(data, mode=0o600):
-    if len(data) > MAX_FILE:
-        raise ConfigError("Setup output exceeds 1 MiB")
-    return {"kind": "file", "data": base64.b64encode(data).decode("ascii"), "mode": mode}
-
-
-def contents(value):
-    if value["kind"] == "absent":
-        return b""
-    if value["kind"] != "file":
-        raise ConfigError("Instruction and shell files must be regular files; symlinks are not overwritten")
-    return base64.b64decode(value["data"], validate=True)
-
-
-def change(path, after, *, before=None):
-    path = safe_path(path)
-    return {"path": str(path), "before": snapshot(path) if before is None else before, "after": after}
 
 
 def backup_skill(op):

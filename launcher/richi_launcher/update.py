@@ -181,6 +181,11 @@ def command(argv, *, chat_id=None):
     current = local.get("current") or {}
     candidate = release["version"]
     assessment = installation.assess_release(release["manifest"], current)
+    if assessment["status"] == "up_to_date":
+        from . import runtime_transition
+        if runtime_transition.pending(local):
+            assessment = {"status": "update_available", "can_apply": True,
+                          "message": "A private Python runtime is available for this installation"}
     return {"status": assessment["status"], "installation": local,
             "release": {"version": candidate, "tag": release["tag"], "url": release["html_url"]},
             "can_apply": bool(local.get("supported")) and assessment["can_apply"],

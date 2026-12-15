@@ -344,8 +344,18 @@ def _activation_guard(ctx, attempt):
     # installation.apply_release holds update.lock around this context. Keep
     # auto.lock through the pointer write so disable cannot race activation.
     with _lock(ctx):
-        allowed = _allowed(ctx, attempt["policy_id"])
-        yield allowed
+        state = _state(ctx)
+        active = state.get("in_progress")
+        allowed = (_allowed(ctx, attempt["policy_id"]) and active == attempt
+                   and state.get("approved_generation") == attempt["expected_generation"])
+
+        def prepare(generation):
+            # Persist the unique destination *before* committing the pointer.
+            # A manual activation of identical bytes gets a different ID.
+            active["target_generation"] = generation
+            _write(ctx, "auto-state.json", state)
+
+        yield prepare if allowed else False
         if allowed:
             state = _state(ctx)
             pending = state.get("in_progress")
@@ -369,6 +379,8 @@ def _recovery(ctx, pending):
                 if (not fresh or fresh.get("attempt_id") != pending["attempt_id"]
                         or not (_allowed(ctx, pending["policy_id"], require_install=False) or checking_only)):
                     return {"status": "cancelled"}
+                if policy["auto_install"] and fresh.get("target_generation"):
+                    installation.recover_files(ctx)
                 local = installation.status()
                 if not local.get("supported"):
                     return {"status": "unsupported", "reason": local.get("reason")}
@@ -378,21 +390,28 @@ def _recovery(ctx, pending):
                 changed = current.get("generation") != pending.get("expected_generation")
                 verified = (pending["phase"] == "applying" and version == current.get("version")
                             and pending.get("wheel_sha256") == current.get("wheel_sha256"))
-                # Matching bytes alone do not prove this tick activated
-                # them: a manual update could install the same wheel after
-                # interruption. Only the activation guard's durable approval
-                # distinguishes that commit; ambiguous changes stay paused.
+                # Legacy journals only have the final approval. New ones also
+                # bind the exact target generation to this policy and attempt.
+                prepared = (pending.get("target_generation") == current["generation"]
+                            and state.get("approved_generation") == pending["expected_generation"])
                 if not auto_install:
                     # A legacy applying journal is not installation consent.
                     # Retire it without approving or resuming installation, and
                     # keep scheduled checks working after manual changes.
                     outcome = "cancelled" if pending["phase"] == "applying" else "interrupted_check"
-                elif changed and verified and state.get("approved_generation") == current["generation"]:
+                elif changed and verified and (prepared or state.get("approved_generation") == current["generation"]):
+                    if prepared:
+                        state["approved_generation"] = current["generation"]
+                        _write(ctx, "auto-state.json", state)
                     outcome = "recovered_updated"
                 elif changed:
                     _write(ctx, "auto-pause.json", {"format_version": 1, "reason": "installation_changed",
                            "time": _now(), "generation": current.get("generation")})
                     outcome = "superseded"
+                elif pending.get("target_generation"):
+                    # Staging and checks had passed. A file journal was rolled
+                    # back above, so another attempt can safely start afresh.
+                    outcome = "interrupted_check"
                 else:
                     outcome = "interrupted_candidate" if pending["phase"] == "applying" else "interrupted_check"
     except installation._InstallationBusy:
@@ -465,7 +484,9 @@ def run():
             return _finish(ctx, pending, "older_release", version=version)
         checksum = release["manifest"]["wheel"]["sha256"]
         if version == current["version"] and checksum == current.get("wheel_sha256"):
-            return _finish(ctx, pending, "up_to_date", version=version)
+            from . import runtime_transition
+            if not config["auto_install"] or not runtime_transition.pending(local):
+                return _finish(ctx, pending, "up_to_date", version=version)
         if not config["auto_install"]:
             assessment = installation.assess_release(release["manifest"], current)
             if not assessment["can_apply"]:
@@ -494,6 +515,11 @@ def run():
         except releases.TransientReleaseError as exc:
             return _finish(ctx, pending, "download_failed", version=version, error=exc, retry=True)
         except (ConfigError, OSError) as exc:
+            active = _state(ctx).get("in_progress")
+            if (active and active["attempt_id"] == pending["attempt_id"]
+                    and active.get("target_generation")
+                    and installation._state(ctx)["current"] == active["target_generation"]):
+                return _recovery(ctx, active)
             return _finish(ctx, pending, "candidate_failed", version=version, error=exc,
                            quarantine={"version": version, "wheel_sha256": checksum, "reason": _error(exc)})
         outcome = result["status"]

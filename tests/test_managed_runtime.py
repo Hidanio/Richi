@@ -1,0 +1,155 @@
+"""Runtime provisioning uses synthetic archives and never contacts the network."""
+
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from richi_launcher import managed_runtime as runtime
+from richi_launcher.config import ConfigError
+
+
+def _archive(entries):
+    data = io.BytesIO()
+    with tarfile.open(mode="w:gz", fileobj=data) as bundle:
+        for name, kind, value in entries:
+            member = tarfile.TarInfo(name)
+            member.type = kind
+            member.mode = 0o6777
+            if kind == tarfile.REGTYPE:
+                member.size = len(value)
+                bundle.addfile(member, io.BytesIO(value))
+            else:
+                member.linkname = value
+                bundle.addfile(member)
+    return data.getvalue()
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.ctx = {"root": str(self.root)}
+        self.payload = _archive([
+            ("python/bin/python3", tarfile.SYMTYPE, "python3.15"),
+            ("python/bin/python3.15", tarfile.REGTYPE, b"synthetic executable"),
+        ])
+        file_hash = hashlib.sha256(b"synthetic executable").hexdigest()
+        tree = hashlib.sha256(("bin/python3\0link python3.15\0bin/python3.15\0file "
+                               + file_hash + "\0").encode()).hexdigest()
+        pin = runtime._Pin(len(self.payload), hashlib.sha256(self.payload).hexdigest(), tree)
+        pins = patch.dict(runtime._PINS, {"fixture": pin})
+        pins.start()
+        self.addCleanup(pins.stop)
+        for key, kwargs in [
+            ("richi_launcher.managed_runtime.target", {"return_value": runtime._PREFIX + "fixture"}),
+            ("richi_launcher.managed_runtime._transfer", {"side_effect": self._download}),
+            ("richi_launcher.managed_runtime.subprocess.run", {"side_effect": self._run}),
+        ]:
+            patcher = patch(key, **kwargs)
+            setattr(self, key.rsplit(".", 1)[1] + "_mock", patcher.start())
+            self.addCleanup(patcher.stop)
+        self.python = runtime.expected(self.ctx)
+
+    def _download(self, url, limit, write, asset):
+        self.assertEqual(url, runtime._SOURCE + runtime._PREFIX.replace("+", "%2B")
+                         + "fixture-install_only_stripped.tar.gz")
+        self.assertEqual(limit, runtime._PINS["fixture"].size)
+        self.assertTrue(asset)
+        write(self.payload)
+        return len(self.payload)
+
+    def _run(self, argv, **kwargs):
+        executable = Path(argv[0])
+        self.assertEqual(executable.read_bytes(), b"synthetic executable")
+        self.assertIn("-I", argv)
+        return subprocess.CompletedProcess(argv, 0, (runtime.VERSION + " " + str(executable.parent.parent) + "\n").encode())
+
+    def test_provision_then_verify_offline(self):
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self.assertEqual(self.python.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual((self.python.parent / "python3").resolve(), self.python)
+        cache = self.python.parent.parent / "lib/__pycache__"
+        cache.mkdir(parents=True)
+        (cache / "module.cpython-315.pyc").write_bytes(b"cache")
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self._transfer_mock.assert_called_once()
+        self.assertEqual(self.run_mock.call_count, 2)
+
+    def test_cache_damage_detected_before_reuse(self):
+        runtime.resolve(self.ctx)
+        self.python.write_bytes(b"modified")
+        with self.assertRaisesRegex(ConfigError, "pinned build"):
+            runtime.resolve(self.ctx)
+        self._transfer_mock.assert_called_once()
+        self.run_mock.assert_called_once()
+
+    def test_size_and_digest_checked_before_extraction(self):
+        original = self.payload
+        for data in (original[:-1], b"X" + original[1:]):
+            self.payload = data
+            with patch.object(runtime, "_unpack") as unpack, self.assertRaisesRegex(ConfigError, "download"):
+                runtime.resolve(self.ctx)
+            unpack.assert_not_called()
+            self.assertFalse(self.python.parent.parent.exists())
+        self.run_mock.assert_not_called()
+
+    def test_wrong_version_or_prefix_never_published(self):
+        self.run_mock.side_effect = None
+        self.run_mock.return_value = subprocess.CompletedProcess([], 0, b"3.15.3 /some/other/python\n")
+        with self.assertRaisesRegex(ConfigError, "version or prefix"):
+            runtime.resolve(self.ctx)
+        self.assertEqual(list((self.root / "runtimes").iterdir()), [])
+
+    def test_reject_symlinked_runtime_parent(self):
+        destination = self.root / "other"
+        destination.mkdir()
+        (self.root / "runtimes").symlink_to(destination)
+        with self.assertRaisesRegex(ConfigError, "symlink"):
+            runtime.resolve(self.ctx)
+        self.assertEqual(list(destination.iterdir()), [])
+        self._transfer_mock.assert_not_called()
+
+    def test_reject_unsafe_tar_members(self):
+        archive = self.root / "payload.tar.gz"
+        outsider = self.root / "other"
+        outsider.write_bytes(b"existing")
+        for index, entry in enumerate((
+            ("python/../other", tarfile.REGTYPE, b"x"),
+            (str(outsider), tarfile.REGTYPE, b"x"),
+            ("python/bin/link", tarfile.SYMTYPE, "../../other"),
+            ("python/bin/link", tarfile.SYMTYPE, str(outsider)),
+            ("python/bin/link", tarfile.LNKTYPE, "python/file"),
+            ("python/bin/pipe", tarfile.FIFOTYPE, ""),
+        )):
+            with self.subTest(entry=entry), self.assertRaises(ConfigError):
+                archive.write_bytes(_archive([entry]))
+                runtime._unpack(archive, self.root / str(index))
+        self.assertEqual(outsider.read_bytes(), b"existing")
+
+    def test_unsupported_platform_skips_all_writes_and_network(self):
+        self.target_mock.return_value = None
+        self.assertIsNone(runtime.resolve(self.ctx))
+        self.assertEqual(list(self.root.iterdir()), [])
+        self._transfer_mock.assert_not_called()
+
+
+class PlatformTests(unittest.TestCase):
+    def test_platform_pins(self):
+        for machine, arch in (("x86_64", "x86_64"), ("arm64", "aarch64"), ("aarch64", "aarch64")):
+            with patch.object(runtime.platform, "machine", return_value=machine):
+                with patch.object(runtime.sys, "platform", "darwin"):
+                    self.assertEqual(runtime.target(), runtime._PREFIX + arch + "-apple-darwin")
+                with patch.object(runtime.sys, "platform", "linux"):
+                    with patch.object(os, "confstr", return_value="glibc 2.36"):
+                        self.assertEqual(runtime.target(), runtime._PREFIX + arch + "-unknown-linux-gnu")
+                    with patch.object(os, "confstr", side_effect=ValueError):
+                        self.assertIsNone(runtime.target())
+        with patch.object(runtime.platform, "machine", return_value="riscv64"):
+            self.assertIsNone(runtime.target())

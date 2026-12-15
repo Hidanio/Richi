@@ -1,0 +1,173 @@
+"""Provision a pinned, relocatable CPython under the installation's update lock."""
+
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from typing import NamedTuple
+
+from .config import ConfigError
+from .releases import _transfer
+
+
+class _Pin(NamedTuple):
+    size: int
+    sha256: str
+    tree: str
+
+
+VERSION = "3.15.3"
+_BUILD = "20261211"
+_SOURCE = "https://github.com/astral-sh/python-build-standalone/releases/download/" + _BUILD + "/"
+_PREFIX = "cpython-" + VERSION + "+" + _BUILD + "-"
+# Pin install_only_stripped assets verified with gh attestation verify against
+# astral-sh/python-build-standalone. Derive tree from the verified unpacked files.
+_PINS = {
+    "aarch64-apple-darwin": _Pin(
+        25297048, "de308fcaed7217c60ca3c0c4cf8afc1f77c07fc929432100beb77b28b33d0a1b",
+        "65ffa796432a45b7dfe1b8e7bbb4e1349f85a5b909b0923b3118125e22c1db4b"),
+    "x86_64-apple-darwin": _Pin(
+        25069405, "e179ebf3a1bcf9a3a127172c1a38921932855be6100565b14b635d38aa822fd5",
+        "733429fffafd8c30a3b8a95be22e7fc5a893be1c8de32c4732c92c4444269223"),
+    "aarch64-unknown-linux-gnu": _Pin(
+        29531088, "a2d8699488b6f03face872573a678039f2cf71c87261fe22cbeba82fecf72f27",
+        "037ac48a0ec9c089d16bccbde1aea17be3267d4747df01282570fc542745cc4d"),
+    "x86_64-unknown-linux-gnu": _Pin(
+        34244333, "9df18f1211e53504f276e17c4f5a4d833ab1a7d18dc33ca61d26cdfeb8d1ded1",
+        "8075f794796dc2a8c32f15b0ad8d3fba4b6ea2d89791e082c091f7fb97637149"),
+}
+
+
+def target():
+    """Return the build identifier on supported platforms, without network I/O."""
+    machine = platform.machine().lower()
+    arch = "aarch64" if machine == "arm64" else machine
+    if sys.platform == "darwin":
+        triple = arch + "-apple-darwin"
+    elif sys.platform == "linux":
+        try:
+            libc = os.confstr("CS_GNU_LIBC_VERSION")
+        except (OSError, ValueError):
+            return None
+        if not libc or not libc.startswith("glibc "):
+            return None
+        triple = arch + "-unknown-linux-gnu"
+    else:
+        return None
+    return _PREFIX + triple if triple in _PINS else None
+
+
+def expected(ctx):
+    """Return the interpreter path even before the runtime has been installed."""
+    build = target()
+    if build:
+        return Path(ctx["root"]) / "runtimes" / build / "bin" / "python3.15"
+    return None
+
+
+def _download(path, build, pin):
+    url = _SOURCE + build.replace("+", "%2B") + "-install_only_stripped.tar.gz"
+    digest = hashlib.sha256()
+    with path.open("xb") as output:
+        def write(block):
+            output.write(block)
+            digest.update(block)
+        size = _transfer(url, pin.size, write, asset=True)
+    if size != pin.size or digest.hexdigest() != pin.sha256:
+        raise ConfigError("Managed Python download does not match the pinned build")
+
+
+def _unpack(archive, root):
+    # Older 3.9 installs lack tarfile extraction filters. These builds contain
+    # regular files and relative aliases only. Write files before creating links.
+    links = []
+    size = 0
+    with tarfile.open(archive, "r:gz") as bundle:
+        for index, member in enumerate(bundle):
+            parts = member.name.split("/")
+            size += member.size
+            if (index >= 10000 or size > 200 * 1024 * 1024 or member.size < 0
+                    or len(parts) < 2 or parts[0] != "python"
+                    or any(part in {"", ".", ".."} for part in parts)):
+                raise ConfigError("Invalid managed Python archive entry")
+            path = root.joinpath(*parts[1:])
+            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+            if member.issym() and not os.path.isabs(member.linkname):
+                links.append((path, member.linkname))
+            elif member.isfile():
+                with bundle.extractfile(member) as source, path.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                path.chmod(0o700 if member.mode & 0o111 else 0o600)
+            else:
+                raise ConfigError("Unsupported managed Python archive entry")
+    for path, link in links:
+        destination = (path.parent / link).resolve()
+        if not destination.is_relative_to(root) or not destination.is_file():
+            raise ConfigError("Invalid managed Python archive link")
+        path.symlink_to(link)
+
+
+def _tree_digest(root):
+    """Verify cached files and aliases again before executing a staged build."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if stat.S_ISLNK(mode):
+            value = "link " + os.readlink(path)
+        elif stat.S_ISREG(mode):
+            # Creating a venv can populate the base interpreter's bytecode cache.
+            if path.parent.name == "__pycache__" and path.suffix == ".pyc":
+                continue
+            value = "file " + hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            raise ConfigError("Unexpected file in managed Python runtime")
+        digest.update((path.relative_to(root).as_posix() + "\0" + value + "\0").encode())
+    return digest.hexdigest()
+
+
+def _verify(root, pin):
+    if root.is_symlink() or not root.is_dir() or _tree_digest(root) != pin.tree:
+        raise ConfigError("Managed Python files do not match the pinned build")
+    # Ignore bytecode left by previous staging attempts when probing the build.
+    probe = ("import ensurepip, platform, sqlite3, ssl, sys, venv; "
+             "print(platform.python_version(), sys.base_prefix)")
+    with tempfile.TemporaryDirectory(dir=root.parent) as empty:
+        result = subprocess.run([str(root / "bin/python3.15"), "-I", "-B", "-S",
+                                 "-X", "pycache_prefix=" + empty, "-c", probe],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    if result.returncode or result.stdout != (VERSION + " " + str(root) + "\n").encode():
+        raise ConfigError("Unexpected managed Python version or prefix")
+
+
+def resolve(ctx):
+    """Stage atomically, retaining any previously installed interpreter for rollback."""
+    python = expected(ctx)
+    if python is None:
+        return None
+    root = python.parent.parent
+    pin = _PINS[root.name[len(_PREFIX):]]
+    try:
+        if root.parent.resolve() != root.parent or root.is_symlink():
+            raise ConfigError("Managed Python directory cannot contain symlinks")
+        if root.exists():
+            _verify(root, pin)
+            return python
+        root.parent.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".staging-", dir=root.parent) as temp:
+            archive = Path(temp) / "python.tar.gz"
+            candidate = Path(temp) / "python"
+            _download(archive, root.name, pin)
+            _unpack(archive, candidate)
+            _verify(candidate, pin)
+            candidate.rename(root)
+        return python
+    except (OSError, tarfile.TarError, EOFError, subprocess.TimeoutExpired) as exc:
+        raise ConfigError("Cannot install managed Python: " + str(exc)) from exc

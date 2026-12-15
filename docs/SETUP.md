@@ -86,7 +86,11 @@ The bootstrap downloads a standalone installer over HTTPS and verifies its
 SHA256 before execution. The installer verifies the official wheel's checksum,
 size, identity and compatibility. Checksums detect corruption; authenticity
 relies on the official GitHub repository and HTTPS. No PyPI package named Richi
-is fetched. Online first installation upgrades pip in the dedicated environment.
+is fetched. On macOS and glibc Linux (arm64 and x86-64), a new online
+installation downloads a [private Python](UPDATES.md#private-python) and uses
+its bundled pip. The system Python starts the installer. On other supported
+systems the installer creates a virtual environment with that Python and upgrades
+pip there. Offline installation with a local wheel keeps the original Python.
 
 Repeating the command reuses an installer-owned environment, checks for a newer
 stable release and reconciles setup without duplicate instruction blocks.
@@ -206,8 +210,8 @@ Offline mode uses ensurepip without an online pip upgrade. Repeating the same
 initial wheel is idempotent; a different wheel requires a new prefix or the
 verified `richi update apply --version X.Y.Z` path. Online installer `--version`
 pins the wheel version, not the bootstrap download. The release workflow tests
-the exact wheel and installer on Python 3.9, 3.12, 3.13 and 3.14 on Linux and
-Python 3.9 and 3.14 on macOS before publishing; see [RELEASING.md](RELEASING.md).
+the exact wheel and installer on Python 3.9, 3.12, 3.14 and 3.15 on Linux and
+Python 3.9 and 3.15 on macOS before publishing; see [RELEASING.md](RELEASING.md).
 
 <a id="резервные-копии-восстановление-и-удаление"></a>
 ## Backups, recovery and removal

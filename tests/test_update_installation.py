@@ -471,6 +471,73 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(bootstrap._rollback_requested(["--workspace", "other", "update", "rollback"]))
         self.assertFalse(bootstrap._rollback_requested(["update", "apply"]))
 
+    @contextmanager
+    def transition(self, *, changed=False):
+        from richi_launcher import runtime_transition, seed_switch
+        first = self.apply("0.2.0")
+        second = self.apply("0.3.0")
+        target = self.root / "runtimes/private/bin/python3.15"
+        def stage(ctx, name, wheel, manifest, *, interpreter):
+            self.assertEqual(interpreter, target)
+            return self._stage(ctx, name, wheel, manifest)
+        def release(version):
+            self.assertIn(version, ("0.2.0", "0.3.0"))
+            result = self.release(version)
+            if changed:
+                result["manifest"]["wheel"]["sha256"] = "0" * 64
+            return result
+        with patch.object(runtime_transition, "needed", return_value=True), \
+                patch.object(runtime_transition, "provision", return_value=target), \
+                patch.object(seed_switch, "operations", return_value=[]), \
+                patch("richi_launcher.releases.fetch_release", side_effect=release), \
+                patch.object(installation, "_stage", side_effect=stage):
+            yield first, second, target
+
+    def test_update_on_private_python_restages_exact_rollback(self):
+        with self.transition() as (_, second, target):
+            result = self.apply("0.4.0")
+            self.assertEqual(result["status"], "updated")
+            self.assertEqual(result["managed_python"], str(target))
+            self.assertEqual(result["previous"]["version"], "0.3.0")
+            self.assertNotEqual(result["previous"]["generation"], second["current"]["generation"])
+            self.assertEqual(result["previous"]["wheel_sha256"], second["current"]["wheel_sha256"])
+
+    def test_same_wheel_replaces_both_environments_without_losing_previous(self):
+        with self.transition() as (first, second, target):
+            result = self.apply("0.3.0")
+            self.assertEqual(result["status"], "updated")
+            self.assertEqual(result["managed_python"], str(target))
+            for key, original in (("current", second), ("previous", first)):
+                self.assertEqual(result[key]["wheel_sha256"], original["current"]["wheel_sha256"])
+                self.assertNotEqual(result[key]["generation"], original["current"]["generation"])
+        with patch.object(installation, "_validate_layout"):
+            self.assertEqual(installation.rollback()["current"]["version"], "0.2.0")
+
+    def test_busy_seed_and_revoked_consent_do_not_publish_either_candidate(self):
+        with self.transition():
+            before = self.state()
+            with open(before["seed_bootstrap"], "rb") as anchor:
+                import fcntl
+                fcntl.flock(anchor, fcntl.LOCK_SH)
+                self.assertEqual(self.apply("0.4.0")["status"], "busy")
+            @contextmanager
+            def denied():
+                yield False
+            with patch.object(installation, "_validate_layout"):
+                result = installation.apply_release(self.release("0.4.0"), activation_guard=denied)
+                self.assertEqual(result["status"], "cancelled")
+                self.assertIsNone(result["managed_python"])
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+
+    def test_original_wheel_mismatch_preserves_both_active_versions(self):
+        with self.transition(changed=True):
+            before = self.state()
+            with self.assertRaisesRegex(ConfigError, "original rollback wheel"):
+                self.apply("0.4.0")
+            self.assertEqual(self.state(), before)
+            self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+
     def test_interrupted_download_does_not_change_selected_generation(self):
         first = self.apply("0.2.0")
         before = (self.root / "state.json").read_bytes()

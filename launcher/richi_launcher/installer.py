@@ -10,9 +10,8 @@ import tempfile
 import uuid
 
 from .config import ConfigError
-from . import releases, setup_files, agent_adapters
-
-MARKER = ".richi-first-install.json"
+from . import releases, setup_files, agent_adapters, managed_runtime
+from .installation_files import MARKER, installer_owner as _owner
 
 
 def _run(command):
@@ -33,20 +32,6 @@ def _write(path, value):
     _atomic_json(path, value)
 
 
-def _owner(prefix):
-    path = prefix / MARKER
-    try:
-        raw = setup_files.contents(setup_files.snapshot(path))
-        value = json.loads(raw)
-        if (value.get("format_version") != 1 or value.get("prefix") != str(prefix)
-                or value.get("phase") not in {"creating", "installed", "configured"}):
-            raise ValueError("invalid owner")
-        return value
-    except (ValueError, TypeError, OSError) as exc:
-        raise ConfigError("Existing environment was not created by this installer; preserved it: " + str(prefix)
-                          + ". Use its richi setup command or choose an empty --prefix") from exc
-
-
 def _confirm(plan, yes):
     print(json.dumps(plan, indent=2), file=sys.stderr)
     if yes:
@@ -58,6 +43,17 @@ def _confirm(plan, yes):
             return terminal.readline().strip().lower() in {"y", "yes"}
     except OSError as exc:
         raise ConfigError("Noninteractive installation requires --yes. Use --dry-run to inspect paths") from exc
+
+
+def _install_python(prefix):
+    import richi_bootstrap
+    from . import installation
+    root = richi_bootstrap.installation_root(prefix)
+    ctx = {"root": str(root), "original_prefix": str(prefix)}
+    with installation._locked(ctx):
+        if (root / "state.json").exists():
+            raise ConfigError("Previous installation metadata exists for this prefix. Choose a new --prefix")
+        return managed_runtime.resolve(ctx)
 
 
 def install(args):
@@ -87,6 +83,9 @@ def install(args):
                   "instructions": str(instructions),
                   "shell_path": not args.no_path, "replace_existing_skill": args.replace_skill,
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
+    build = managed_runtime.target() if not args.wheel else None
+    if build and (not owner or owner["phase"] == "creating"):
+        setup_plan["private_python"] = build
     if args.dry_run:
         return dict(setup_plan, status="planned")
     if not _confirm(setup_plan, args.yes):
@@ -145,10 +144,15 @@ def install(args):
             owner = {"format_version": 1, "prefix": str(prefix), "phase": "creating",
                      "version": manifest["version"], "wheel_sha256": manifest["wheel"]["sha256"]}
             _write(prefix / MARKER, owner)
-            base_python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+            if build:
+                base_python = _install_python(prefix)
+                if base_python is None:
+                    raise ConfigError("The managed Python target changed during installation")
+            else:
+                base_python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
             _run([base_python, "-I", "-m", "venv", str(prefix)])
             python = prefix / "bin/python"
-            if not args.wheel:
+            if not args.wheel and not build:
                 _run([python, "-I", "-m", "pip", "--isolated", "install", "--upgrade", "pip"])
             _run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                   "--no-input", "install", "--no-index", "--no-deps", "--no-cache-dir", str(wheel)])

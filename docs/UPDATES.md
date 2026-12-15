@@ -48,6 +48,34 @@ Before a rollback, check the connected agents with `richi agents --status`.
 If Cursor or Antigravity is configured, Richi refuses a release that lacks a
 compatible adapter for that agent even with `dev false`. The current release stays active.
 
+<a id="private-python"></a>
+## Private Python
+
+The official online installer uses CPython 3.15.3 from
+[Astral's standalone builds](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211)
+on macOS and glibc Linux for arm64 and x86-64. The launcher pins the asset,
+size, SHA-256 and unpacked contents for each target. The interpreter lives in
+the installation's own `runtimes` directory. Richi leaves the system Python,
+your shell configuration and other virtual environments alone.
+
+Existing installations first accept a compatible wheel on their original Python.
+On the next `update apply` or scheduled installation, Richi prepares both the
+requested release and the rollback release on the private interpreter. This
+can run even when the application version is unchanged. Check-only policies
+never install it. A modified or shared environment, a manual pip install or
+an unsupported target keeps the original interpreter. If an old process is
+still using the original environment, the switch can return `busy` and retry
+on the next installation attempt.
+
+Keep the original Python available until `update check` reports a path in
+`installation.managed_python`. The console, agent hooks and scheduler keep
+their existing paths. Offline rollback still checks schema and agent
+compatibility. Both releases use the same Python, so rollback cannot repair
+damage to the interpreter itself. A failed transfer leaves the prior pair
+selected. A later update or cleanup reconciles interrupted file changes.
+The scheduler can finish confirming a switch only for the exact generation
+recorded before activation.
+
 <a id="установка-и-откат"></a>
 ## Installation and rollback
 

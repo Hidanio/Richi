@@ -11,7 +11,7 @@ To prepare a release, update both `[project].version` in `pyproject.toml` and
 `__version__` in `src/richi/__init__.py`, review and merge the change, then push
 the matching `vX.Y.Z` tag. Pushing a tag starts `.github/workflows/release.yml`.
 The workflow builds one wheel and tests that artifact on Python 3.9, 3.12,
-3.13 and 3.14 on Linux and Python 3.9 and 3.14 on macOS, including the public
+3.14 and 3.15 on Linux and Python 3.9 and 3.15 on macOS, including the public
 recall evaluation.
 Only after every matrix job passes does it create a GitHub draft with the
 wheel, manifest and installer attached, then publish it. A failed upload leaves

@@ -20,6 +20,8 @@ import uuid
 
 import richi_bootstrap as bootstrap
 from .config import ConfigError
+from .installation_files import (InstallationBusy as _InstallationBusy, generation_owner as _owner,
+                                 verify_owner as _verify_owner)
 
 
 def _context():
@@ -72,10 +74,21 @@ def _seed_state(ctx):
     seed = {"kind": "seed", "prefix": ctx["original_prefix"],
             "site": ctx["site"], "version": _version(ctx["site"])}
     seed["database_schemas"] = bootstrap.generation_schemas(seed)
-    return {"format_version": 1, "updater_protocol": 1,
+    state = {"format_version": 1, "updater_protocol": 1,
             "original_prefix": ctx["original_prefix"], "seed_bootstrap": ctx["bootstrap"],
             "current": "seed", "previous": None,
             "generations": {"seed": seed}}
+    base = (Path(ctx["original_prefix"]) / "bin/python").resolve()
+    if base.is_relative_to(Path(ctx["root"]) / "runtimes"):
+        state["managed_python"] = str(base)
+        from . import managed_runtime
+        from .installation_files import installer_owner
+        if base == managed_runtime.expected(ctx):
+            owner = installer_owner(Path(ctx["original_prefix"]))
+            if (owner["phase"] == "configured" and owner.get("version") == seed["version"]
+                    and re.fullmatch("[0-9a-f]{64}", owner.get("wheel_sha256", ""))):
+                seed["wheel_sha256"] = owner["wheel_sha256"]
+    return state
 
 
 def _state(ctx):
@@ -107,24 +120,6 @@ def _atomic_json(path, value):
     _atomic_write(path, json.dumps(value, sort_keys=True, indent=2) + "\n")
 
 
-def _owner(ctx, generation):
-    return {"format_version": 1, "original_prefix": ctx["original_prefix"], "root": ctx["root"],
-            "generation": generation, "kind": "seed" if generation == "seed" else "release"}
-
-
-def _verify_owner(ctx, generation, prefix):
-    marker = prefix / bootstrap.OWNER_FILE
-    if prefix.is_symlink() or marker.is_symlink() or bootstrap._object(marker) != _owner(ctx, generation):
-        raise ConfigError("Refusing to remove an environment without matching Richi ownership: " + str(prefix))
-    expected = Path(ctx["original_prefix"]) if generation == "seed" else Path(ctx["root"]) / "versions" / generation
-    if prefix != expected or prefix.resolve() != expected:
-        raise ConfigError("Refusing to remove an environment outside the managed installation")
-
-
-class _InstallationBusy(Exception):
-    """Another process owns the installation mutation lock."""
-
-
 @contextmanager
 def _locked(ctx, state=False, blocking=True):
     import fcntl
@@ -154,6 +149,7 @@ def _summary(ctx, state):
             "current": dict(records[current], generation=current),
             "previous": dict(records[previous], generation=previous) if previous is not None else None,
             "retired": [dict(record, generation=key) for key, record in records.items() if key not in {current, previous}],
+            "managed_python": state.get("managed_python"),
             "running_generation": os.environ.get(bootstrap.GENERATION_ENV)}
 
 
@@ -272,7 +268,7 @@ def _compile(python, site):
          "Release compilation")
 
 
-def _stage(ctx, generation, wheel, manifest):
+def _stage(ctx, generation, wheel, manifest, *, interpreter=None):
     prefix = Path(ctx["root"]) / "versions" / generation
     prefix.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if prefix.parent.resolve() != prefix.parent:
@@ -284,7 +280,7 @@ def _stage(ctx, generation, wheel, manifest):
     # Python 3.9 can report the current venv's bin/python as _base_executable.
     # EnvBuilder called in-process would link to that collectible generation.
     # Always create from the permanent seed interpreter's resolved base instead.
-    stable_python = (Path(ctx["original_prefix"]) / "bin" / "python").resolve(strict=True)
+    stable_python = interpreter or (Path(ctx["original_prefix"]) / "bin" / "python").resolve(strict=True)
     if stable_python.is_relative_to(Path(ctx["root"]) / "versions"):
         raise ConfigError("Original Python interpreter cannot belong to a collectible Richi release")
     _run([str(stable_python), "-I", "-B", "-m", "venv", "--symlinks", str(prefix)], "Release environment creation")
@@ -302,7 +298,9 @@ def _stage(ctx, generation, wheel, manifest):
     if not _contiguous_schemas(report.get("database_schemas")):
         raise ConfigError("Release self-check reports invalid database schema support")
     site = Path(report["site"])
-    if not site.is_relative_to(prefix):
+    if interpreter and Path(python).resolve(strict=True) != interpreter:
+        raise ConfigError("Staged environment uses a different Python")
+    if site.resolve() != site or not site.is_relative_to(prefix):
         raise ConfigError("Release self-check returned a package directory outside its environment")
     _compile(python, site)
     return {"kind": "release", "prefix": str(prefix), "site": str(site), "version": manifest["version"],
@@ -392,20 +390,24 @@ def _collect(ctx, state):
     return {"removed": removed, "deferred": deferred, "failures": failures}
 
 
-def _activate(ctx, state, action):
+def _activate(ctx, state, action, *, switch=None):
     from . import agent_setup, setup_files
     with _locked(ctx, state=True):
         setup_files.recover(ctx)
-        operations = agent_setup.activation_operations(ctx, state)
-        transaction = setup_files.begin(ctx, operations, generation=state["current"]) if operations else None
-        try:
-            _atomic_json(Path(ctx["root"]) / "state.json", state)
-        except BaseException:
+        # The seed lease protects running legacy processes. Release it before
+        # collection takes the same lease to prune the retired seed.
+        with switch if switch is not None else nullcontext([]) as changes:
+            operations = agent_setup.activation_operations(ctx, state)
+            changes.extend(operations)
+            transaction = setup_files.begin(ctx, changes, generation=state["current"]) if changes else None
+            try:
+                _atomic_json(Path(ctx["root"]) / "state.json", state)
+            except BaseException:
+                if transaction is not None:
+                    setup_files.recover(ctx)
+                raise
             if transaction is not None:
-                setup_files.recover(ctx)
-            raise
-        if transaction is not None:
-            setup_files.finish(ctx, transaction)
+                setup_files.finish(ctx, transaction)
         collection = _collect(ctx, state)
         _atomic_json(Path(ctx["root"]) / "state.json", state)
         result = dict(_summary(ctx, state), status=action, cleanup=collection)
@@ -432,25 +434,61 @@ def _candidate_referenced(ctx, generation):
         return True
 
 
+def _prepare(ctx, release, candidates, interpreter):
+    from . import releases
+    manifest = release["manifest"]
+    _compatible(manifest)
+    generation = "v" + manifest["version"] + "-" + uuid.uuid4().hex[:12]
+    if not bootstrap._generation_id(generation):
+        raise ConfigError("Invalid release version")
+    candidates.append(generation)
+    with tempfile.TemporaryDirectory(prefix="download-", dir=ctx["root"]) as temporary:
+        wheel = releases.download_wheel(release, Path(temporary))
+        releases.verify_wheel(wheel, manifest)
+        options = {"interpreter": interpreter} if interpreter else {}
+        record = _stage(ctx, generation, wheel, manifest, **options)
+    return generation, record
+
+
+def _discard(ctx, candidates):
+    for generation in candidates:
+        candidate = Path(ctx["root"]) / "versions" / generation
+        if candidate.exists() and not _candidate_referenced(ctx, generation):
+            try:
+                _verify_owner(ctx, generation, candidate)
+                shutil.rmtree(candidate)
+            except (ConfigError, bootstrap.InstallationError, OSError):
+                pass
+
+
+def _register_leases(ctx, candidates):
+    leases = Path(ctx["root"]) / "leases"
+    leases.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if leases.resolve() != leases:
+        raise ConfigError("Managed leases directory cannot contain symlinks")
+    for generation in candidates:
+        fd = os.open(str(leases / (generation + ".lock")), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        os.close(fd)
+
+
 def apply_release(release, *, expected_generation=None, blocking=True,
                   before_apply=None, activation_guard=None, require_auto=False):
     """Stage a wheel; optional background guards also protect the pointer commit.
 
     Lock order is update.lock, caller's activation guard, then state.lock.
-    The guard factory yields a boolean and remains entered through activation.
+    A guard can refuse, allow or return a callback to persist the prepared
+    generation. It stays entered through activation.
     """
-    candidate = None
+    candidates = []
     committed = False
     try:
-        from . import releases
+        from . import runtime_transition
         manifest = release["manifest"]
         _compatible(manifest)
         ctx = _context()
         _validate_layout(ctx)
         with _locked(ctx, blocking=blocking):
-            from . import setup_files
-            with _locked(ctx, state=True):
-                setup_files.recover(ctx)
+            recover_files(ctx)
             state = _state(ctx)
             if expected_generation is not None and state["current"] != expected_generation:
                 return dict(_summary(ctx, state), status="superseded")
@@ -458,34 +496,37 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 return dict(_summary(ctx, state), status="cancelled")
             current = state["generations"][state["current"]]
             assessment = assess_release(manifest, current)
-            if assessment["status"] == "up_to_date":
+            same = assessment["status"] == "up_to_date"
+            if not same and not assessment["can_apply"]:
+                raise ConfigError(assessment["message"])
+            migrate = runtime_transition.needed(ctx, state, same)
+            if same and not migrate:
                 with _locked(ctx, state=True):
                     collection = _collect(ctx, state)
                     if (Path(ctx["root"]) / "state.json").exists():
                         _atomic_json(Path(ctx["root"]) / "state.json", state)
                     return dict(_summary(ctx, state), status="already_current", cleanup=collection)
-            if not assessment["can_apply"]:
-                raise ConfigError(assessment["message"])
             original_marker = Path(ctx["original_prefix"]) / bootstrap.OWNER_FILE
             if original_marker.exists():
                 _verify_owner(ctx, "seed", Path(ctx["original_prefix"]))
             else:
                 _atomic_json(original_marker, _owner(ctx, "seed"))
-            generation = "v" + manifest["version"] + "-" + uuid.uuid4().hex[:12]
-            if not bootstrap._generation_id(generation):
-                raise ConfigError("Invalid release version")
-            candidate = Path(ctx["root"]) / "versions" / generation
-            with tempfile.TemporaryDirectory(prefix="download-", dir=ctx["root"]) as temporary:
-                wheel = releases.download_wheel(release, Path(temporary))
-                releases.verify_wheel(wheel, manifest)
-                record = _stage(ctx, generation, wheel, manifest)
-                # Support is known only from the staged package's self-check.
-                try:
-                    bootstrap.require_schema_compatible(current, record)
-                except bootstrap.InstallationError as exc:
-                    raise ConfigError(str(exc)) from exc
+            interpreter = runtime_transition.provision(ctx) if migrate else None
+            generation, record = _prepare(ctx, release, candidates, interpreter)
+            bootstrap.require_schema_compatible(current, record)
+            previous = state["current"]
+            switch = None
+            if migrate:
+                # A runtime-only update must preserve the existing rollback
+                # target. A new application release retains today's current one.
+                old = state["generations"][state["previous"]] if same else current
+                fallback = runtime_transition.rollback_release(ctx, old)
+                previous, backup = _prepare(ctx, fallback, candidates, interpreter)
+                if bootstrap.generation_schemas(old) != backup["database_schemas"]:
+                    raise ConfigError("Rollback release schema support changed during Python migration")
+                switch = runtime_transition.switch(ctx, state, interpreter, record)
             if require_auto:
-                _run([str(candidate / "bin" / "python"), "-I", "-B", "-c",
+                _run([str(Path(record["prefix"]) / "bin" / "python"), "-I", "-B", "-c",
                       "from richi_launcher import auto_update, update; "
                       "assert getattr(auto_update, 'AUTO_POLICY_VERSION', None) == 2; "
                       "assert all(callable(getattr(auto_update, name, None)) for name in "
@@ -494,33 +535,29 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             guard = activation_guard() if activation_guard is not None else nullcontext(True)
             with guard as allowed:
                 if not allowed:
-                    _verify_owner(ctx, generation, candidate)
-                    shutil.rmtree(candidate)
                     return dict(_summary(ctx, state), status="cancelled")
-                leases = Path(ctx["root"]) / "leases"
-                leases.mkdir(parents=True, exist_ok=True, mode=0o700)
-                if leases.resolve() != leases:
-                    raise ConfigError("Managed leases directory cannot contain symlinks")
-                fd = os.open(str(leases / (generation + ".lock")), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-                os.close(fd)
+                _register_leases(ctx, candidates)
+                if migrate:
+                    state = dict(state, generations=dict(state["generations"]), managed_python=str(interpreter))
+                    state["generations"][previous] = backup
                 state["generations"][generation] = record
-                state["previous"], state["current"] = state["current"], generation
-                result = _activate(ctx, state, "updated")
+                state["previous"], state["current"] = previous, generation
+                if callable(allowed):
+                    allowed(generation)
+                options = {"switch": switch} if switch else {}
+                result = _activate(ctx, state, "updated", **options)
                 committed = True
                 return result
     except _InstallationBusy:
         return {"status": "busy", "message": "Another installation update is in progress"}
     except (ConfigError, bootstrap.InstallationError, OSError, ValueError, TypeError, KeyError, SyntaxError,
             RuntimeError, subprocess.SubprocessError) as exc:
-        if candidate is not None and not committed and candidate.exists() and not _candidate_referenced(ctx, generation):
-            try:
-                _verify_owner(ctx, generation, candidate)
-                shutil.rmtree(candidate)
-            except (ConfigError, bootstrap.InstallationError, OSError):
-                pass
         if isinstance(exc, ConfigError):
             raise
         raise ConfigError("Cannot update Richi: " + str(exc)) from exc
+    finally:
+        if not committed and candidates:
+            _discard(ctx, candidates)
 
 
 def rollback():
@@ -529,9 +566,7 @@ def rollback():
         ctx = _context()
         _validate_layout(ctx)
         with _locked(ctx):
-            from . import setup_files
-            with _locked(ctx, state=True):
-                setup_files.recover(ctx)
+            recover_files(ctx)
             state = _state(ctx)
             if state["previous"] is None:
                 raise ConfigError("No previous Richi release is available for rollback")
@@ -552,6 +587,13 @@ def rollback():
         if isinstance(exc, ConfigError):
             raise
         raise ConfigError("Cannot roll back Richi: " + str(exc)) from exc
+
+
+def recover_files(ctx):
+    """Reconcile a prepared activation under the caller's update lock."""
+    from . import setup_files
+    with _locked(ctx, state=True):
+        setup_files.recover(ctx)
 
 
 def cleanup():

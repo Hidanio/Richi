@@ -13,6 +13,12 @@ from cli_environment import cli_environment, synthetic_port
 import test_update_e2e as lifecycle
 
 
+# The wheel-only feed exercises upgrades on the original interpreter.
+_WHEEL_ONLY = lifecycle._OFFLINE_COMMAND.replace(
+    "responses = json.loads", "from richi_launcher import managed_runtime\n"
+    "managed_runtime.target = lambda: None\nresponses = json.loads")
+
+
 class InstallerLifecycleTests(unittest.TestCase):
     make_wheel = lifecycle.UpdateWheelLifecycleTests.make_wheel
     feed_fixture = lifecycle.UpdateWheelLifecycleTests.feed_fixture
@@ -88,7 +94,7 @@ class InstallerLifecycleTests(unittest.TestCase):
                          if p.is_file() and (p.suffix == ".sqlite3" or p.name in {
                              "workspaces.json", "chat-workspaces.json", "config.json"})}
             offline = self.root / "offline.py"
-            offline.write_text(lifecycle._OFFLINE_COMMAND)
+            offline.write_text(_WHEEL_ONLY)
             first_target = os.readlink(skill)
             for version in ("0.2.0", "0.3.0", "0.4.0"):
                 self.run_process([python, "-I", offline, feeds[version], "update", "apply"])
@@ -185,7 +191,7 @@ class InstallerLifecycleTests(unittest.TestCase):
             for agent in ("codex", "claude", "cursor", "antigravity"):
                 self.assertEqual((status(agent)["status"], status(agent)["skill_mode"]), ("configured", "dev"))
             offline = self.root / "offline.py"
-            offline.write_text(lifecycle._OFFLINE_COMMAND)
+            offline.write_text(_WHEEL_ONLY)
             updated = json.loads(self.run_process([python, "-I", offline, feeds["0.2.0"], "update", "apply"]).stdout)
             self.assertEqual(updated["agent_skills"]["claude"]["mode"], "dev")
             self.assertEqual(updated["agent_skills"]["cursor"]["mode"], "dev")

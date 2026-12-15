@@ -80,6 +80,24 @@ class FirstInstallFailureTests(unittest.TestCase):
             confirm.assert_not_called()
         self.assertFalse(self.prefix.exists())
 
+    def test_online_install_uses_private_python_and_bundled_pip(self):
+        manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
+        private = self.home / "managed/bin/python3.15"
+        with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
+                patch.object(installer.releases, "download_wheel", return_value=self.home / "wheel"), \
+                patch("richi_launcher.installation._compatible"), \
+                patch.object(installer.managed_runtime, "target", return_value="cpython-3.15.3"), \
+                patch.object(installer.managed_runtime, "resolve", return_value=private) as provision, \
+                patch.object(installer, "_run", return_value="{}") as run:
+            self.args.dry_run = True
+            self.assertEqual(self.run_install()["private_python"], "cpython-3.15.3")
+            provision.assert_not_called()
+            self.args.dry_run = False
+            self.assertEqual(self.run_install()["status"], "configured")
+        self.assertEqual(run.call_args_list[0].args[0], [private, "-I", "-m", "venv", str(self.prefix)])
+        self.assertFalse(any("--upgrade" in call.args[0] for call in run.call_args_list))
+        provision.assert_called_once()
+
     def test_interrupted_owned_environment_is_kept_as_a_backup(self):
         self.prefix.mkdir()
         marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "creating"}
@@ -88,6 +106,7 @@ class FirstInstallFailureTests(unittest.TestCase):
         manifest = {"version": "0.1.0", "wheel": {"sha256": "a" * 64}}
         with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
                 patch.object(installer.releases, "download_wheel", return_value=self.home / "wheel"), \
+                patch.object(installer.managed_runtime, "target", return_value=None), \
                 patch("richi_launcher.installation._compatible"), \
                 patch.object(installer, "_run", side_effect=ConfigError("simulated venv failure")):
             with self.assertRaisesRegex(ConfigError, "simulated"):

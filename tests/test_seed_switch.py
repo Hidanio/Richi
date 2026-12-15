@@ -1,0 +1,165 @@
+"""Migration must leave privately modified virtual environments untouched."""
+
+import base64
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import richi_bootstrap as bootstrap
+from richi_launcher import installation, installer, seed_switch, setup_files as files
+from richi_launcher.config import ConfigError
+
+
+class SeedSwitchTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        self.prefix = base / "user home/venv"
+        self.root = base / "Richi" / "installations" / "example"
+        self.ctx = {"root": str(self.root), "original_prefix": str(self.prefix)}
+        self.bin = self.prefix / "bin"
+        self.bin.mkdir(parents=True)
+        self.console = self.bin / "richi"
+        self.console.write_text("#!/bin/sh\n'''exec' \"" + str(self.bin / "python")
+                                + "\" \"$0\" \"$@\"\n' '''\nfrom richi_bootstrap import main\n")
+        self.site = self.prefix / "lib/python3.15/site-packages"
+        self.cfg = self.prefix / "pyvenv.cfg"
+        owner = dict(format_version=1, phase="configured", prefix=str(self.prefix),
+                     version="1.0.1", wheel_sha256="b" * 64)
+        (self.prefix / installer.MARKER).write_text(json.dumps(owner))
+        (self.prefix / bootstrap.OWNER_FILE).write_text(json.dumps(installation._owner(self.ctx, "seed")))
+        self.stage("3.15.3")
+
+    def stage(self, version):
+        self.target = self.root / "runtimes" / version / "bin/python3.15"
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b"private")
+        prefix = self.root / "versions" / version
+        site = prefix / "lib/python3.15/site-packages"
+        site.mkdir(parents=True)
+        (site / "richi_bootstrap.py").write_bytes(b"new")
+        (prefix / "bin").mkdir()
+        (prefix / "bin/python").symlink_to(self.target)
+        (prefix / "pyvenv.cfg").write_text("version = " + version + "\ninclude-system-site-packages = false\n")
+        self.record = dict(prefix=str(prefix), site=str(site))
+
+    def seed(self, version="3.9.25"):
+        name = "python" + version.rsplit(".", 1)[0]
+        self.base = self.prefix.parent / "old/bin" / name
+        self.base.parent.mkdir(parents=True)
+        self.base.write_bytes(b"external")
+        (self.bin / name).symlink_to(self.base)
+        for link in ("python", "python3"):
+            (self.bin / link).symlink_to(name)
+        self.cfg.write_text("home = " + str(self.base.parent) + "\ninclude-system-site-packages = false\n"
+                            "version = " + version + "\n")
+        original = self.prefix / "lib" / name / "site-packages"
+        info = original / "richi-1.0.1.dist-info"
+        info.mkdir(parents=True)
+        self.anchor = original / "richi_bootstrap.py"
+        self.anchor.write_bytes(b"original")
+        (original / "richi").mkdir()
+        (original / "richi/__main__.py").write_bytes(b"permanent")
+        self.state = dict(current="bridge", previous="seed", original_prefix=str(self.prefix),
+                          seed_bootstrap=str(self.anchor))
+        rows = []
+        for relative in ("../../../bin/richi", "richi_bootstrap.py"):
+            data = (original / relative).read_bytes()
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            rows.append(f"{relative},sha256={digest},{len(data)}\n")
+        (info / "RECORD").write_text("".join(rows))
+
+    def plan(self):
+        return seed_switch.operations(self.ctx, self.state, self.target, self.record)
+
+    def commit(self):
+        self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+        transaction = files.begin(self.ctx, self.plan(), generation="new")
+        with patch.object(installation, "_state", return_value={"current": "new"}):
+            files.finish(self.ctx, transaction)
+        for name in ("python", "python3", "python3.15"):
+            self.assertEqual((self.bin / name).resolve(strict=True), self.target)
+        self.assertIn(str(self.target.parent), self.cfg.read_text())
+
+    def test_seed_and_original_pip_command_survive_a_runtime_patch(self):
+        self.seed()
+        console = self.console.stat().st_ino
+        lease = self.anchor.stat().st_ino
+        self.commit()
+        self.assertEqual((self.site / "richi_bootstrap.py").read_bytes(), b"new")
+        self.assertEqual((self.bin / "python3.9").resolve(), self.base)
+        self.state["managed_python"] = str(self.target)
+        self.base.rename(self.base.with_name("offline"))
+        self.stage("3.15.4")
+        self.commit()
+        self.assertIn("version = 3.15.4", self.cfg.read_text())
+        self.assertEqual(self.anchor.stat().st_ino, lease)
+        self.assertEqual(self.console.stat().st_ino, console)
+
+    def test_same_minor_preserves_seed_lease_and_entry(self):
+        self.seed("3.15.0")
+        lease = self.anchor.stat().st_ino
+        self.commit()
+        self.assertEqual(self.anchor.stat().st_ino, lease)
+        self.assertEqual((self.site / "richi/__main__.py").read_bytes(), b"permanent")
+
+    def test_aborted_switch_restores_links_and_retry_tolerates_bytecode(self):
+        self.seed()
+        operations = self.plan()
+        files.begin(self.ctx, operations, generation="new")
+        cache = self.site / "__pycache__"
+        cache.mkdir()
+        (cache / "richi_bootstrap.cpython-315.pyc").write_bytes(b"cache")
+        with patch.object(installation, "_state", return_value=self.state):
+            files.recover(self.ctx)
+        for op in operations:
+            self.assertEqual(files.snapshot(op["path"]), op["before"])
+        self.commit()
+
+    def test_third_party_or_active_seed_is_ineligible(self):
+        self.seed()
+        self.assertFalse(seed_switch.eligible(self.ctx, dict(self.state, current="seed")))
+        extra = self.anchor.parent / "other-1.dist-info"
+        extra.mkdir()
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        extra.rmdir()
+        for path in (self.prefix / installer.MARKER, self.prefix / bootstrap.OWNER_FILE,
+                     self.console, self.anchor, self.cfg):
+            with self.subTest(path=path):
+                data = path.read_bytes()
+                path.write_bytes(data + b"# edit")
+                self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+                with self.assertRaises(ConfigError):
+                    self.plan()
+                self.assertEqual(path.read_bytes(), data + b"# edit")
+                path.write_bytes(data)
+
+    def test_foreign_alias_and_occupied_destination_are_preserved(self):
+        self.seed()
+        alias = self.bin / "python3.15"
+        alias.symlink_to(self.base)
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        alias.unlink()
+        self.site.mkdir(parents=True)
+        (self.site / "richi").symlink_to(self.anchor.parent / "richi")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        with self.assertRaises(ConfigError):
+            self.plan()
+        self.assertEqual((self.site / "richi/__main__.py").read_bytes(), b"permanent")
+
+    def test_plan_rejects_replaced_candidate_and_detects_concurrent_changes(self):
+        self.seed()
+        operations = self.plan()
+        path = Path(self.record["prefix"]) / "bin/python"
+        path.unlink()
+        path.symlink_to(self.base)
+        with self.assertRaises(ConfigError):
+            self.plan()
+        self.cfg.write_text("private\n")
+        with self.assertRaises(ConfigError):
+            files.begin(self.ctx, operations, generation="new")
+        self.assertEqual(self.cfg.read_text(), "private\n")
