@@ -51,6 +51,7 @@ class StoragePanelLayoutTests(unittest.TestCase):
             page.write_text("""<!doctype html><meta charset="utf-8">
               <iframe style="width:360px" srcdoc='
                 <link rel="stylesheet" href="%s">
+                <link rel="stylesheet" href="%s">
                 <main class="st-catalog-grid is-single-pane">
                   <section class="st-list-col">Explorer</section>
                   <section class="st-inspector-col">Reader</section>
@@ -245,7 +246,8 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   }
                   document.title = 'panes=' + paneResult + ';diff=' + measurements.join(',');
                 };
-              </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
+              </script>""" % ((serve.BASE / "storage-panel.css").as_uri(),
+                              (serve.BASE / "map_assets" / "markdown.css").as_uri()), encoding="utf-8")
 
             # Chrome exposes the measured page title through its loopback DevTools endpoint.
             # A fresh profile lets this process allocate a port and keeps other browser tabs out.

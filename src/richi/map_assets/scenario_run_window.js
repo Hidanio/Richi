@@ -649,6 +649,12 @@
     return box;
   }
 
+  function onArtifactClick(ev){
+    if(isMapPage()&&ev.button===0&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey){
+      closeScenarioRunWindow({fromHistory:true,skipFocus:true});
+    }
+  }
+
   function artifactItem(uri,label,projectId){
     if(!uri.startsWith('richi://artifact/')&&!uri.startsWith('ra:'))return el('code','',label||uri);
     const params=new URLSearchParams({uri});
@@ -659,20 +665,31 @@
     const link=el('a','rw-artifact-link',label||name);
     link.title=uri;
     link.href=(isMapPage()?'#storage?':'/#storage?')+params.toString();
-    link.addEventListener('click',ev=>{
-      if(isMapPage()&&ev.button===0&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey&&!ev.altKey){
-        closeScenarioRunWindow({fromHistory:true,skipFocus:true});
-      }
-    });
+    link.addEventListener('click',onArtifactClick);
     return link;
   }
 
-  function outcomeText(text){
+  function reportText(text,project,cls='rw-step-text'){
+    if(!globalThis.RichiMarkdown)return el('div',cls,text);
+    const box=el('div',cls);
+    box.append(globalThis.RichiMarkdown.render(text,{project,language:rwState.lang,onArtifactClick}));
+    return box;
+  }
+
+  function stepSummary(step,project){
+    // Keep literal human answers and generated memory excerpts intact.
+    if(['gate','checklist','memory.brief','memory.recall','scenario'].includes(step.type)){
+      return el('div','rw-step-text',step.summary);
+    }
+    return reportText(step.summary,project);
+  }
+
+  function outcomeText(text,content){
     const fits=value=>Array.from(value).length<=900&&value.split('\n').length<=10;
-    if(fits(text))return el('p','rw-step-text',text);
+    if(fits(text))return content;
     const fold=el('details');
     const first=text.trimStart().split(/\r?\n[ \t]*\r?\n/,1)[0];
-    fold.append(el('summary','',wt('fullOutcome')),el('p','rw-step-text',text));
+    fold.append(el('summary','',wt('fullOutcome')),content);
     if(!fits(first))return fold;
     const section=el('div');
     const lead=el('p','rw-step-text',first);
@@ -701,20 +718,20 @@
     const body=el('div','rw-zone-body rw-results');
     const hasSnapshot=records.length&&records.every(step=>step.recorded_summary);
     for(const gate of decisions){
-      body.append(el('strong','',gate.title||gate.key),outcomeText(gate.summary));
+      body.append(el('strong','',gate.title||gate.key),outcomeText(gate.summary,stepSummary(gate,run.project_id)));
     }
     if(!hasSnapshot){
       for(const step of steps){
-        if(step.status==='done'&&step.verified_observations)appendObservations(body,step.verified_observations);
+        if(step.status==='done'&&step.verified_observations)appendObservations(body,step.verified_observations,run.project_id);
       }
     }
     if(!records.length&&!decisions.length){
       const step=steps.length===1&&steps[0];
-      if(step&&step.status==='done'&&step.summary)body.append(el('strong','',step.title||step.key),outcomeText(step.summary));
+      if(step&&step.status==='done'&&step.summary)body.append(el('strong','',step.title||step.key),outcomeText(step.summary,stepSummary(step,run.project_id)));
       else if(!artifacts.size)body.append(el('p','rw-muted-note',wt('noStepSummary')));
     }
     for(const step of records){
-      if(step.recorded_summary)body.append(outcomeText(step.recorded_summary));
+      if(step.recorded_summary)body.append(outcomeText(step.recorded_summary,reportText(step.recorded_summary,run.project_id)));
       const params=new URLSearchParams({ref:step.record_ref});
       if(run.project_id)params.set('project',run.project_id);
       const link=el('a','',wt('recordedEntry')+' · '+(step.title||step.key));
@@ -735,11 +752,11 @@
     return card;
   }
 
-  function appendObservations(body,observations){
+  function appendObservations(body,observations,project){
     const items=observations.map(({observation,limitation})=>{
       const item=el('li');
-      item.append(outcomeText(observation));
-      if(limitation)item.append(el('small','',limitation));
+      item.append(outcomeText(observation,reportText(observation,project)));
+      if(limitation)item.append(reportText(limitation,project,'rw-muted-note'));
       return item;
     });
     const list=el('ul','rw-observations');
@@ -806,6 +823,14 @@
     return section;
   }
 
+  // Only render narrative fields. Arbitrary output values can contain commands,
+  // paths, code or JSON and must remain copyable exactly as reported.
+  const reportFields=new Set([
+    'summary','recorded_summary','report','markdown','result','details','conclusion',
+    'verified_observations','hypotheses','kill_criteria','options','no_measurements_reason',
+    'root_cause','mitigation_result','risks','open_risks','recommended_next','release_digest',
+  ]);
+
   function stepData(run,step){
     const fold=el('details','rw-result-data');
     const body=el('div');
@@ -841,12 +866,16 @@
           if(hasCards&&Array.isArray(value)&&value.length===0)continue;
           const label=hasCards&&key==='past_runs'?wt('priorRuns'):hasCards&&key==='learnings'?wt('reviewLessons'):key;
           body.append(el('strong','',label));
-          const values=Array.isArray(value)?value:[value];
-          const list=el(Array.isArray(value)?'ul':'div');
+          const isList=Array.isArray(value),values=isList?value:[value];
+          const list=el(isList?'ul':'div');
           for(const item of values){
-            const line=el(Array.isArray(value)?'li':'p','rw-step-text',
-              typeof item==='string'?item:JSON.stringify(item,null,2));
-            list.append(line);
+            if(typeof item==='string'&&reportFields.has(key)){
+              const line=reportText(item,run.project_id);
+              if(isList){const row=el('li');row.append(line);list.append(row);}
+              else list.append(line);
+            }else{
+              list.append(el(isList?'li':'p','rw-step-text',typeof item==='string'?item:JSON.stringify(item,null,2)));
+            }
           }
           body.append(list);
         }
@@ -1450,7 +1479,7 @@
         if(step.rejections)metaRow.append(el('span','',wt('rejections')+step.rejections));
         if(step.claimed_by_chat)metaRow.append(el('span','',wt('chatOwner')+step.claimed_by_chat.slice(0,36)));
         sBody.append(metaRow);
-        if(summary)sBody.append(el('div','rw-step-text',summary));
+        if(summary)sBody.append(step.planning_lead_count?el('div','rw-step-text',summary):stepSummary(step,r.project_id));
         if(step.answer!==undefined&&String(step.answer)!==String(step.summary||'')){
           sBody.append(el('div','rw-muted-note',wt('answerLabel')+String(step.answer)));
         }

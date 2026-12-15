@@ -315,3 +315,8 @@ shelves (`onboarding`, `development`, `review`, `research`, custom categories vi
 attached scenario runs inline. Pages opened by `richi map` save definitions,
 custom categories, task links and finding verdicts directly; bookmarked pages
 compose CLI commands instead.
+
+Expand a step in the run window to read its full summary with Markdown
+formatting. Summaries for `gate`, `checklist`, `memory.brief`, `memory.recall` and
+`scenario` stay in plain text, as do generated run cards, commands, JSON and
+confirmation prompts.

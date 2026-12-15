@@ -1220,7 +1220,7 @@
 
     const body=make('div','scn-card-body');
     body.append(make('div','scn-card-title',meta.title||def.title||item.id));
-    if(meta.description)body.append(make('div','scn-card-desc',meta.description));
+    if(meta.description)body.append(mapMarkdown(meta.description,item.project_id,'scn-card-desc'));
     const inKeys=Object.keys(def.inputs||{});
     if(inKeys.length){
       const inRow=make('div','scn-flow');

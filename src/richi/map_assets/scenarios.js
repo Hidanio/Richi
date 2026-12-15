@@ -2190,10 +2190,11 @@
     titleEl.addEventListener('click',openEdit);
     body.append(titleEl);
     if(meta.description){
-      body.append(make('div','scn-card-desc',meta.description));
+      body.append(mapMarkdown(meta.description,item.project_id,'scn-card-desc'));
     }
     if(meta.when_to_use){
-      const whenEl=make('div','scn-card-when','Когда выбирать: '+meta.when_to_use);
+      const whenEl=make('div','scn-card-when');
+      whenEl.append(make('strong','','Когда выбирать'),mapMarkdown(meta.when_to_use,item.project_id,'scn-usage'));
       whenEl.title=meta.when_to_use;
       body.append(whenEl);
     }
@@ -3023,7 +3024,7 @@
       fHead.append(make('strong','',(activeCat.icon?activeCat.icon+' ':'')+activeCat.title),make('code','scn-card-id',activeCat.id));
       if(activeCat.inferred)fHead.append(make('span','scn-pill-badge count','из JSON сценария'));
       fInfo.append(fHead);
-      if(activeCat.description)fInfo.append(make('div','scn-muted-note',activeCat.description));
+      if(activeCat.description)fInfo.append(mapMarkdown(activeCat.description,activeCat.project_id,'scn-muted-note'));
       focusBar.append(fInfo);
       if(activeCat.custom){
         const fActs=make('div','rule-actions');

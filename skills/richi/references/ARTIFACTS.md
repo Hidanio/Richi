@@ -80,13 +80,15 @@ Use `artifact suggest PREFIX` to find words in titles, file names and tags acros
 
 In the map, storage search also checks earlier versions in the selected project and task. When multiple matching versions contain the same path in a card, its suggestion opens the newest of those versions. In List, a card row opens the edition shown on its badge. To open a particular historical file, choose its path in a search suggestion or in Tree.
 
-The **Storage** tab renders complete `.md` and `.markdown` previews with headings, emphasis, lists, quotes, code, tables and links. **Исходник** opens the source. **Копировать** copies the source in either view.
+The **Storage** tab opens complete `.md` and `.markdown` files in the same Markdown viewer as the map and task cards. **Исходник** opens the source. **Копировать** copies the source in either view.
+
+The viewer supports headings, emphasis, lists, quotes, code, tables and links. To show a code block, enclose it in triple backticks or leave a blank line and indent each line by four spaces. The viewer shows HTML as text and displays image descriptions without loading the images.
 
 Leave a blank line before the next paragraph or table. Inside a table, a plain line without pipes counts as a one-cell row and a row of dashes such as `| - | - |` counts as data. Keep the leading pipe in this example. Without it, `- | -` starts a list. If rows have different numbers of cells, the viewer shows the original table with a warning. Escape a pipe inside a cell as `\|`.
 
 The preview reads up to 65,536 bytes. For longer files, Storage shows the raw prefix with a warning. The last line can cut through a number or link. Choose **Скачать полную версию** to download the verified file from that version. Browser downloads are limited to 64 MiB. For larger files, run `richi artifact export FILE_URI ./report-copy.md` with the exact file URI from that version and a new destination path.
 
-To open a file from the same version, use a relative path such as `data/results.csv`. A relative link with a query (`?...`) or fragment (`#...`) stays plain text. Links to `ra:` and `richi://artifact/` targets use the current project filter. If the target cannot be verified, the document stays open. HTTP(S) links open in a new tab. The viewer displays HTML as text and images as their captions.
+Use HTTP(S), `ra:` or `richi://artifact/` destinations in Markdown links. HTTP(S) links open in a new tab. Only **Storage** resolves relative paths such as `data/results.csv` against the open file's version. A relative link with a query (`?...`) or fragment (`#...`) stays plain text. Storage checks artifact links against the current project filter. If it cannot verify the target, the document stays open.
 
 Tags describe the card across its versions and projects. Before editing, read its `updated_at` from `artifact list` or `entity get artifact:ID` and substitute that timestamp in the example above. Use `--add TAG` and `--remove TAG` as often as needed. When there is a conflicting edit, reread the card before retrying. Changing tags records a card revision and preserves all file URIs. When a list row or tag receipt marks `tags_truncated`, follow `read_more` for the complete tag set.
 

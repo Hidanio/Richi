@@ -677,7 +677,8 @@ class StoragePanelLogicTests(unittest.TestCase):
         };
 
         """ + before_load + r"""
-        const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
+        eval(fs.readFileSync('map_assets/markdown.js', 'utf8'));
+        const bundleCode = fs.readFileSync('storage-panel.js', 'utf8');
         eval(bundleCode);
 
         const assertNoDuplicateListeners = (node) => {
@@ -691,7 +692,7 @@ class StoragePanelLogicTests(unittest.TestCase):
         script += ".catch(err => { console.error(err); process.exit(1); });"
         proc = subprocess.run(
             [shutil.which("node"), "-e", script],
-            env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS)},
+            cwd=serve.BASE,
             text=True,
             capture_output=True,
             timeout=15,

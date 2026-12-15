@@ -56,11 +56,10 @@ MAP_ASSETS = {
     "checkpoint_timeline.css": "text/css; charset=utf-8",
     "checkpoint_timeline.js": "application/javascript; charset=utf-8",
     "map.css": "text/css; charset=utf-8", "onboarding.css": "text/css; charset=utf-8",
-    "core.js": "application/javascript; charset=utf-8", "onboarding.js": "application/javascript; charset=utf-8",
-    "rules.js": "application/javascript; charset=utf-8", "scenarios.js": "application/javascript; charset=utf-8",
-    "scenario_blocks.js": "application/javascript; charset=utf-8", "scenario_tasks.js": "application/javascript; charset=utf-8",
-    "scenario_run_window.css": "text/css; charset=utf-8", "scenario_run_window.js": "application/javascript; charset=utf-8",
-    "freshness.js": "application/javascript; charset=utf-8", "boot.js": "application/javascript; charset=utf-8",
+    **dict.fromkeys(("markdown.css", "scenario_run_window.css"), "text/css; charset=utf-8"),
+    **dict.fromkeys(("markdown.js", "core.js", "onboarding.js", "rules.js", "scenarios.js",
+                     "scenario_blocks.js", "scenario_tasks.js", "scenario_run_window.js",
+                     "freshness.js", "boot.js"), "application/javascript; charset=utf-8"),
 }
 API_VERSION = 4
 # The richi_launcher.maps protocol this runtime speaks (maps.API_VERSION).

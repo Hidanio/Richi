@@ -560,195 +560,11 @@
 
   const savedPrefs = loadLayoutPrefs();
 
-  const markdownTokens = new RegExp([
-    /\\[\\`*_[\]()|!<>]/,
-    /``(?<quoted>(?:[^`]|`(?!`))+)``|`(?<code>[^`]+)`/,
-    /!?\[(?<label>[^\[\]]*)\]\((?<target>(?:[^\s()]|\([^\s()]*\))+)\)/,
-    /\*{1,3}|_{1,3}/,
-  ].map(pattern => pattern.source).join('|'), 'gu');
-
-  function markdownInline(text) {
-    // Pair delimiters in one pass so unmatched emphasis never rescans a long report.
-    const stack = [];
-    let parts = [];
-    let last = 0;
-    for (const match of text.matchAll(markdownTokens)) {
-      const token = match[0];
-      const { quoted, code, label, target } = match.groups;
-      const end = match.index + token.length;
-      const marker = token[0] === '*' || token[0] === '_';
-      const before = text[match.index - 1] || '';
-      const after = text[end] || '';
-      const close = marker && stack.at(-1)?.token === token && /\S/.test(before) &&
-        (token[0] === '*' || !/[\p{L}\p{N}]/u.test(after));
-      if (marker && !close && (stack.length >= 8 || !/\S/.test(after) ||
-          (token[0] === '_' && /[\p{L}\p{N}]/u.test(before)))) continue;
-      if (match.index > last) parts.push(text.slice(last, match.index));
-      if (token.startsWith('\\')) parts.push(token.slice(1));
-      else if (quoted || code) parts.push(h('code', null, quoted || code));
-      else if (token.startsWith('!')) parts.push(label);
-      else if (target) parts.push(markdownLink(markdownInline(label), target, token));
-      else if (close) {
-        const inner = token.length === 3 ? h('em', null, parts) : parts;
-        parts = stack.pop().parts;
-        parts.push(h(token.length === 1 ? 'em' : 'strong', null, inner));
-      } else {
-        stack.push({ token, parts });
-        parts = [];
-      }
-      last = end;
-    }
-    if (last < text.length) parts.push(text.slice(last));
-    while (stack.length) {
-      const open = stack.pop();
-      open.parts.push(open.token, parts);
-      parts = open.parts;
-    }
-    return parts;
-  }
-
-  function markdownCells(line) {
-    const cells = [''];
-    for (const token of line.trim().match(/\\[\\|]|./gsu) || []) {
-      if (token === '|') cells.push('');
-      else cells[cells.length - 1] += token === '\\|' ? '|' : token;
-    }
-    if (cells[0] === '') cells.shift();
-    if (cells[cells.length - 1] === '') cells.pop();
-    return cells.map(value => value.trim());
-  }
-
-  function markdownTableColumns(lines, start) {
-    const separator = lines[start + 1];
-    if (!lines[start].includes('|') || !separator?.includes('|') || !/^[\s|:-]+$/.test(separator)) return null;
-    const columns = markdownCells(separator);
-    return columns.length && columns.every(cell => /^:?-+:?$/.test(cell)) ? columns : null;
-  }
-
-  function markdownBlockContinues(line) {
-    return line?.trim() && !markdownBlockStart.test(line);
-  }
-
-  function markdownTable(lines, start) {
-    const columns = markdownTableColumns(lines, start);
-    if (!columns) return null;
-    const header = markdownCells(lines[start]);
-    const rows = [];
-    let end = start + 2;
-    // Inside the table, a row of dashes is data. A line without pipes still has one cell.
-    while (markdownBlockContinues(lines[end])) {
-      rows.push(markdownCells(lines[end++]));
-    }
-    // Padding or discarding cells can silently move a measurement to another column.
-    if (header.length !== columns.length || rows.some(row => row.length !== columns.length)) {
-      return { end, node: h('div', null,
-        h('div', { className: 'st-banner is-warn', role: 'status' },
-          'В строках таблицы разное число ячеек. Показан исходник таблицы.'),
-        h('pre', null, lines.slice(start, end).join('\n'))) };
-    }
-    const align = columns.map(cell => cell.endsWith(':') ? cell.startsWith(':') ? 'center' : 'right' : 'left');
-    const renderRow = (cells, tag) => h('tr', null, cells.map((value, i) =>
-      h(tag, { style: { textAlign: align[i] }, scope: tag === 'th' ? 'col' : null }, markdownInline(value))));
-    return { end, node: h('div', { className: 'st-md-table', tabindex: '0' },
-      h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td'))))) };
-  }
-
-  const markdownBlockStart = /^ {0,3}(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|>|(?:[-*+]|\d{1,9}[.)])\s+|---+\s*$)/;
-  const markdownListItem = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
-
-  function markdownList(lines, start, depth) {
-    const [, indent, marker] = markdownListItem.exec(lines[start]);
-    const ordered = /^\d/.test(marker);
-    const items = [];
-    let end = start;
-    while (end < lines.length) {
-      const match = markdownListItem.exec(lines[end]);
-      if (!match || match[1] !== indent || /^\d/.test(match[2]) !== ordered) break;
-      const item = [match[4]];
-      const width = match[0].length - match[4].length;
-      end++;
-      while (end < lines.length) {
-        const line = lines[end];
-        const spaces = line.length - line.trimStart().length;
-        if (line.trim() && spaces <= indent.length) break;
-        item.push(line.slice(Math.min(spaces, width)));
-        end++;
-      }
-      items.push(h('li', null, markdownBlocks(item, depth + 1)));
-    }
-    const node = ordered ? h('ol', { start: parseInt(marker, 10) }, items) : h('ul', null, items);
-    return { end, node };
-  }
-
-  function markdownBlocks(lines, depth = 0) {
-    if (depth >= 12) return [h('pre', null, lines.join('\n'))];
-    const blocks = [];
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      if (!line.trim()) { i++; continue; }
-      const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      const heading = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/.exec(line);
-      if (fence) {
-        const start = ++i;
-        const closing = new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
-        while (i < lines.length && !closing.test(lines[i])) i++;
-        blocks.push(h('pre', null, h('code', null, lines.slice(start, i).join('\n'))));
-        i++;
-      } else if (heading) {
-        blocks.push(h('h' + heading[1].length, null, markdownInline(heading[2].trimEnd().replace(/(?:^|\s)#+$/, ''))));
-        i++;
-      } else if (/^ {0,3}>/.test(line)) {
-        const quote = [];
-        while (i < lines.length && /^ {0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^ {0,3}> ?/, ''));
-        blocks.push(h('blockquote', null, markdownBlocks(quote, depth + 1)));
-      } else if (/^ {0,3}---+\s*$/.test(line)) {
-        blocks.push(h('hr'));
-        i++;
-      } else if (markdownListItem.test(line)) {
-        const list = markdownList(lines, i, depth);
-        blocks.push(list.node);
-        i = list.end;
-      } else {
-        const table = markdownTable(lines, i);
-        if (table) {
-          blocks.push(table.node);
-          i = table.end;
-          continue;
-        }
-        const para = [lines[i++]];
-        while (markdownBlockContinues(lines[i]) && !markdownTableColumns(lines, i)) {
-          para.push(lines[i++]);
-        }
-        blocks.push(h('p', null, markdownInline(para.join(' '))));
-      }
-    }
-    return blocks;
-  }
-
   function renderSafeMarkdown(sourceText) {
-    const lines = String(sourceText || '').replace(/\r\n?/g, '\n').split('\n');
+    const body = globalThis.RichiMarkdown?.blocks(sourceText, h, { followLink: followMarkdownLink })
+      ?? h('pre', null, sourceText);
     return h('div', { key: 'viewer-md', className: 'st-md-box', tabindex: '0',
-      onScroll: event => rememberFilePosition(event.currentTarget) }, markdownBlocks(lines));
-  }
-
-  function markdownLink(label, target, original) {
-    if (!label.length || /[\\\s\x00-\x1f\x7f]/.test(target)) return original;
-    if (/^https?:\/\/[^/]/i.test(target)) {
-      try {
-        const url = new URL(target);
-        if (!url.hostname || url.username || url.password) return original;
-        return h('a', { className: 'st-md-link', href: url.href, title: url.href,
-          target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' }, label);
-      } catch {
-        return original;
-      }
-    }
-
-    const isArtifact = target.startsWith('richi://artifact/') || /^ra:[a-zA-Z0-9_-]+$/.test(target);
-    if (!isArtifact && /^(?:[a-z][a-z0-9+.-]*:|\/)|[?#]/i.test(target)) return original;
-    return h('button', { type: 'button', className: 'st-md-link', title: target,
-      onClick: () => followMarkdownLink(target, isArtifact) }, label);
+      onScroll: event => rememberFilePosition(event.currentTarget) }, body);
   }
 
   function markdownPath(source, target) {
@@ -917,6 +733,7 @@
   let suggestTimer = null;
   let taskSearchTimer = null;
   let activationSeq = 0;
+  let markdownVisit = 0;
   let failedOpen = null;
   let clearingSecret = false;
 
@@ -1510,11 +1327,12 @@
   async function followMarkdownLink(target, isArtifact) {
     const project = state.project;
     const navigation = ++activationSeq;
+    const visit = markdownVisit;
     const origin = location.hash;
     detailController?.abort();
     const ctrl = new AbortController();
     detailController = ctrl;
-    const current = () => ctrl === detailController && navigation === activationSeq && !mountRoot.hidden &&
+    const current = () => ctrl === detailController && navigation === activationSeq && visit === markdownVisit && !mountRoot.hidden &&
       location.hash === origin && state.project === project && state.inspectorSubTab === 'files' && !state.fileViewRaw;
     try {
       // Keep the source visible until the destination's complete manifest and checked bytes are available.
@@ -4180,6 +3998,7 @@
                       type: 'button',
                       className: 'small',
                       onClick: () => {
+                        ++markdownVisit;
                         state.fileViewRaw = !state.fileViewRaw;
                         render();
                         rememberFilePosition(mountRoot.querySelector('.st-code-scroll, .st-data-table-wrap, .st-md-box'));
@@ -4898,6 +4717,7 @@
                   tabindex: state.inspectorSubTab === tid ? '0' : '-1',
                   'aria-selected': String(state.inspectorSubTab === tid),
                   onClick: async () => {
+                    if (state.inspectorSubTab !== tid) ++markdownVisit;
                     state.inspectorSubTab = tid;
                     state.mobileDetailOpen = true;
                     syncUrlHash(false);

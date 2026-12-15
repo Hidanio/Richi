@@ -13,6 +13,8 @@ A to-do records a thought. A backlog task describes an expected outcome. Plannin
 5. To record an idea while working, open the task and choose **Capture a task thought**. The form fills in the source. Enter the thought and press **Capture**. It appears in To-do and as a sticker on the source task. If you later promote it, you can follow the links to both tasks.
 6. Return to the in-progress task. To complete it, choose **Finish**, enter the work result and confirm with **Finish**. The task moves to **Done**.
 
+Task cards render Markdown in full descriptions and results. If you see a plain-text excerpt, choose **Read more** to see the formatted text. The card displays task rules verbatim.
+
 The board previews the first two tasks awaiting planning. **Full backlog** opens the rest. **Workspace agents** lists integrations and custom agents. Each claim uses the identity of the caller. The editable map and regular terminal use the ID `human:local`, shown as **You (local)** on the board. A bound agent chat uses `chat:<chat ID>`.
 
 Use **Knowledge** to search the project's materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. If the tab reports a draft storage problem, copy your text before navigating away. If a command could not be sent, restore access to tab storage and submit it again.

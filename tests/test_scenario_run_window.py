@@ -707,6 +707,7 @@ vm.createContext(sandbox);
 vm.runInContext(rwSrc, sandbox);
 
 function allText(el) {
+  if (typeof el === 'string') return el;
   if (!el || typeof el !== 'object') return '';
   return (el.textContent || '') + ' ' + (el.children || []).map(allText).join(' ');
 }
@@ -965,10 +966,70 @@ function allText(el) {
   assert.equal(resultCard.querySelector('details').querySelector('.rw-step-text').textContent, full);
   sandbox.window.closeScenarioRunWindow({ replaceUrl:true });
 
+  // The earlier tests exercise plain-text fallback. Now load the real reader on both surfaces.
+  vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+  const rawCmd = 'printf **keep-literal**';
+  const rawObject = {text:'[raw](ra:sample)'};
+  workResult = {status:'done', attempts:1, data:{
+    details:'| Item | Value |\n| --- | --- |\n| p95 | 20 |', hypotheses:['**Faster**'],
+    commands:[rawCmd], measurements:[rawObject],
+  }};
+  payloads['run-report'] = {run:{
+    run_id:'run-report', scenario_id:'study', project_id:'alpha', status:'done', revision:1,
+    steps:[
+      {id:'work', key:'work', type:'instruction', status:'done', attempts:1, has_result_data:true,
+        summary:'**Findings**\n\n[Calculation](ra:sample)', verified_observations:[
+          {observation:'*Verified*', limitation:'One **host**'}]},
+      {id:'decision', key:'decision', type:'gate', status:'done', verifies_record:true,
+        answer:'hold', summary:'hold: **do not alter**'},
+      {id:'block', key:'block', type:'scenario', status:'done', summary:'**begin; end**'},
+      {id:'references', key:'references', type:'memory.recall', status:'done', summary:'[title](ra:sample)'}
+    ],
+  }};
+  sandbox.window.openScenarioRunWindow('run-report', {lang:'en'});
+  await new Promise(r => setImmediate(r));
+  const observations = runDlg.querySelector('.rw-observations');
+  assert.ok(allText(observations.querySelector('em')).includes('Verified'));
+  assert.ok(allText(observations.querySelector('strong')).includes('host'));
+  assert.ok(allText(runDlg.querySelector('.rw-results')).includes('hold: **do not alter**'));
+  assert.ok(allText(runDlg).includes('**begin; end**'));
+  assert.ok(allText(runDlg).includes('[title](ra:sample)'));
+  assert.ok(runDlg.querySelector('.rw-step-preview').textContent.includes('**Findings**'));
+  const report = runDlg.querySelector('.rw-step-body').querySelector('.richi-markdown');
+  assert.ok(allText(report.querySelector('strong')).includes('Findings'));
+  assert.equal(report.querySelector('a').getAttribute('href'), '/#storage?uri=ra%3Asample&project=alpha');
+  const details = await openData();
+  assert.ok(allText(details.querySelector('table')).includes('p95'));
+  assert.ok(allText(details.querySelector('li').querySelector('strong')).includes('Faster'));
+  assert.ok(allText(details).includes(rawCmd));
+  assert.ok(allText(details).includes(JSON.stringify(rawObject,null,2)));
+  assert.equal(details.querySelector('a'), null);
+  sandbox.window.closeScenarioRunWindow({replaceUrl:true});
+
+  sandbox.document.getElementById = id => id === 'scenarios-panel' ? body : id === 'run-dialog' ? runDlg : null;
+  const recordRun = payloads['run-record'].run;
+  recordRun.project_id = 'beta';
+  recordRun.revision++;
+  recordRun.steps[1].recorded_summary = full + '\n\n[Источник](ra:sample)';
+  for (const pathname of ['/', '/map.html']) {
+    locationObj.pathname = pathname;
+    sandbox.window.openScenarioRunWindow('run-record', {lang:'ru',fromUrlSync:true});
+    await new Promise(r => setImmediate(r));
+    const recorded = runDlg.querySelector('.rw-results').querySelector('details');
+    assert.ok(allText(recorded.querySelector('h2')).includes('Details'));
+    const artifact = recorded.querySelector('a');
+    assert.equal(artifact.getAttribute('href'), '#storage?uri=ra%3Asample&project=beta');
+    artifact.dispatch('click', {button:0,ctrlKey:true});
+    assert.ok(runDlg.open);
+    const click = artifact.dispatch('click', {button:0});
+    assert.ok(!click.defaultPrevented);
+    assert.equal(runDlg.open, false);
+  }
+
 })().catch(err => { console.error(err); process.exit(1); });
 """
         res = subprocess.run(
-            [shutil.which("node"), "-e", script, str(RUN_WINDOW_JS)],
+            [shutil.which("node"), "-e", script, str(RUN_WINDOW_JS), str(RUN_WINDOW_JS.with_name("markdown.js"))],
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
