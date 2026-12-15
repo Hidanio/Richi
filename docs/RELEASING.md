@@ -29,6 +29,11 @@ The matrix also installs the candidate from scratch using the same archive,
 changes `XDG_DATA_HOME` and checks that a repeat needs no runtime download.
 For a switch within one release it checks the map's active generation and
 the results of `richi update check` before and after the switch.
+The Ubuntu 3.15 release job also passes `--verify-other-runtimes`. It downloads
+the archives for the other platforms, checks their sizes and hashes, and
+verifies the unpacked files without executing them. For local runs use a
+case-sensitive filesystem. The Linux terminfo files include names that differ
+only in case.
 
 To change Python, verify each upstream asset's GitHub attestation against
 `astral-sh/python-build-standalone`. Update the build ID, version, byte count,

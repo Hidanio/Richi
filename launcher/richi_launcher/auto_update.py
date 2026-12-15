@@ -327,7 +327,7 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         state.update(in_progress=None, failure_count=failures, next_due=max(now + delay, deadline))
         if quarantine is not None:
             state["quarantine"] = quarantine
-        if outcome in {"updated", "recovered_updated", "up_to_date"}:
+        if outcome in {"updated", "recovered_updated"}:
             state["quarantine"] = None
         if append:
             entry = dict(result, time=now)

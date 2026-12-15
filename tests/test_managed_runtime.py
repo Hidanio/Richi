@@ -70,7 +70,12 @@ class RuntimeTests(unittest.TestCase):
     def _run(self, argv, **kwargs):
         executable = Path(argv[0])
         self.assertEqual(executable.read_bytes(), b"synthetic executable")
-        self.assertIn("-I", argv)
+        for option in ("-I", "-B", "-S", "-X"):
+            self.assertIn(option, argv)
+        key, separator, cache = argv[argv.index("-X") + 1].partition("=")
+        self.assertEqual((key, separator), ("pycache_prefix", "="))
+        self.assertFalse(Path(cache).is_relative_to(executable.parent.parent))
+        self.assertEqual(list(Path(cache).iterdir()), [])
         return subprocess.CompletedProcess(argv, 0, (runtime.VERSION + " " + str(executable.parent.parent) + "\n").encode())
 
     def test_provision_then_verify_offline(self):
@@ -120,23 +125,34 @@ class RuntimeTests(unittest.TestCase):
                 runtime.resolve(self.ctx)
         self.assertFalse(self.python.exists())
         parent = self.root / "runtimes"
-        def fail_publish(directory):
-            if directory == parent:
-                raise OSError("directory sync")
-        with patch.object(runtime, "sync_directory", side_effect=fail_publish):
-            for _ in range(2):
-                with self.assertRaisesRegex(ConfigError, "directory sync"):
-                    runtime.resolve(self.ctx)
-                self.assertTrue(self.python.exists())
+        for failed in (parent, self.root):
+            def fail_publish(directory):
+                if directory == failed:
+                    raise OSError("directory sync")
+            with patch.object(runtime, "sync_directory", side_effect=fail_publish):
+                for _ in range(2):
+                    with self.assertRaisesRegex(ConfigError, "directory sync"):
+                        runtime.resolve(self.ctx)
+                    self.assertTrue(self.python.exists())
         self.assertEqual(runtime.resolve(self.ctx), self.python)
         self.assertEqual(self._transfer_mock.call_count, 2)
 
     def test_wrong_version_or_prefix_never_published(self):
-        self.run_mock.side_effect = None
-        self.run_mock.return_value = subprocess.CompletedProcess([], 0, b"3.15.3 /some/other/python\n")
-        with self.assertRaisesRegex(ConfigError, "version or prefix"):
-            runtime.resolve(self.ctx)
-        self.assertEqual(list((self.root / "runtimes").iterdir()), [])
+        for fault in ("version", "prefix", "exit"):
+            def probe(argv, **kwargs):
+                result = self._run(argv, **kwargs)
+                if fault == "version":
+                    result.stdout = result.stdout.replace(runtime.VERSION.encode(), b"3.9.25", 1)
+                elif fault == "prefix":
+                    result.stdout = (runtime.VERSION + " /some/other/python\n").encode()
+                else:
+                    result.returncode = 1
+                return result
+            with self.subTest(fault=fault):
+                self.run_mock.side_effect = probe
+                with self.assertRaisesRegex(ConfigError, "version or prefix"):
+                    runtime.resolve(self.ctx)
+                self.assertEqual(list((self.root / "runtimes").iterdir()), [])
 
     def test_retry_reclaims_only_owned_interrupted_extractions(self):
         directory = self.root / "runtimes"

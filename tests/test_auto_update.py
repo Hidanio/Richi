@@ -715,6 +715,38 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(auto_update.run()["status"], "updated")
             installation.apply_release.assert_called_once()
 
+    def test_withdrawing_a_failed_release_does_not_lift_quarantine(self):
+        self.current = {"version": "0.1.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        installation.apply_release.side_effect = ConfigError("failed switch")
+        self.assertEqual(auto_update.run()["status"], "candidate_failed")
+        blocked = self.state()["quarantine"]
+        for version in ("0.1.0", "0.2.0"):
+            releases.fetch_release.return_value = self.release(version)
+            self.due()
+            expected = "up_to_date" if version == self.current["version"] else "quarantined"
+            self.assertEqual(auto_update.run()["status"], expected)
+            self.assertEqual(self.state()["quarantine"], blocked)
+            installation.apply_release.assert_called_once()
+
+    def test_ineligible_seed_does_not_unblock_a_failed_same_wheel_switch(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True) as pending:
+            installation.apply_release.side_effect = ConfigError("failed switch")
+            self.assertEqual(auto_update.run()["status"], "candidate_failed")
+            blocked = self.state()["quarantine"]
+            installation.apply_release.side_effect = self.apply
+            for eligible in (False, True):
+                pending.return_value = eligible
+                self.due()
+                self.assertEqual(auto_update.run()["status"], "quarantined" if eligible else "up_to_date")
+                self.assertEqual(self.state()["quarantine"], blocked)
+                installation.apply_release.assert_called_once()
+            auto_update.enable(auto_install=True)
+            self.assertEqual(auto_update.run()["status"], "updated")
+            self.assertIsNone(self.state()["quarantine"])
+
     def test_interrupted_runtime_download_retries_current_wheel(self):
         self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
         auto_update.enable(auto_install=True)

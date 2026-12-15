@@ -594,6 +594,23 @@ def matrix_runner():
     return runner.replace(entry, setup + entry)
 
 
+def verify_other_runtimes(work):
+    """Check release assets for other platforms without executing their code."""
+    native = managed_runtime.target()
+    for triple, pin in managed_runtime._PINS.items():
+        build = managed_runtime._PREFIX + triple
+        if build == native:
+            continue  # The installation tests unpack and run this one.
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            archive = Path(temporary) / "python.tar.gz"
+            root = Path(temporary) / "python"
+            managed_runtime._download(archive, build, pin)
+            managed_runtime._unpack(archive, root)
+            if managed_runtime._tree_digest(root) != pin.tree:
+                raise ValueError("Unexpected unpacked Python files for " + build)
+            print("Verified archive and unpacked files for " + build, flush=True)
+
+
 def runtime_archive(work, supplied):
     build = managed_runtime.target()
     if build is None:
@@ -802,6 +819,8 @@ def main(argv=None):
                         help="Run only this source release (repeatable); skips the chained path")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
     parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
+    parser.add_argument("--verify-other-runtimes", action="store_true",
+                        help="Also download, unpack and hash each non-native Python archive (case-sensitive disk)")
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="richi-update-matrix-") as directory:
         work = Path(directory).resolve()
@@ -824,6 +843,8 @@ def main(argv=None):
             print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
         runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
                 for tag in selected]
+        if args.verify_other_runtimes:
+            verify_other_runtimes(work)
         archive = runtime_archive(work, args.python_archive)
         if archive:
             fresh_runtime(work, candidate, archive)
