@@ -311,6 +311,8 @@
     const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы открыть его материалы, понятия и инструменты.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
   }
   async function taskDecisionPreview(panel,ref,project){
+    const store=state.graphStoreId;
+    if(!store)return;
     const query=new URLSearchParams({ref});
     if(project)query.set('project',project);
     let en=false;
@@ -318,8 +320,10 @@
     try{
       const response=await fetch('/api/tracker/card?'+query,{cache:'no-store'});
       if(!response.ok)throw Error();
-      const {checkpoints:page}=await response.json();
-      if(!panel.isConnected||!page||(page.project&&!page.items.length))return;
+      const {checkpoints:page,store_id}=await response.json();
+      if(store_id!==store||state.graphStoreId!==store||!panel.isConnected||!page)return;
+      if(project&&page.project!==project)return;
+      if(page.project&&('entry:'+page.task!==ref||!page.items.length))return;
       addSection(panel,en?'Task decisions':'Решения по задаче');
       query.set('view','tasks');
       const open=make('a','small');
@@ -774,6 +778,7 @@
     const request=++state.request;state.loading=true;$('refresh').disabled=true;$('refresh').textContent='Обновляем…';$('error-banner').hidden=true;if(!state.loaded)showMessage('Загружаем карту','Читаем актуальные знания из локальной памяти.');
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),20000);
     try{const params=new URLSearchParams({include_hypotheses:$('hypotheses').checked?'1':'0',include_superseded:$('superseded').checked?'1':'0'});const response=await fetch('/api/graph?'+params,{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Сервер вернул HTTP '+response.status);const data=await response.json();if(!data||!Array.isArray(data.nodes)||!Array.isArray(data.edges))throw new Error('Неожиданный формат ответа сервера');if(request!==state.request)return;
+      state.graphStoreId=response.headers.get('X-Richi-Store-Id');
       state.nodes=data.nodes.filter(n=>n&&typeof n.id==='string');state.nodeMap=new Map(state.nodes.map(n=>[n.id,n]));state.edges=data.edges.filter(e=>e&&typeof e.id==='string'&&state.nodeMap.has(e.from_ref)&&state.nodeMap.has(e.to_ref));state.edgeMap=new Map(state.edges.map(e=>[e.id,e]));state.adjacency=new Map(state.nodes.map(n=>[n.id,[]]));for(const edge of state.edges){state.adjacency.get(edge.from_ref).push(edge);if(edge.to_ref!==edge.from_ref)state.adjacency.get(edge.to_ref).push(edge);}state.kinds=new Set(state.nodes.map(kindFor));state.loaded=true;state.loading=false;state.truncated=Boolean(data.truncated);state.lastError='';if(state.conceptProject&&!state.nodeMap.has(state.conceptProject))state.conceptProject='';
       if(location.hash.startsWith('#map?')&&!state.focus){
         const id=new URLSearchParams(location.hash.slice(5)).get('project');

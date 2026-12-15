@@ -5,13 +5,12 @@ import hashlib
 import heapq
 from itertools import islice
 import json
-import os
 import re
 import shlex
 import sqlite3
 from urllib.parse import parse_qs
 
-from . import artifact_catalog, artifact_shortlinks, compact, graph, measurements, memory, recall, scenario_tasks, tool_catalog, tracker
+from . import artifact_catalog, artifact_shortlinks, compact, graph, map_access, measurements, memory, recall, scenario_tasks, tool_catalog, tracker
 
 
 CATEGORIES = ("materials", "concepts", "tools")
@@ -526,6 +525,8 @@ def _checkpoint_page(conn, record, params, *, schema=0):
 def handle_tracker_http(database, store, workspace, settings, *, query=None, body=None, card=False,
                         board=False, project_page=False, edit_key=None, require_edit_key=None):
     """Execute a loopback `/api/tracker*` or `/api/project` request and return `(status, payload)` or `None`."""
+    if not store:
+        store = ("--workspace", "default", "--db", str(database))
     reading = query is not None
     board_stages = ("planned", "in_progress", "done")
     if reading:
@@ -595,7 +596,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             if reading:
                 if (project_page or card) and conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                     raise tracker.MigrationRequired("Project and node pages require a store with graph support")
-                store_id = hashlib.sha256(os.fsencode(database)).hexdigest()[:24]
+                store_id = map_access.store_id(database)
                 if project_page:
                     payload = read(conn, **params)
                 elif card:
@@ -632,6 +633,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                         cp_page = _checkpoint_page(conn, record, params, schema=schema)
                         if cp_page is not None:
                             payload["checkpoints"] = cp_page
+                            payload["checkpoint_cli"] = shlex.join(["richi", *store])
                     if record["node_type"] == "entry" and schema >= 4 and not graph.is_artifact_draft(conn):
                         membership = conn.execute(
                             "SELECT entry_id AS id, project_id, role, state, source_ref, task_id FROM tracker_items "
@@ -690,7 +692,7 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
         if reading and card and isinstance(payload.get("checkpoints"), dict) and "_pending_resume" in payload["checkpoints"]:
             from . import checkpoints
             pending_resume = payload["checkpoints"].pop("_pending_resume")
-            payload["checkpoints"]["resume"] = checkpoints.finish_resume(pending_resume, settings)
+            payload["checkpoints"]["resume"] = checkpoints.finish_resume(pending_resume, settings, store=store)
     except memory.MemoryError as exc:
         code = exc.code or "invalid_request"
         status = {"not_found": 404, "conflict": 409, "migration_required": 409}.get(code, 400)

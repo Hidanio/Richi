@@ -1288,8 +1288,8 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
   const reqId=artId+'-'+report.publication_revision;
   const safeTitle=Array.from(String(report.task.title||task).replace(/\s+/g,' ').trim()||'Report').slice(0,512).join('');
   const filePath='./'+reqId+'.md';
-  const publishCmd='richi checkpoint report '+shOpt('--project',scope)+' --expected-sha256 '+report.markdown_sha256+' '+shOpt('--output',filePath)+' -- '+shQuote(task)+' &&\n'
-    +'richi artifact put '+shQuote(filePath)+' --id '+artId+' --base 0 --type report '+shOpt('--title',safeTitle)+' '+shOpt('--project',scope)+' '+shOpt('--task',task)+' --request-id '+reqId;
+  const publishCmd=data.checkpoint_cli+' checkpoint report '+shOpt('--project',scope)+' --expected-sha256 '+report.markdown_sha256+' '+shOpt('--output',filePath)+' -- '+shQuote(task)+' &&\n'
+    +data.checkpoint_cli+' artifact put '+shQuote(filePath)+' --id '+artId+' --base 0 --type report '+shOpt('--title',safeTitle)+' '+shOpt('--project',scope)+' '+shOpt('--task',task)+' --request-id '+reqId;
   const cmdPre=node('pre',publishCmd,'checkpoint-code');
   const actions=node('div',undefined,'checkpoint-actions');
   actions.append(
@@ -1380,7 +1380,7 @@ function checkpointSection(record,page){
     if(page.previous_offset==null){
       section.append(node('p',t('checkpointEmptyHint'),'meta'));
       const emptyActions=node('div',undefined,'checkpoint-actions');
-      const templateCmd="richi checkpoint put "+shOpt('--project',page.project)+" --json - -- "+shQuote(record.native_id)+" <<'EOF'\n"
+      const templateCmd=data.checkpoint_cli+" checkpoint put "+shOpt('--project',page.project)+" --json - -- "+shQuote(record.native_id)+" <<'EOF'\n"
         +JSON.stringify({id:'cp-1',base:null,topic:'initial-hypothesis',stage:'trial',status:'in_progress',by:'agent',
           summary:'Describe tested hypothesis',why:'Why this direction is being tested',
           conditions:{example:'1'},next_step:'Measure outcome',sources:[{reference:'entry:'+record.native_id}]},null,2)+"\nEOF";
