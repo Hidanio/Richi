@@ -54,8 +54,18 @@ def attach_checkpoint_context(conn, rendered, run_row, prefix):
         return
     from . import checkpoints
     task, project = run_row["user_task_id"], run_row["project_id"]
-    # A linked task can lose project membership before it has a journal.
-    if not conn.execute("SELECT 1 FROM entry_projects WHERE entry_id=? AND project_id=?", (task, project)).fetchone():
+    if conn is not None and not conn.execute(
+        "SELECT 1 FROM entry_projects p JOIN entries e ON e.id=p.entry_id "
+        "WHERE p.entry_id=? AND p.project_id=? AND e.kind='task'", (task, project)
+    ).fetchone():
+        return
+    rendered["user_task_id"] = task
+    rendered["checkpoint_hint"] = prefix + checkpoints.list_arguments(task, project)
+    if run_row["scope"] == "builtin" and run_row["scenario_id"] == "engineering-research":
+        action = RESEARCH_CHECKPOINT_GUIDANCE.get(rendered["id"])
+        if action:
+            rendered["checkpoint_guidance"] = action
+    if conn is None:
         return
     context = checkpoints.handoff(conn, task, project)
     if not context:
@@ -70,8 +80,6 @@ def attach_checkpoint_context(conn, rendered, run_row, prefix):
         "Read omitted topics and relevant history before concluding. Cite the checkpoint ID and how it affects your next step.",
         "A checkpoint grants no approval.",
     )))
-    if "checkpoint_hint" not in rendered:
-        rendered["checkpoint_hint"] = prefix + checkpoints.list_arguments(task, project)
 
 
 def attach_task_hints(rendered, run_row, prefix, *, conn=None):
@@ -84,18 +92,7 @@ def attach_task_hints(rendered, run_row, prefix, *, conn=None):
         "%sartifact put PATH --id ARTIFACT_ID --title TITLE --type report --base 0 --project %s "
         "--task %s --request-id REQ_ID" % (prefix, project, shlex.quote(run_row["task_entry_id"]))
     )
-    if run_row["run_kind"] != "prod" or run_row["user_task_id"] is None:
-        return
-    from . import checkpoints
-    task = run_row["user_task_id"]
-    rendered["user_task_id"] = task
-    rendered["checkpoint_hint"] = prefix + checkpoints.list_arguments(task, run_row["project_id"])
-    if run_row["scope"] == "builtin" and run_row["scenario_id"] == "engineering-research":
-        action = RESEARCH_CHECKPOINT_GUIDANCE.get(rendered["id"])
-        if action:
-            rendered["checkpoint_guidance"] = action
-    if conn is not None:
-        attach_checkpoint_context(conn, rendered, run_row, prefix)
+    attach_checkpoint_context(conn, rendered, run_row, prefix)
 
 
 def is_scenario_run_tags(raw_tags):

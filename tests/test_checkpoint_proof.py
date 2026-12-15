@@ -94,7 +94,13 @@ class CheckpointProofTests(unittest.TestCase):
         self.assertEqual(item["recovery_action"], "recreate_environment")
 
     def test_restore_rejects_malformed_historical_sources_and_receipts(self):
-        self.put([point(), point("next", base="c1")])
+        publication = self.store.publish()
+        file = publication["files"][0]
+        source = dict(type="artifact", reference=file["uri"], sha256=file["sha256"])
+        version = dict(type="artifact", reference=publication["version_uri"])
+        foreign = self.store.art("put", self.store.metrics, "--id", "foreign", "--type", "report",
+                                 "--title", "Outside", "--base", "0", "--project", "other", "--request-id", "foreign")
+        self.put([point(sources=[source, version]), point("next", base="c1")])
         bundle = self.store.root / "malformed"
         self.store.art("backup", "--output", bundle)
         db = bundle / "database.sqlite3"
@@ -106,7 +112,12 @@ class CheckpointProofTests(unittest.TestCase):
         with closing(memory.connect(db)) as conn:
             original = json.loads(conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0])
         for changes in ({"cleanup_experiment": "wrong"}, {"sources": [{"reference": "a", "locator": {}}]},
-                        {"conditions": {"workers=3": "2"}}, {"next_step": []}):
+                        {"conditions": {"workers=3": "2"}}, {"next_step": []},
+                        {"sources": [dict(source, sha256="0" * 64)]},
+                        {"sources": [dict(version, reference=file["uri"])]},
+                        {"sources": [dict(version, sha256=file["sha256"])]},
+                        {"sources": [dict(source, reference=file["uri"] + ".missing")]},
+                        {"sources": [dict(version, reference=foreign["version_uri"])]}):
             with self.subTest(changes=changes):
                 with closing(memory.connect(db)) as conn, conn:
                     conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(dict(original, **changes)), key))

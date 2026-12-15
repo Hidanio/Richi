@@ -78,7 +78,7 @@ def current_points(conn, project=None, *, gate="", patterns=()):
             yield pid, tid, point
 
 
-def _validate_point(point, cid, store, api):
+def _validate_point(conn, project, point, cid, store, api):
     if (not isinstance(point, dict) or point.get("id") != cid
             or not all(_text(point.get(k)) for k in ("topic", "stage", "by", "summary", "why", "created_at", "task_updated_at"))
             or not _text(point.get("status")) or point["status"] not in STATUSES
@@ -128,7 +128,18 @@ def _validate_point(point, cid, store, api):
         if src["reference"].startswith("richi://artifact/") or src.get("type") == "artifact":
             if src.get("type") != "artifact":
                 raise ValueError("untyped artifact reference")
-            artifact_objects.parse(src["reference"], store)
+            entity, uid, path = artifact_objects.parse(src["reference"], store)
+            # Versions, manifests and project memberships are append-only. A missing
+            # target is corruption even when only a historical checkpoint cites it.
+            row = conn.execute(
+                """SELECT f.sha256 FROM artifact_versions v
+                   JOIN artifact_projects p ON p.entity_id=v.entity_id AND p.project_id=?
+                   LEFT JOIN artifact_files f ON f.entity_id=v.entity_id AND f.version_uid=v.version_uid AND f.path=?
+                   WHERE v.entity_id=? AND v.version_uid=? AND v.closed=1""",
+                (project, path, entity, uid),
+            ).fetchone()
+            if row is None or (path is not None and row[0] is None) or src.get("sha256") != row[0]:
+                raise ValueError("invalid artifact citation for " + cid)
     pins = point["evidence_revisions"]
     if evidence != set(pins) or not all(map(_text, pins.values())):
         raise ValueError("invalid evidence revisions")
@@ -177,7 +188,7 @@ def validate_store(conn, api):
             if not isinstance(raw, str):
                 raise ValueError("invalid point encoding")
             point = json.loads(raw)
-            _validate_point(point, cid, store, api)
+            _validate_point(conn, scope[0], point, cid, store, api)
             by_scope.setdefault(scope, []).append((point["created_at"], cid, point["topic"],
                                                    point["base"], point.get("depends_on", []), point.get("branch_from")))
         expected = {}

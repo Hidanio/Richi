@@ -1428,6 +1428,13 @@ def _task_checkpoints(conn, item, record, project, checked_project):
     return preview
 
 
+def _prefer_exact_conditions(items):
+    """Keep actual inputs ahead of similar prose, including after semantic reranking."""
+    if any("checkpoint_condition_exact" in item["reasons"] for item in items):
+        preferred = EXACT_QUERY_ROUTES | {"checkpoint_condition_exact"}
+        items.sort(key=lambda item: preferred.isdisjoint(item["reasons"]))
+
+
 def _checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api):
     """Match tasks through their current scoped topic checkpoints (never historical snapshots)."""
     if project and anchor_project and project != anchor_project:
@@ -1440,18 +1447,27 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
     measured = measurements.MeasurementQuery(question_text)
     # Keep values verbatim. Tokenization discards single digits and can
     # conflate a measurement or another field with the requested condition.
-    conditions = re.findall(r"(?<!\S)([\w.-]+)=([^\s,;?]+)", question_text)
-    probes = measured.lookup_terms().union(cp_terms)
-    for term in cp_terms:
-        probes.update(search_prefixes(term))
-    if not probes and not conditions:
-        return
-    gate, patterns = ("", []) if conditions else search_index.annotation_gate(conn, probes)
+    conditions = re.findall(r"(?:^|[\s,;])([\w.-]+)\s*=\s*([^\s,;?]*)", question_text)
+    if conditions:
+        # A structured match shares at least one key. Even one-letter keys
+        # and stop words have prefixes, while punctuation-only keys may not.
+        words = [WORDS.search(normalize(key)) for key, _ in conditions]
+        probes = {word.group() for word in words} if all(words) else set()
+    else:
+        probes = measured.lookup_terms().union(cp_terms)
+        for term in cp_terms:
+            probes.update(search_prefixes(term))
+        if not probes:
+            return
+    gate, patterns = search_index.annotation_gate(conn, probes) if probes else ("", [])
     subjects, symbols = technical_subjects(query), short_subjects(query)
     anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     best_by_ref = {}
     records = {}
     for proj, task_id, point in checkpoints.current_points(conn, scope_project, gate=gate, patterns=patterns):
+        recorded = point.get("conditions", {})
+        if conditions and not any(key in recorded for key, _ in conditions):
+            continue
         ref = "entry:" + task_id
         if ref not in records:
             records[ref] = load_record(conn, ref, states, api)
@@ -1485,7 +1501,7 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             measurement_hits.clear()
             exact_units.clear()
         matched = term_hits | measurement_hits
-        exact = bool(conditions) and all(point.get("conditions", {}).get(k) == v for k, v in conditions)
+        exact = bool(conditions) and all(recorded.get(k) == v for k, v in conditions)
         if exact:
             matched.update(k + "=" + v for k, v in conditions)
         if not matched:
@@ -1634,6 +1650,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     direct, weak, absent_terms, coverage_rule = coverage_gate(
         conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors, history=history
     )
+    _prefer_exact_conditions(direct)
     # Meaning orders what the words found and proposes unverified leads. It is not
     # consulted when the query names a record exactly, is an opaque anchor, or is only an issue key.
     exact_query = (
@@ -1669,7 +1686,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
     protected = sum(
         any(
-            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias", "checkpoint_condition_exact"}
             or reason.startswith("source_anchor:")
             for reason in item["reasons"]
         )
@@ -1690,6 +1707,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     selected_direct = direct[:args.limit - len(additions)]
     if reordered:
         selected_direct = evidence_order(selected_direct, ranked)
+        _prefer_exact_conditions(selected_direct)
     chosen = selected_direct + additions
     if trace:
         trace.selection(direct, graph_by_ref, chosen, fts_truncated, graph_truncated)

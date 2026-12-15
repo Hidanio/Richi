@@ -594,7 +594,9 @@ DETAILS = {
         Compile current topic decisions, conclusions requiring recheck,
         rejected options and failed attempts, consolidated measurements and
         deduplicated sources into structured JSON and Markdown. Pass --output
-        to write the Markdown report to a new file ready for artifact put.""",
+        to write the Markdown report to a new file ready for artifact put.
+        To publish a reviewed preview, pass its --expected-sha256 digest.
+        A change in the Markdown stops the command before file creation.""",
         examples=(("", "richi checkpoint report task:EXAMPLE-17 --project demo"),
                   ("Save Markdown to a new file", "richi checkpoint report task:EXAMPLE-17 --project demo --language en --output ./task-report.md")),
         see=("checkpoint list", "checkpoint impact", "artifact put")),

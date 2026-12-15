@@ -525,13 +525,11 @@ def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=No
                                  "dependencies and entry revisions in confirmation_review, then pass "
                                  "--review-token with its token.")
     candidate = {k: point[k] for k in FIELDS if k in point}
-    candidate.update(id=new_id, base=checkpoint_id, by=by if by is not None else point["by"])
+    candidate.update(id=new_id, base=checkpoint_id)
     if updated_deps:
         candidate["depends_on"] = updated_deps
     else:
         candidate.pop("depends_on", None)
-    if reason is not None:
-        candidate["reopen_reason"] = reason
     res = journal.append(_validate(journal, candidate, settings, api), api, confirmation=confirmation)
     return dict(res, base=checkpoint_id)
 
@@ -592,6 +590,8 @@ def _brief_point(point):
             "cleanup_experiment", "next_step", "revisit_when", "reopen_reason", "needs_recheck",
             "conditions", "depends_on")
     item = {k: point[k] for k in keys if k in point}
+    if "confirmation" in point:
+        item["confirmation"] = {k: point["confirmation"].get(k) for k in ("by", "reason")}
     source = point["sources"][0]
     item["source"] = {k: source[k] for k in ("reference", "locator", "revision", "sha256", "measurements") if k in source}
     return item
@@ -682,14 +682,24 @@ def _suspected_key_drift(recorded, proposed, omitted, added):
     return drifts
 
 
+def _attempts(points):
+    """Collapse confirmations newest first. Keep each genuine retry, including failures."""
+    confirmed = set()
+    for point in points:
+        if "confirmation" in point:
+            confirmed.add(point["base"])
+        if point["id"] not in confirmed:
+            yield point
+
+
 def _past_attempts(journal, *, topic=None, conditions=None, limit=3):
     """Bound the scan separately from the result. Never present an old revision as a live constraint."""
     scan_limit = 100
     ids = journal.ids(True, topic, scan_limit + 1, 0)
     matches = []
     more = len(ids) > scan_limit
-    for identity in ids[:scan_limit]:
-        point = journal.get(identity)
+    for point in _attempts(map(journal.get, ids[:scan_limit])):
+        identity = point["id"]
         if journal.head(point["topic"]) == identity:
             continue
         if conditions is not None and point.get("conditions") != conditions:
@@ -1270,7 +1280,7 @@ def _md_cell(value):
 
 
 def _report_source(source):
-    return {k: source[k] for k in ("reference", "short_uri", "label", "locator", "revision", "sha256", "type")
+    return {k: source[k] for k in ("reference", "short_uri", "label", "locator", "revision", "sha256", "type", "observed_at")
             if k in source}
 
 
@@ -1402,6 +1412,9 @@ def _render_report_markdown(data, lang):
             src = row.get("short_uri") or row["reference"]
             if row.get("locator"):
                 src = "{} ({})".format(src, row["locator"])
+            for key in ("revision", "label", "observed_at", "sha256"):
+                if row.get(key):
+                    src += " · " + row[key]
             state_note = "" if row["current"] else (" [история]" if ru else " [historical]")
             lines.append("| {} | {} | {} | {} ({}){} | {} |".format(
                 _md_cell(row["metric"]), _md_cell(row["value"] + " " + row["unit"]), _md_cell(row["sample"]),
@@ -1519,10 +1532,11 @@ def report(conn, task_id, project, *, language=None, journal=None):
                         if not p["needs_recheck"] and p["status"] in {"accepted", "done"}]
     flagged_decisions = [p for p in current_decorated if p["needs_recheck"]]
 
+    attempts = list(_attempts(all_decorated))
     all_failed = []
     failed_keys = ("id", "topic", "stage", "status", "summary", "why", "by",
-                   "conditions", "created_at", "current", "reopen_reason")
-    for p in all_decorated:
+                   "conditions", "created_at", "current", "reopen_reason", "confirmation")
+    for p in attempts:
         if p["status"] not in {"rejected", "invalid", "inconclusive"}:
             continue
         head = heads_by_topic.get(p["topic"])
@@ -1544,21 +1558,17 @@ def report(conn, task_id, project, *, language=None, journal=None):
 
     all_measurements = []
     seen_measurements = set()
-    for p in all_decorated:
+    for p in attempts:
         for src in p["sources"]:
             for row in src.get("measurements", ()):
-                key = (p["id"], src["reference"], src.get("locator"),
+                key = (p["id"], json.dumps(_report_source(src), sort_keys=True),
                        row["metric"], row["value"], row["unit"], row["sample"])
                 if key in seen_measurements:
                     continue
                 seen_measurements.add(key)
                 entry = {"topic": p["topic"], "checkpoint_id": p["id"], "status": p["status"],
                          "current": p["current"], "metric": row["metric"], "value": row["value"],
-                         "unit": row["unit"], "sample": row["sample"], "reference": src["reference"]}
-                if "short_uri" in src:
-                    entry["short_uri"] = src["short_uri"]
-                if "locator" in src:
-                    entry["locator"] = src["locator"]
+                         "unit": row["unit"], "sample": row["sample"], **_report_source(src)}
                 all_measurements.append(entry)
 
     dedup_sources = []
@@ -1585,9 +1595,9 @@ def report(conn, task_id, project, *, language=None, journal=None):
         "topics": len(current_decorated), "revisions": len(all_decorated),
         "accepted": sum(1 for p in current_decorated if p["status"] == "accepted"),
         "done": sum(1 for p in current_decorated if p["status"] == "done"),
-        "rejected": sum(1 for p in all_decorated if p["status"] == "rejected"),
-        "invalid": sum(1 for p in all_decorated if p["status"] == "invalid"),
-        "inconclusive": sum(1 for p in all_decorated if p["status"] == "inconclusive"),
+        "rejected": sum(1 for p in attempts if p["status"] == "rejected"),
+        "invalid": sum(1 for p in attempts if p["status"] == "invalid"),
+        "inconclusive": sum(1 for p in attempts if p["status"] == "inconclusive"),
         "unfinished_topics": unfinished_topics, "needs_recheck": recheck_topics,
         "measurements": len(all_measurements), "sources": len(dedup_sources),
     }
@@ -1727,7 +1737,12 @@ def run(conn, args, checked_project, items, settings, api, *, defer_post=False):
         api.identifier(args.checkpoint, "checkpoint")
         return impact(conn, args.task, project, args.checkpoint)
     if args.action == "report":
-        return report(conn, args.task, project, language=args.language)
+        result = report(conn, args.task, project, language=args.language)
+        if args.expected_sha256 is not None:
+            digest = hashlib.sha256(result["markdown"].encode("utf-8")).hexdigest()
+            if digest != args.expected_sha256.lower():
+                raise CheckpointConflict("Checkpoint report changed. Review the current Markdown before publishing.")
+        return result
     proposed = {}
     for pair in args.condition:
         key, sep, value = pair.partition("=")

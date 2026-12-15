@@ -435,10 +435,20 @@ def _checkpoint_tree(journal, offset, limit, selected, lane_id):
         point.update(number=number(cid), branches=_checkpoint_branches(journal, branches.get(cid, ()), child_counts))
         items.append(point)
     more = offset + limit < total
-    # Hidden branches can change validity without changing the open count or this lane.
+    # A previous revision may cite evidence no head uses anymore. The latest
+    # entry history ID catches edits and additions, the count catches removals.
+    # Both lookups use project membership and history indexes, not journal bodies.
+    evidence = None
+    if revisions > len(heads):
+        evidence = tuple(journal.conn.execute("""
+            SELECT count(*), max((SELECT h.id FROM entry_history h
+                                  WHERE h.entry_id=p.entry_id ORDER BY h.id DESC LIMIT 1))
+            FROM entry_projects p WHERE p.project_id=?
+        """, (journal.project,)).fetchone())
     stale = [head["id"] for head in heads if journal.view(head["id"])["needs_recheck"]]
+    validity = hashlib.sha256(memory.dumps([stale, evidence]).encode()).hexdigest()
     return dict(tree=True, project=journal.project, task=journal.task_id, lane=lane,
-                diagram_validity=hashlib.sha256(memory.dumps(stale).encode()).hexdigest(),
+                diagram_validity=validity,
                 latest_id=latest_id, items=items, total=total, offset=offset, revision_count=revisions,
                 branch_count=sum(map(len, branches.values())), has_more=more,
                 next_offset=offset + limit if more else None)
@@ -505,7 +515,9 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         # Slugs can collide. Bind publication to the exact project, task and report revision.
         identity = hashlib.sha256(memory.dumps([scope, task_id]).encode())
         report["publication_scope"] = identity.hexdigest()[:16]
-        identity.update(report["markdown"].encode())
+        markdown = report["markdown"].encode()
+        report["markdown_sha256"] = hashlib.sha256(markdown).hexdigest()
+        identity.update(markdown)
         report["publication_revision"] = identity.hexdigest()[:24]
         result["report"] = report
     return result

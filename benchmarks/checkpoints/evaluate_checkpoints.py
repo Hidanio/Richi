@@ -240,6 +240,8 @@ def _run_case_1(root, case, project, timeout, config_obj=None):
             _, chk = r.cli("checkpoint", "check", tid, "--project", pid, "--topic", case["topic"], *cond_flags, timeout=timeout)
             exact_match = (chk["action"] == case["expected_action"]
                            and chk["checkpoint"]["status"] == case["expected_status"]
+                           and "230 ms" in chk["checkpoint"]["why"]
+                           and chk["checkpoint"]["conditions"] == case["proposed_conditions"]
                            and chk["changes"] == {})
             r.capabilities["structured_condition_equality"] = exact_match
 
@@ -650,7 +652,8 @@ def _run_case_5(root, case, project, timeout, config_obj=None):
                     and by_topic.get(case["cleaned_topic"], {}).get("recovery_action") == case["expected_cleaned_action"]
                     and by_topic.get(case["cleaned_topic"], {}).get("all_sources_available") is True
                 )
-                carried_settled = [s["topic"] for s in res["settled"]] == [case["settled_topic"]]
+                carried_settled = any(s["topic"] == case["settled_topic"] and s["status"] == "accepted"
+                                      and "zstd level 3" in s["summary"] for s in res["settled"])
 
                 r.capabilities["distinguished_surviving_vs_missing_scratch"] = classified_scratch
 

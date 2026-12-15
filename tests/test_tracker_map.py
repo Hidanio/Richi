@@ -1,6 +1,7 @@
 """Tracker HTTP contract on a disposable workspace, including the map's edit boundary."""
 
 from contextlib import closing
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -197,7 +198,8 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(cp["diff"]["lineage"], "ancestor")
         self.assertEqual(cp["impact"]["target"]["id"], "0")
         report = cp["report"]
-        self.assertIn("markdown", report)
+        self.assertEqual(report["markdown_sha256"], hashlib.sha256(report["markdown"].encode()).hexdigest())
+
         def publication():
             return self.fetch("GET", url + "&project=alpha&checkpoint_report=1")[1]["checkpoints"]["report"]
 
@@ -207,6 +209,7 @@ class TrackerMapTests(unittest.TestCase):
         newer = publication()
         self.assertEqual(newer["publication_scope"], report["publication_scope"])
         self.assertNotEqual(newer["publication_revision"], report["publication_revision"])
+        self.assertNotEqual(newer["markdown_sha256"], report["markdown_sha256"])
         self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=beta")[0], 404)
 
     def test_checkpoint_tree_lists_one_lane_and_jumps_across_projects_and_pages_safely(self):
@@ -317,6 +320,41 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(selected["items"][1]["current"], False)
         # A branch is not itself a logical dependency. The sibling never used b as evidence.
         self.assertEqual([r["chain"] for r in selected["impact"]["affected_checkpoints"]], [["b", "t2"], ["b", "t1"]])
+
+    def test_diagram_invalidates_historical_evidence_outside_the_open_lane(self):
+        url = "/api/tracker/card?ref=entry:task:source&project=alpha&checkpoints="
+        proof = dict(id="proof", kind="note", title="Trial log", summary="Initial", project_ids=["alpha"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, proof)
+            for cid, topic, ref, fields in (
+                ("root", "main", "main.log", {}),
+                ("b1", "trial", "entry:proof", {"branch_from": "root"}),
+                ("b2", "trial", "trial.log", {"base": "b1"}),
+            ):
+                point = dict(id=cid, topic=topic, base=None, stage="test", status="done", by="tester",
+                             summary=cid, why="Measure", sources=[{"reference": ref}])
+                checkpoints.put(conn, "task:source", "alpha", dict(point, **fields), memory)
+
+        def token():
+            return self.fetch("GET", url + "tree")[1]["checkpoints"]["diagram_validity"]
+
+        def stale():
+            return [p["id"] for p in self.fetch("GET", url + "diagram")[1]["checkpoints"]["items"]
+                    if p["needs_recheck"]]
+
+        before = token()
+        self.assertEqual(stale(), [])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, id="other", project_ids=["beta"]))
+        self.assertEqual(token(), before)
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, summary="Revised"))
+        after = token()
+        self.assertNotEqual(after, before)
+        self.assertEqual(stale(), ["b1"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, project_ids=["beta"]))
+        self.assertNotEqual(token(), after)
 
     def test_checkpoint_diagram_pagination_is_stable_across_appends(self):
         task = "task:source"

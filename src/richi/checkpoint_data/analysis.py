@@ -42,7 +42,7 @@ def _decimal_delta(before_value, after_value):
 
 def _extract_measurements(point):
     return [{"metric": m["metric"], "value": m["value"], "unit": m["unit"], "sample": m["sample"],
-             "reference": src["reference"], "locator": src.get("locator")}
+             **_source_summary(src)}
             for src in point.get("sources", ()) for m in src.get("measurements", ())]
 
 
@@ -61,7 +61,7 @@ def _diff_measurements(before_point, after_point):
         for index, row in enumerate(rows):
             if index in used:
                 continue
-            source = () if single_source else (row["reference"], row["locator"])
+            source = () if single_source else (json.dumps(_source_summary(row), sort_keys=True),)
             key = source + tuple(row[field] for field in fields)
             grouped.setdefault(key, []).append(index)
         return grouped
@@ -81,7 +81,7 @@ def _diff_measurements(before_point, after_point):
                 used_after.add(a_idx)
 
     def observation(row):
-        return {k: row[k] for k in ("value", "sample", "reference", "locator") if row[k] is not None}
+        return dict(_source_summary(row), value=row["value"], sample=row["sample"])
 
     changes = []
     unchanged = 0
@@ -203,57 +203,50 @@ def _parse_artifact_ref(conn, ref, store, schema):
     return entity, uid, path, uri
 
 
-def _artifact_keys_overlap(left, right):
-    if left is None or right is None:
-        return False
-    return left[0] == right[0] and left[1] == right[1] and (
-        left[2] is None or right[2] is None or left[2] == right[2]
-    )
+class _ImpactEvidence:
+    """An invalidating revision can cite only the correction. Include the evidence it replaced."""
+
+    def __init__(self, conn, points):
+        from .. import artifact_workspace
+
+        self.conn = conn
+        self.schema = conn.execute("PRAGMA user_version").fetchone()[0]
+        self.store = artifact_workspace.metadata(conn, "artifact_store_uuid") if self.schema >= 6 else None
+        self.experiments = {"entry:" + pt["experiment"] for pt in points if "experiment" in pt}
+        self.refs = self.experiments | {s["reference"] for pt in points for s in pt["sources"]}
+        # Parse the full history once, regardless of how many project records we scan.
+        self.artifacts = set()
+        self.paths = {}
+        for ref in self.refs:
+            parsed = _parse_artifact_ref(conn, ref, self.store, self.schema)
+            if parsed is not None:
+                entity, uid, path, uri = parsed
+                self.artifacts.add(uri)
+                self.paths.setdefault((entity, uid), set()).add(path)
+
+    def matching(self, candidate_refs, *, artifacts_only=False):
+        targets = self.artifacts if artifacts_only else self.refs
+        matched = set()
+        for ref in candidate_refs:
+            if ref in targets:
+                matched.add(ref)
+                continue
+            parsed = _parse_artifact_ref(self.conn, ref, self.store, self.schema)
+            if parsed is not None:
+                entity, uid, path, uri = parsed
+                paths = self.paths.get((entity, uid))
+                # A version citation covers every file in that version.
+                if paths and (path is None or None in paths or path in paths):
+                    matched.add(uri)
+        return sorted(matched)
 
 
-def _matching_references(conn, target_refs, candidate_refs, store, schema):
-    target_set = set(target_refs)
-    target_artifacts = [p for p in (_parse_artifact_ref(conn, ref, store, schema) for ref in target_set) if p is not None]
-    matched, seen = [], set()
-    for ref in candidate_refs:
-        if not isinstance(ref, str) or ref in seen:
-            continue
-        if ref in target_set:
-            seen.add(ref)
-            matched.append(ref)
-            continue
-        cand_art = _parse_artifact_ref(conn, ref, store, schema)
-        if cand_art is not None and any(_artifact_keys_overlap(t_art, cand_art) for t_art in target_artifacts):
-            seen.add(ref)
-            matched.append(cand_art[3])
-    return sorted(set(matched))
+def _related_project_records(conn, project, task_id, evidence, limit=25):
+    from .. import artifact_shortlinks
 
-
-def _related_project_records(conn, project, task_id, target, limit=25):
-    from .. import artifact_shortlinks, artifact_workspace
-
-    schema = conn.execute("PRAGMA user_version").fetchone()[0]
-    store = artifact_workspace.metadata(conn, "artifact_store_uuid") if schema >= 6 else None
-    artifact_refs = set()
-    artifact_keys = []
-    entry_source_refs = set()
-    for src in target.get("sources", ()):
-        ref = src["reference"]
-        if ref.startswith("entry:") and ref != "entry:" + task_id:
-            entry_source_refs.add(ref)
-            continue
-        parsed = _parse_artifact_ref(conn, ref, store, schema)
-        if parsed is not None:
-            artifact_refs.add(parsed[3])
-            artifact_keys.append(parsed)
-        elif ref.startswith("richi://artifact/"):
-            artifact_refs.add(ref)
-
-    exp_id = target.get("experiment")
-    exp_ref = "entry:" + exp_id if exp_id else None
-    all_entry_refs = set(entry_source_refs)
-    if exp_ref:
-        all_entry_refs.add(exp_ref)
+    all_entry_refs = {ref for ref in evidence.refs if ref.startswith("entry:") and ref != "entry:" + task_id}
+    other_entries = all_entry_refs - evidence.experiments
+    artifact_refs = evidence.artifacts
 
     found = []
     seen = set()
@@ -270,19 +263,10 @@ def _related_project_records(conn, project, task_id, target, limit=25):
         for eref in all_entry_refs:
             needles.add(json.dumps(eref, ensure_ascii=False)[1:-1])
             needles.add(json.dumps(eref, ensure_ascii=True)[1:-1])
-        for _, uid, _, _ in artifact_keys:
-            needles.add(uid)
-        for uri in artifact_refs:
-            parts = uri.split("/")
-            needles.add("/".join(parts[:7]) if len(parts) >= 7 else uri)
-        if schema >= 6 and artifact_refs:
-            short_map = artifact_shortlinks.existing_many(conn, list(artifact_refs))
-            needles.update(short_map.values())
-            for _, uid, _, uri in artifact_keys:
-                ver_uri = "/".join(uri.split("/")[:7])
-                short_ver = artifact_shortlinks.existing(conn, ver_uri)
-                if short_ver:
-                    needles.add(short_ver)
+        if artifact_refs:
+            versions = {"/".join(uri.split("/")[:7]) for uri in artifact_refs}
+            needles.update(uid for _, uid in evidence.paths)
+            needles.update(artifact_shortlinks.existing_many(conn, artifact_refs | versions).values())
 
         needle_list = sorted(n for n in needles if n)
         sql = ("SELECT e.id, e.kind, e.title, e.knowledge_state, e.sources "
@@ -294,20 +278,19 @@ def _related_project_records(conn, project, task_id, target, limit=25):
             params.extend(needle_list)
         sql += " ORDER BY e.updated_at DESC"
         for entry_id, kind, title, state, raw_sources in conn.execute(sql, params):
-            if exp_id and entry_id == exp_id:
+            if "entry:" + entry_id in evidence.experiments:
                 continue
             refs = [s.get("reference") for s in json.loads(raw_sources or "[]") if isinstance(s, dict)]
             ref_set = {r for r in refs if isinstance(r, str)}
-            if exp_ref and exp_ref in ref_set:
+            if evidence.experiments.intersection(ref_set):
                 add("entry:" + entry_id, kind, title, state, "cites_experiment", in_project=True)
-            other_entries = entry_source_refs - ({exp_ref} if exp_ref else set())
             if other_entries and other_entries.intersection(ref_set):
                 if "entry:" + entry_id not in other_entries:
                     add("entry:" + entry_id, kind, title, state, "shares_entry_source", in_project=True)
-            if artifact_refs and _matching_references(conn, artifact_refs, ref_set, store, schema):
+            if artifact_refs and evidence.matching(ref_set, artifacts_only=True):
                 add("entry:" + entry_id, kind, title, state, "shares_artifact_source", in_project=True)
 
-    if schema >= 2 and all_entry_refs:
+    if evidence.schema >= 2 and all_entry_refs:
         for anchor_ref in sorted(all_entry_refs):
             edges = conn.execute(
                 "SELECT id, kind, from_ref, to_ref FROM graph_edges "
@@ -411,8 +394,6 @@ def _ancestor_ids(target, all_views):
 
 def impact(journal, checkpoint_id, task_meta):
     """Trace direct and transitive dependents of an erroneous, replaced or hypothetical checkpoint."""
-    from .. import artifact_workspace
-
     conn, task_id, project = journal.conn, journal.task_id, journal.project
     journal.preload(history=True)
     target = journal.view(checkpoint_id)
@@ -490,19 +471,13 @@ def impact(journal, checkpoint_id, task_meta):
                 topic_replacements.append({k: item[k] for k in ("id", "stage", "status", "summary",
                                                                 "why", "created_at", "current")})
 
-    schema = conn.execute("PRAGMA user_version").fetchone()[0]
-    store = artifact_workspace.metadata(conn, "artifact_store_uuid") if schema >= 6 else None
+    evidence = _ImpactEvidence(conn, [target, *(all_views[aid] for aid in ancestors)])
     card = task_meta.get("decision_card")
     card_impact = None
     if card is not None:
-        evidence_points = [target, *(all_views[aid] for aid in ancestors)]
-        target_refs = {s["reference"] for pt in evidence_points for s in pt.get("sources", ())}
-        for pt in evidence_points:
-            if "experiment" in pt:
-                target_refs.add("entry:" + pt["experiment"])
         card_refs = [stmt["reference"] for stmt in (*card.get("observations", ()), card.get("recommendation"), card.get("decision"))
                      if isinstance(stmt, dict) and stmt.get("reference")]
-        shared = _matching_references(conn, target_refs, card_refs, store, schema)
+        shared = evidence.matching(card_refs)
         erroneous = target["status"] in {"invalid", "rejected"} or not target["current"] or target["needs_recheck"]
         needs_review = bool(shared and erroneous) or (
             target["current"] and target["status"] == "invalid" and card["decision"]["status"] == "accepted"
@@ -510,7 +485,7 @@ def impact(journal, checkpoint_id, task_meta):
         card_impact = {"decision_status": card["decision"]["status"], "question": card["question"],
                        "shared_references": shared, "needs_review": needs_review}
 
-    related, related_omitted = _related_project_records(conn, project, task_id, target)
+    related, related_omitted = _related_project_records(conn, project, task_id, evidence)
     affected_current = [row for row in affected if row["checkpoint"]["current"]]
     erroneous_state = (target["status"] in {"invalid", "rejected"}
                        or not target["current"] or target["needs_recheck"])

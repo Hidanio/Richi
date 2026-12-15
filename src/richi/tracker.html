@@ -268,6 +268,7 @@ const words={
   checkpointEarlier:['От прежней версии','From an earlier revision'],checkpointDependents:['Зависимые решения','Dependent decisions'],
   checkpointNoDependents:['Нет зависимых решений.','No dependent decisions.'],
   checkpointEmpty:['Решений пока нет.','No decisions recorded yet.'],checkpointLatest:['Последняя запись','Latest entry'],checkpointPrevious:['Предыдущая запись','Earlier entry'],
+  checkpointConfirmation:['Повторное подтверждение','Reconfirmation'],
   checkpointWhy:['Почему','Why'],checkpointNext:['Следующий шаг','Next step'],checkpointReopen:['Почему вернулись к теме','Reason for reopening'],
   checkpointDepends:['Зависит от','Depends on'],checkpointRecheck:['Нужно перепроверить','Needs rechecking'],checkpointDetails:['Источники и связи','Sources and links'],
   checkpointBase:['Обновляет запись','Updates entry'],checkpointConditions:['Условия','Conditions'],
@@ -991,6 +992,10 @@ function checkpointEntry(point,task,page,panelLink){
     const line=node('p',undefined,'summary');line.append(node('strong',label+' · '),text);row.append(line);
   }
   field(t('checkpointWhy'),point.why);
+  if(point.confirmation){
+    const {by,reason}=point.confirmation;
+    field(t('checkpointConfirmation'),[by||point.by,reason].filter(Boolean).join(' · '));
+  }
   field(t('checkpointReopen'),point.reopen_reason);
   const conditions=Object.entries(point.conditions||{}).map(([name,value])=>name+' = '+value);
   if(conditions.length)field(t('checkpointConditions'),conditions.join('\n'));
@@ -1041,7 +1046,7 @@ function checkpointEntry(point,task,page,panelLink){
     if(!page.tree)actions.append(panelLink(t('checkpointImpact'),{impact:point.id}));
     actions.append(copyTextButton('checkpointCopyBranch',()=>JSON.stringify({id:'trial-1',base:null,branch_from:point.id,
       topic:'new-experiment',stage:'trial',status:'in_progress',by:'agent',summary:'Describe the experiment',
-      why:'Why try this approach?',sources:[{reference:'entry:'+task}]},null,2)));
+      why:'Why try this approach?',sources:[{reference:'entry:'+task}]},null,2),{showOnFailure:true}));
     row.append(actions);
   }
   return row;
@@ -1073,14 +1078,21 @@ function shOpt(flag,value){
 function slugifyArtifactId(value,fallback){
   return String(value??'').replace(/[^a-zA-Z0-9_-]+/g,'-').replace(/^-+|-+$/g,'')||fallback;
 }
-function copyTextButton(labelKey,getText){
+function copyTextButton(labelKey,getText,{showOnFailure=false}={}){
+  let fallback;
   const btn=button(t(labelKey),async()=>{
+    const text=getText();
     try{
-      await navigator.clipboard.writeText(getText());
+      await navigator.clipboard.writeText(text);
+      fallback?.remove();fallback=null;
       btn.textContent=t('checkpointCopied');
       setTimeout(()=>{btn.textContent=t(labelKey);},1500);
     }catch{
       btn.textContent=t('checkpointCopyManual');
+      if(showOnFailure&&!fallback){
+        fallback=node('pre',text,'checkpoint-code');
+        btn.after(fallback);
+      }
     }
   });
   return btn;
@@ -1140,6 +1152,9 @@ function renderCheckpointResumePanel(resume,task,scope,closeLink){
   }
   return panel;
 }
+function checkpointSourceDetails(source){
+  return [source.label,source.locator,source.revision,source.sha256,source.observed_at].filter(Boolean).join(' · ');
+}
 function renderCheckpointDiffPanel(diff,panelLink,closeLink){
   const panel=node('section',undefined,'checkpoint-panel');
   const head=node('div',undefined,'checkpoint-nav');
@@ -1179,7 +1194,7 @@ function renderCheckpointDiffPanel(diff,panelLink,closeLink){
     for(const h of [t('measurementMetric'),t('checkpointBefore'),t('checkpointAfter'),t('checkpointDelta')]){const th=node('th',h);th.scope='col';trHead.append(th);}
     thead.append(trHead);
     for(const m of diff.measurement_changes){
-      const reading=row=>row?[row.value+' '+m.unit+' ('+row.sample+')',row.reference,row.locator].filter(Boolean).join(' · '):'—';
+      const reading=row=>row?[row.value+' '+m.unit+' ('+row.sample+')',row.reference,checkpointSourceDetails(row)].filter(Boolean).join(' · '):'—';
       const bTxt=reading(m.before),aTxt=reading(m.after);
       const dTxt=m.delta?m.delta+' '+m.unit:m.change;
       const tr=node('tr');tr.append(node('td',m.metric),node('td',bTxt),node('td',aTxt),node('td',dTxt));tbody.append(tr);
@@ -1187,11 +1202,12 @@ function renderCheckpointDiffPanel(diff,panelLink,closeLink){
     table.append(thead,tbody);panel.append(table);
   }
   const srcAdded=diff.source_changes?.added||[],srcRemoved=diff.source_changes?.removed||[],srcModified=diff.source_changes?.modified||[];
-  for(const s of srcAdded)panel.append(node('p','+ '+s.reference,'meta'));
-  for(const s of srcRemoved)panel.append(node('p','− '+s.reference,'meta'));
+  const describe=s=>[s.reference,checkpointSourceDetails(s)].filter(Boolean).join(' · ');
+  for(const s of srcAdded)panel.append(node('p','+ '+describe(s),'meta'));
+  for(const s of srcRemoved)panel.append(node('p','− '+describe(s),'meta'));
   for(const m of srcModified){
-    const bSummary=(m.before||[]).map(x=>[x.locator,x.revision,x.sha256&&x.sha256.slice(0,12),x.observed_at].filter(Boolean).join(' · ')||'—').join('; ');
-    const aSummary=(m.after||[]).map(x=>[x.locator,x.revision,x.sha256&&x.sha256.slice(0,12),x.observed_at].filter(Boolean).join(' · ')||'—').join('; ');
+    const bSummary=(m.before||[]).map(x=>checkpointSourceDetails(x)||'—').join('; ');
+    const aSummary=(m.after||[]).map(x=>checkpointSourceDetails(x)||'—').join('; ');
     panel.append(node('p','~ '+t('checkpointModifiedSource')+' · '+m.reference+' ('+bSummary+' → '+aSummary+')','meta'));
   }
   const depAdded=diff.dependency_changes?.added||[],depRemoved=diff.dependency_changes?.removed||[];
@@ -1261,7 +1277,7 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
   const reqId=artId+'-'+report.publication_revision;
   const safeTitle=Array.from(String(report.task.title||task).replace(/\s+/g,' ').trim()||'Report').slice(0,512).join('');
   const filePath='./'+reqId+'.md';
-  const publishCmd='richi checkpoint report '+shOpt('--project',scope)+' '+shOpt('--output',filePath)+' -- '+shQuote(task)+' &&\n'
+  const publishCmd='richi checkpoint report '+shOpt('--project',scope)+' --expected-sha256 '+report.markdown_sha256+' '+shOpt('--output',filePath)+' -- '+shQuote(task)+' &&\n'
     +'richi artifact put '+shQuote(filePath)+' --id '+artId+' --base 0 --type report '+shOpt('--title',safeTitle)+' '+shOpt('--project',scope)+' '+shOpt('--task',task)+' --request-id '+reqId;
   const cmdPre=node('pre',publishCmd,'checkpoint-code');
   const actions=node('div',undefined,'checkpoint-actions');
@@ -1353,11 +1369,11 @@ function checkpointSection(record,page){
     if(page.previous_offset==null){
       section.append(node('p',t('checkpointEmptyHint'),'meta'));
       const emptyActions=node('div',undefined,'checkpoint-actions');
-      const templateCmd="richi checkpoint put "+shQuote(record.native_id)+" "+shOpt('--project',page.project)+" --json - <<'EOF'\n"
+      const templateCmd="richi checkpoint put "+shOpt('--project',page.project)+" --json - -- "+shQuote(record.native_id)+" <<'EOF'\n"
         +JSON.stringify({id:'cp-1',base:null,topic:'initial-hypothesis',stage:'trial',status:'in_progress',by:'agent',
           summary:'Describe tested hypothesis',why:'Why this direction is being tested',
           conditions:{example:'1'},next_step:'Measure outcome',sources:[{reference:'entry:'+record.native_id}]},null,2)+"\nEOF";
-      emptyActions.append(copyTextButton('checkpointCopyTemplate',()=>templateCmd));
+      emptyActions.append(copyTextButton('checkpointCopyTemplate',()=>templateCmd,{showOnFailure:true}));
       const scnParams=new URLSearchParams({for_task:record.native_id,scenario:'engineering-research'});
       if(page.project)scnParams.set('project',page.project);
       emptyActions.append(link(t('checkpointStartScenario'),'/#scenarios?'+scnParams));

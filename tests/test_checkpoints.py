@@ -239,6 +239,48 @@ class CheckpointTests(TestCase):
                           for m in result["measurement_changes"]],
                          [("one", "a", "-150"), ("two", "a", "+100"), ("two", "b", "+50")])
 
+    def test_same_file_revisions_bind_each_measurement(self):
+        def measured(revision, value):
+            return dict(reference="run.csv", locator="row 1", revision=revision,
+                        measurements=[dict(metric="p95", unit="ms", value=value, sample="1k")])
+        self.put([point(sources=[measured("v1", "100"), measured("v2", "200")]),
+                  point("c2", base="c1", sources=[measured("v1", "200"), measured("v2", "100")]),
+                  point("c3", base="c2", sources=[measured("v1", "150"), measured("v2", "150")])])
+        diff = self.cli("checkpoint", "diff", self.task, "c1", "c2", "--project", "search")
+        self.assertFalse(diff["identical"])
+        self.assertEqual([(m["after"]["revision"], m["delta"]) for m in diff["measurement_changes"]],
+                         [("v1", "+100"), ("v2", "-100")])
+        report = self.cli("checkpoint", "report", self.task, "--project", "search")
+        self.assertEqual(report["counts"]["measurements"], 6)
+        self.assertIn("run.csv (row 1) · v2", report["markdown"])
+
+    def test_publication_requires_the_reviewed_markdown(self):
+        import hashlib
+        self.put(point())
+        args = ("checkpoint", "report", self.task, "--project", "search")
+        reviewed = self.cli(*args)["markdown"]
+        guard = ("--expected-sha256", hashlib.sha256(reviewed.encode()).hexdigest())
+        self.assertEqual(self.cli(*args, *guard)["markdown"], reviewed)
+        self.put(point("revision", base="c1", why="Changed before publication"))
+        path = self.store.root / "stale.md"
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, *guard, "--output", str(path))
+        self.assertFalse(path.exists())
+
+    def test_confirmations_preserve_decision_author_and_do_not_inflate_trials(self):
+        self.put([point(), point("c2", base="c1", reopen_reason="Different hardware")])
+        for i in range(2, 6):
+            self.cli("checkpoint", "confirm", self.task, "c%d" % i, "--id", "c%d" % (i + 1),
+                     "--project", "search", "--by", "reviewer", "--reason", "Formatting")
+        head = self.listing()["items"][0]
+        self.assertEqual((head["by"], head["reopen_reason"]), ("owner", "Different hardware"))
+        self.assertEqual(head["confirmation"], {"by": "reviewer", "reason": "Formatting"})
+        past = self.check("workers=2", "rows=50")["past_attempts"]
+        self.assertEqual([p["id"] for p in past], ["c1"])
+        report = self.cli("checkpoint", "report", self.task, "--project", "search")
+        self.assertEqual(report["counts"]["revisions"], 6)
+        self.assertEqual(report["counts"]["rejected"], 2)
+
     def test_decimal_delta_is_exact_or_unavailable_with_extreme_exponents(self):
         delta = analysis._decimal_delta
         self.assertEqual(delta("1", "1e29"), "+" + "9" * 29)
@@ -637,6 +679,8 @@ class CheckpointTests(TestCase):
         self.assertEqual(imp_h2["counts"]["migrated_historical"], 0)
         self.assertEqual([x["topic"] for x in imp_h2["remediation_order"]], ["hash-seed", "shard-layout", "rebalance"])
         self.assertTrue(imp_h2["task_decision_card"]["needs_review"])
+        self.assertEqual([(r["ref"], r["relation"]) for r in imp_h2["related_records"]],
+                         [("entry:note:consumer", "cites_experiment")])
 
         out_md = self.store.root / "assembled-report.md"
         rep = self.cli("checkpoint", "report", self.task, "--project", "search",
@@ -747,7 +791,11 @@ class CheckpointTests(TestCase):
         ])
         d_fwd = self.cli("checkpoint", "diff", self.task, "m-order-1", "m-order-2", "--project", "search")
         d_rev = self.cli("checkpoint", "diff", self.task, "m-order-3", "m-order-2", "--project", "search")
-        self.assertEqual(d_fwd["measurement_changes"], d_rev["measurement_changes"])
+        forward, reverse = d_fwd["measurement_changes"], d_rev["measurement_changes"]
+        self.assertEqual(forward[0]["before"]["observed_at"], "2026-12-01")
+        self.assertEqual(reverse[0]["before"]["observed_at"], "2026-12-02")
+        self.assertEqual(forward[0]["after"], reverse[0]["after"])
+        self.assertEqual(forward[0]["delta"], reverse[0]["delta"])
         self.assertEqual(d_fwd["measurement_changes"][0]["delta"], "-5")
         self.assertEqual(len(d_fwd["source_changes"]["modified"]), 1)
 
@@ -758,6 +806,9 @@ class CheckpointTests(TestCase):
                        sources=[{"reference": "https://example.test/ru"}]))
         imp_a2 = self.cli("checkpoint", "impact", self.task, "a2", "--project", "search")
         self.assertTrue(imp_a2["task_decision_card"]["needs_review"])
+        inherited = [r["ref"] for r in imp_a2["related_records"]]
+        self.assertIn("entry:note:ver-cite", inherited)
+        self.assertNotIn("entry:note:foreign", inherited)
         imp_a1 = self.cli("checkpoint", "impact", self.task, "a1", "--project", "search")
         rel_refs = [r["ref"] for r in imp_a1["related_records"]]
         self.assertIn("entry:note:ver-cite", rel_refs)
@@ -963,7 +1014,7 @@ class CheckpointCliTests(TestCase):
         self.assertFalse(refreshed["hash-fn"]["needs_recheck"])
         self.assertFalse(refreshed["pool-workers"]["needs_recheck"])
         self.assertEqual(refreshed["pool-workers"]["depends_on"], ["a2"])
-        self.assertEqual(refreshed["hash-fn"]["reopen_reason"], "Editorial update only")
+        self.assertEqual(refreshed["hash-fn"]["confirmation"]["reason"], "Editorial update only")
 
         # 2. Finishing a task while b2 is still in_progress surfaces checkpoint_readiness AND punisher review finding.
         plan = cli(*actor, "tracker", "plan", task, *project, "--request-id", "plan-t1")

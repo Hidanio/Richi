@@ -304,6 +304,7 @@ location.href='http://localhost/tracker?project=demo&view=backlog&ref=entry%3Aa&
 const point={id:'p2',base:'p1',topic:'cache',stage:'trial',by:'agent',status:'rejected',current:false,
   created_at:'2026-01-02T03:04:05Z',summary:'<img src=x>',why:'Memory use grew',conditions:{workers:'8'},
   needs_recheck:true,recheck_reasons:['entry_changed:trial:one'],depends_on:['baseline'],experiment:'trial:one',
+  confirmation:{by:'reviewer',reason:'Rechecked source'},
   sources:[{reference:'javascript:alert(1)'},{reference:'https://example.test',locator:'log 12',revision:'run 4',
     measurements:[{metric:'p95',value:'230',unit:'ms',sample:'1000 requests'}]}]};
 const page={history:true,project:'demo',items:[point],previous_offset:0,has_more:true,next_offset:10};
@@ -311,7 +312,8 @@ const section=checkpointSection(record,page);
 const parts=n=>typeof n==='string'?[n]:[n.textContent,...n.children.flatMap(parts)];
 const links=n=>typeof n==='string'?[]:n.tagName==='A'?[n]:n.children.flatMap(links);
 const urls=Object.fromEntries(links(section).map(a=>[a.textContent,new URL(a.href)]));
-for(const text of ['<img src=x>','Memory use grew','8','entry_changed · trial:one','log 12','javascript:alert(1)','230 ms','run 4']){
+for(const text of ['<img src=x>','Memory use grew','8','entry_changed · trial:one','log 12','javascript:alert(1)','230 ms','run 4',
+  'reviewer · Rechecked source']){
   assert.ok(parts(section).join(' ').includes(text),text);
 }
 assert.ok(!Object.values(urls).some(url=>url.protocol==='javascript:'));
@@ -368,7 +370,8 @@ const richPage={
     field_changes:{why:{before:'Old reason',after:'Memory use grew'}},
     condition_changes:{workers:{change:'changed',before:'2',after:'8'}},
     measurement_changes:[{metric:'p95',unit:'ms',change:'changed',delta:'-85',
-      before:{value:'315',sample:'1000 req'},after:{value:'230',sample:'1000 req'}}],
+      before:{value:'315',sample:'1000 req',label:'Old run',revision:'rev-1'},
+      after:{value:'230',sample:'1000 req',sha256:'d'.repeat(64),observed_at:'2026-03-02'}}],
     source_changes:{added:[{reference:'https://example.test/v2'}],removed:[],
       modified:[{reference:'https://example.test/v1',before:[{locator:'row 1'}],after:[{locator:'row 2'}]}]},
     dependency_changes:{added:['dep-new'],removed:['dep-old']}
@@ -382,7 +385,7 @@ const richPage={
     related_records:[{ref:'entry:note:1',title:'Consumer note',relation:'cites_experiment'}]
   },
   report:{
-    ready_to_close:false,publication_scope:'1111',publication_revision:'aaaa',
+    ready_to_close:false,publication_scope:'1111',publication_revision:'aaaa',markdown_sha256:'a'.repeat(64),
     task:{title:"Task 'quote' $HOME"},
     markdown:'# Report\n<b>literal</b>'
   }
@@ -390,7 +393,7 @@ const richPage={
 const renderedPanels=checkpointSection(record,richPage);
 const panelText=parts(renderedPanels).join(' ');
 for(const expected of ['<script>alert(1)</script>','recovery_resume_scratch','scratch_intact',
-  'lineage_direct_revision','-85 ms','row 1','row 2','dep-new','dep-old','Keep write-through?','p2 → r1','<b>literal</b>']){
+  'lineage_direct_revision','-85 ms','Old run','rev-1','d'.repeat(64),'2026-03-02','row 1','row 2','dep-new','dep-old','Keep write-through?','p2 → r1','<b>literal</b>']){
   assert.ok(panelText.includes(expected),expected);
 }
 assert.ok(!links(renderedPanels).some(a=>new URL(a.href,'http://localhost').protocol==='javascript:'));
@@ -403,9 +406,17 @@ assert.ok(links(secondPage).some(a=>a.textContent==='checkpointCompareWith (p2)'
 const dottedReport=checkpointSection(record,{project:'svc.api:prod',history:false,items:[],report:richPage.report});
 const dottedText=parts(dottedReport).join(' ');
 assert.ok(dottedText.includes('--id svc-api-prod-a-report'),'slugified artifact id');
-assert.ok(dottedText.includes('checkpointCopyTemplate'),'cold-start CLI template CTA');
+const emptyTask=checkpointSection({...record,native_id:'-trial'},{project:'-demo',history:false,items:[]});
+const copy=buttons(emptyTask).find(b=>b.textContent==='checkpointCopyTemplate');
+let fallback;
+copy.after=el=>{fallback=el;};
+Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});
+await copy.click();
+assert.equal(copy.textContent,'checkpointCopyManual');
+assert.equal(fallback.textContent.split('\n')[0],"richi checkpoint put --project='-demo' --json - -- '-trial' <<'EOF'");
+assert.ok(fallback.textContent.includes('entry:-trial'));
 const command=parts(dottedReport).find(v=>v.startsWith('richi checkpoint report '));
-assert.ok(command.includes('--output ./svc-api-prod-a-report-1111-aaaa.md -- a &&\nrichi artifact put ./svc-api-prod-a-report-1111-aaaa.md'));
+assert.ok(command.includes('--expected-sha256 '+'a'.repeat(64)+' --output ./svc-api-prod-a-report-1111-aaaa.md -- a &&\nrichi artifact put ./svc-api-prod-a-report-1111-aaaa.md'));
 assert.ok(command.endsWith('--request-id svc-api-prod-a-report-1111-aaaa'));
 const shell=require('node:child_process');
 // A pre-existing file makes report fail. Even if the file is readable, publication must not run.

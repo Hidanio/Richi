@@ -175,6 +175,10 @@ pauses and any `needs_recheck` reasons. Before a retry, run
 `checkpoint check TASK --project ID --topic TOPIC --condition KEY=VALUE`
 with each proposed condition. Compare the evidence and explain what warrants a
 repeat. The suggested action alone never authorizes one.
+When a step carries `checkpoint_context`, cite the ID, conditions and effect
+on your next action. Skip an unchanged rejected trial. Verify stored evidence
+with `checkpoint resume --topic TOPIC` before reuse. Name changed inputs and
+recheck conclusions when their sources changed.
 
 For an engineering plan, use [`brief --for-planning`](references/BRIEF.md).
 Treat `planning_leads` as ideas for checks only. Read a relevant record in full

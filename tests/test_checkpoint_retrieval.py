@@ -30,12 +30,12 @@ class CheckpointRetrievalTests(unittest.TestCase):
         with memory.transaction(self.conn):
             memory.entry_put(self.conn, dict(record, **fields))
 
-    def point(self, project="alpha", **fields):
+    def point(self, project="alpha", *, task=None, **fields):
         point = dict(id="p1", topic="batch-size", base=None, stage="review", status="rejected",
                      by="owner", summary="Keep batches small.", why="Larger batches exceeded the latency limit.",
                      sources=[{"reference": "trial.log"}])
         with memory.transaction(self.conn):
-            checkpoints.put(self.conn, self.task, project, dict(point, **fields), memory)
+            checkpoints.put(self.conn, task or self.task, project, dict(point, **fields), memory)
 
     def read(self, command, query="DEMO-17", **options):
         defaults = dict(query=query, limit=6, max_chars=16000, no_semantic=True, for_planning=command == "brief")
@@ -92,6 +92,38 @@ class CheckpointRetrievalTests(unittest.TestCase):
                         self.assertEqual(view["items"][0]["conditions"]["workers"], "2")
                 approx = self.read(cmd, "workers=2 rows=2", project="alpha")["results"][0]["checkpoints"]
                 self.assertEqual(approx["condition_match"], "approximate")
+
+    def test_condition_pairs_stay_together_and_outrank_other_tasks_prose(self):
+        from richi import search_index
+
+        self.entry()
+        self.point(conditions={"workers": "2", "rows": "5", "x": "1"})
+        self.entry("other", jira_key=None, title="Workers and rows", summary="Queue backpressure on workers.")
+        self.point(task="other", status="accepted", conditions={"workers": "2", "rows": "50"},
+                   summary="Queue backpressure on workers.")
+        self.entry("unrelated", jira_key=None)
+        self.point(task="unrelated", conditions={"pool": "2"}, summary="Workers and rows.")
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                for separator in (",", ";", ", ", "; ", " "):
+                    with self.subTest(cmd=cmd, indexed=indexed, separator=separator):
+                        query = f"workers=2{separator}rows=5 queue backpressure"
+                        first = self.read(cmd, query, project="alpha", limit=1)["results"][0]
+                        self.assertEqual(first["id"], self.task)
+                        self.assertEqual(first["checkpoints"]["condition_match"], "exact")
+                        cards = self.read(cmd, f"workers=2{separator}rows=50", project="alpha")["results"]
+                        matches = {c["id"]: c["checkpoints"]["condition_match"] for c in cards}
+                        self.assertEqual(matches, {self.task: "approximate", "other": "exact"})
+                single = self.read(cmd, "x=1", project="alpha")["results"][0]
+                self.assertEqual(single["checkpoints"]["condition_match"], "exact")
+                for query in ("workers=2,rows=", "workers=2;rows = 9", "workers=2,workers=4"):
+                    for card in self.read(cmd, query, project="alpha")["results"]:
+                        self.assertNotEqual(card.get("checkpoints", {}).get("condition_match"), "exact")
+                outside = self.read(cmd, "workers=2,rows=5", project="beta")["results"]
+                self.assertFalse(any("checkpoints" in card for card in outside))
 
     def test_handoff_carries_direct_rejection_and_marks_truncation(self):
         self.entry()

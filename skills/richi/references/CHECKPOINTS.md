@@ -324,3 +324,7 @@ workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
 Inspect `condition_match` in `brief` and `recall`. An `exact` match places every requested pair on one current checkpoint. Verify an `approximate` match. The `checkpoint check` action compares the current revision. Inspect changed inputs first. Its `past_attempts` include up to three prior failed attempts with identical conditions among the last 100 topic revisions. Read history if `past_attempts_truncated` is true.
 
 When using `checkpoint resume`, check the basis of active topics first. The prompt lists up to eight settled topics. The complete JSON includes the rest. Resume verifies local artifact and snapshot bytes. Check `external` references separately. Missing or unchecked local files require review. For a shared task, `checkpoint_scope_warning` at finish reminds you that readiness covers only the selected project.
+
+A confirmation preserves the decision author and retry reason. Fields `confirmation.by` and `confirmation.reason` identify the review. It adds a revision without counting another trial. If a legacy cycle blocks repair, inspect `remediation_blocked_by_cycle` and correct the dependency with a new `put` revision.
+
+The publication command from the task checks the reviewed Markdown with `--expected-sha256`. Reopen the report if it changed. A failed write stops publication.
