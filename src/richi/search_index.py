@@ -9,7 +9,7 @@ History snapshots and evidence bodies are never copied into this index.
 import json
 import re
 
-from . import decision_cards, measurements, source_anchors
+from . import checkpoints, decision_cards, measurements, source_anchors
 
 
 VERSION = "2"
@@ -44,6 +44,8 @@ ANNOTATION_TRIGGERS = (ANNOTATIONS + "_insert", ANNOTATIONS + "_update", ANNOTAT
 ANNOTATION_PREFIX_CHARS = 12
 # Longer than every stored prefix, including a user-supplied unit.
 ANNOTATION_COMPLETE = "complete-with-units:v2"
+LEGACY_ANNOTATION_FAMILIES = (decision_cards.KEY_PREFIX + "*", measurements.KEY_PREFIX + "*")
+ANNOTATION_FAMILIES = (*LEGACY_ANNOTATION_FAMILIES, checkpoints.POINTS + "*")
 ARTIFACT_BLOB_DIRTY = source_anchors.BLOB_DIRTY
 _WORD_START = re.compile(r"(?<![^\W_])(?=([^\W_][\w./:-]{0,%d}))" % (ANNOTATION_PREFIX_CHARS - 1))
 
@@ -57,9 +59,17 @@ def owned_objects():
 def _annotation_terms(key, payload):
     from . import recall
 
+    is_checkpoint = key.startswith(checkpoints.POINTS)
     decision = key.startswith(decision_cards.KEY_PREFIX)
     if decision:
         texts = decision_cards.search_fields(payload["card"])
+    elif is_checkpoint:
+        for src in payload.get("sources") or ():
+            if isinstance(src, dict):
+                for row in src.get("measurements") or ():
+                    if isinstance(row, dict) and isinstance(row.get("unit"), str):
+                        yield recall.normalize(row["unit"].strip())
+        texts = list(checkpoints.search_fields(payload))
     else:
         for rows in payload["rows"].values():
             for row in rows:
@@ -96,8 +106,9 @@ def _build_annotation_index(conn, objects, api):
     conn.execute("DROP TABLE IF EXISTS " + ANNOTATIONS)
     conn.execute("CREATE TABLE " + ANNOTATIONS + " (sidecar TEXT, prefix TEXT, "
                  "PRIMARY KEY (sidecar, prefix)) WITHOUT ROWID")
-    families = (decision_cards.KEY_PREFIX + "*", measurements.KEY_PREFIX + "*")
-    for key, raw in conn.execute("SELECT key, value FROM metadata WHERE key GLOB ? OR key GLOB ?", families):
+    families = ANNOTATION_FAMILIES
+    where_sql = " OR ".join("key GLOB ?" for _ in families)
+    for key, raw in conn.execute("SELECT key, value FROM metadata WHERE " + where_sql, families):
         try:
             prefixes = _annotation_prefixes(key, raw)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):

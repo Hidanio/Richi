@@ -553,7 +553,15 @@ DETAILS = {
         Use a new ID for each change. After a lost reply, retry the same ID
         and payload. On a conflict, read the topic again before reconciling.""",
         examples=(("", "richi checkpoint put task:EXAMPLE-17 --project demo --json checkpoint.json"),),
-        see=("checkpoint list", "checkpoint check", "checkpoint resume")),
+        see=("checkpoint list", "checkpoint check", "checkpoint confirm", "checkpoint resume")),
+    "checkpoint confirm": dict(about="""
+        Append a confirmed checkpoint revision for a current topic head after
+        verifying that updated entries or replaced upstream topic checkpoints do
+        not change its conclusion. Preserves existing conditions, sources and
+        measurements while re-pinning current evidence revisions and upstream
+        dependency heads. Retry with the same --id after an interrupted reply.""",
+        examples=(("", "richi checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason 'Formatting update only'"),),
+        see=("checkpoint list", "checkpoint resume", "checkpoint impact", "checkpoint put")),
     "checkpoint resume": dict(about="""
         Find unfinished, invalid or invalidated topics on the task, verify
         their cited artifacts, entries and any cleanup_experiment scratch files

@@ -223,7 +223,7 @@ def stats_sql(conn, args, api, database):
                  for name in ("page_size", "page_count", "freelist_count")}
         report["database_pages"] = dict(pages, allocated_bytes=pages["page_size"] * pages["page_count"],
                                         free_page_bytes=pages["page_size"] * pages["freelist_count"])
-        from . import scenario_registry
+        from . import checkpoint_index, scenario_registry
         tables = BASE_TABLES + (GRAPH_TABLES if version >= 2 else ())
         if version >= 4 and not api.graph.is_artifact_draft(conn):
             tables += ("tracker_items", "tracker_links", "tracker_receipts")
@@ -235,6 +235,7 @@ def stats_sql(conn, args, api, database):
         try:
             for table in tables:
                 report["counts"][table] = conn.execute("SELECT count(*) FROM " + table).fetchone()[0]
+            report["task_checkpoints"] = checkpoint_index.stats(conn)
             if api.graph.has_artifacts(conn):
                 unique = conn.execute(
                     "SELECT count(*),coalesce(sum(size_bytes),0) FROM artifact_blobs"

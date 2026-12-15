@@ -172,3 +172,97 @@ class CheckpointRetrievalTests(unittest.TestCase):
             self.assertEqual(card["summary_excerpt"], "Summary")
             self.assertEqual(card["sources_omitted"], 1)
             self.assertEqual(card["checkpoints"]["items"][0]["id"], "p1")
+
+    def test_discovery_by_checkpoint_hypothesis_conditions_and_measurements_with_search_index(self):
+        from richi import search_index
+
+        self.entry(title="Queue tuning", summary="Tune ingestion throughput.")
+        self.point(
+            id="p1",
+            topic="siphash-sharding",
+            status="rejected",
+            summary="Rejected modulo bucketing.",
+            why="Modulo bucketing suffered severe hotspot skew under customer tenant IDs.",
+            conditions={"sharding": "modulo", "buckets": "64"},
+            sources=[{
+                "reference": "trial.log",
+                "measurements": [{"metric": "p99 skew", "value": "312.5", "unit": "ms", "sample": "10k keys"}],
+            }],
+        )
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for command in ("recall", "brief"):
+                for query in (
+                    "Why did modulo bucketing suffer hotspot skew?",
+                    "buckets=64 sharding",
+                    "p99 skew 312.5 ms",
+                ):
+                    with self.subTest(indexed=indexed, command=command, query=query):
+                        res = self.read(command, query, project="alpha")
+                        self.assertFalse(res["no_match"])
+                        cards = {c["id"]: c for c in res["results"]}
+                        self.assertIn(self.task, cards)
+                        self.assertEqual(cards[self.task]["checkpoints"]["items"][0]["id"], "p1")
+                # Strict project scope: beta has no checkpoints, and historical as-of reads ignore live checkpoints.
+                self.assertTrue(self.read(command, "modulo bucketing hotspot skew", project="beta")["no_match"])
+                self.assertTrue(self.read(command, "modulo bucketing hotspot skew",
+                                          max_edge_updated_at="2099-01-01T00:00:00Z")["no_match"])
+        # Trigger invalidation after search-index build: a newly appended checkpoint is immediately discoverable.
+        self.point(id="p2", base="p1", topic="siphash-sharding", status="accepted",
+                   summary="Adopted SipHash-2-4 ring.", why="Balanced shards across skewed tenant keys.",
+                   conditions={"sharding": "siphash24", "buckets": "128"})
+        for command in ("recall", "brief"):
+            res = self.read(command, "SipHash-2-4 ring balanced shards", project="alpha")
+            self.assertEqual(res["results"][0]["id"], self.task)
+            self.assertEqual(res["results"][0]["checkpoints"]["items"][0]["id"], "p2")
+
+    def test_scoped_search_handles_delimiters_and_prioritizes_an_older_matching_head(self):
+        from richi import search_index
+
+        self.task = 'task:literal]:current:"сложный"'
+        self.entry(self.task, project_ids=["alpha", "beta"])
+        self.point(topic="hash", summary="Смена распределения", why="Измерили перекос корзин")
+        self.point("beta", topic="hash", summary="Другой проект", why="Иные условия")
+        for i in range(4):
+            self.point(id="recent-" + str(i), topic="other-" + str(i))
+        checkpoints.validate_store(self.conn)
+        for indexed in (False, True):
+            if indexed:
+                with memory.transaction(self.conn):
+                    search_index.build(self.conn, memory)
+            for cmd in ("recall", "brief"):
+                with self.subTest(indexed=indexed, cmd=cmd):
+                    query = "перекос корзин"
+                    self.assertTrue(self.read(cmd, query)["no_match"])
+                    self.assertTrue(self.read(cmd, query, project="beta")["no_match"])
+                    result = self.read(cmd, query, checked_project="alpha")["results"][0]["checkpoints"]
+                    self.assertEqual(result["items"][0]["id"], "p1")
+                    self.assertTrue(result["has_more"])
+                    self.assertEqual(len(result["items"]), 3)
+        self.point(id="p2", base="p1", topic="hash", summary="Решение пересмотрено")
+        self.assertTrue(self.read("recall", "перекос корзин", project="alpha")["no_match"])
+
+    def test_integrity_rejects_malformed_payloads_and_rolled_back_heads(self):
+        import json
+
+        self.entry()
+        self.point()
+        self.point(id="p2", base="p1")
+        journal = checkpoints.open_journal(self.conn, self.task, "alpha")
+        head = journal.get("p2")
+        for fields in ({"status": []}, {"depends_on": 2}, {"base": None}, {"evidence_revisions": {"x": 1}},
+                       {"sources": [{"reference": "richi://artifact/foreign", "type": "artifact"}]}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint"):
+                with memory.transaction(self.conn):
+                    self.conn.execute("UPDATE metadata SET value=? WHERE key=?",
+                                      (json.dumps(dict(head, **fields)), journal.data + "p2"))
+                    checkpoints.validate_store(self.conn)
+        with self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint"), memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value='p1' WHERE key=?", (journal.index + "head:batch-size",))
+            self.conn.execute("UPDATE metadata SET key=?,value='p1' WHERE key=?",
+                              (journal.index + "current:" + journal.get("p1")["created_at"],
+                               journal.index + "current:" + head["created_at"]))
+            checkpoints.validate_store(self.conn)
+        checkpoints.validate_store(self.conn)

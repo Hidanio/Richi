@@ -227,6 +227,22 @@ def _inspect(conn, args, api, *, full_group_refs=False):
         add("sqlite_integrity", "error", "SQLite integrity_check reported a database inconsistency.")
     if foreign_count:
         add("foreign_key_violation", "error", "Database-wide foreign key violations were found.", count=foreign_count)
+    from . import checkpoints
+    checkpoint_integrity_ok = True
+    try:
+        checkpoints.validate_store(conn)
+    except api.MemoryError as exc:
+        checkpoint_integrity_ok = False
+        add("corrupt_checkpoint_metadata", "error", _short(exc, 300))
+
+    if checkpoint_integrity_ok:
+        for pid, tid, point in checkpoints.current_points(conn, project):
+            if point["status"] != "in_progress":
+                continue
+            age = (as_of - date.fromisoformat(point["created_at"][:10])).days
+            if age >= stale_days:
+                add("stale_checkpoint", "review", "An experiment has no new checkpoint within the review period.",
+                    "entry:" + tid, project=pid, topic=point["topic"], checkpoint=point["id"], age_days=age)
 
     raw_edges = _rows(conn, """
 SELECT
@@ -455,6 +471,25 @@ WHERE 1=1
 LIMIT 1
 ;""", (ref, ref)).fetchone():
             add("orphan_entity", "review", "No explicit incoming or outgoing edge exists; an isolated concept may still be useful.", ref)
+        if checkpoint_integrity_ok and record["family"] == "entry" and record["kind"] == "task":
+            finished = record.get("work_state") in {"done", "implemented", "merged", "released"}
+            if not finished and version >= 5 and freshness._table_exists(conn, "tracker_board"):
+                b_row = conn.execute("SELECT stage FROM tracker_board WHERE task_id = ?", (record["id"],)).fetchone()
+                finished = bool(b_row and b_row[0] == "done")
+            if finished:
+                check_pids = [project] if project is not None else record["project_ids"]
+                open_by_proj = {}
+                for pid in check_pids:
+                    cp_ready = checkpoints.readiness(conn, record["id"], pid)
+                    if cp_ready is not None and not cp_ready["ready_to_close"]:
+                        open_by_proj[pid] = {
+                            "unfinished_topics": cp_ready["unfinished_topics"][:8],
+                            "needs_recheck_topics": cp_ready["needs_recheck_topics"][:8],
+                        }
+                if open_by_proj:
+                    add("finished_task_open_checkpoints", "review",
+                        "Task is marked finished while topic checkpoints remain unfinished or require rechecking.",
+                        ref, projects=open_by_proj)
 
     for (family, kind, summary), members in exact_content.items():
         if len(members) < 2:
@@ -506,7 +541,7 @@ LIMIT 1
         "schema_version": version, "as_of": as_of.isoformat(), "project": project, "stale_days": stale_days,
         "summary_warn_chars": summary_warn_chars,
         "health": {
-            "scope": "database", "status": "ok" if integrity_ok and not foreign_count else "error",
+            "scope": "database", "status": "ok" if integrity_ok and not foreign_count and checkpoint_integrity_ok else "error",
             "integrity": [_short(message, 300) for message in integrity],
             "integrity_messages_truncated": (len(integrity) >= INTEGRITY_MESSAGE_LIMIT
                                              or any(len(message) > 300 for message in integrity)),

@@ -87,7 +87,9 @@ richi --project-path . checkpoint list task:EXAMPLE-17 --project demo --topic ba
 
 Pass a UTF-8 JSON object or an array of 1–1000 objects with distinct IDs.
 Richi saves the batch in one transaction. Use `--json -` for stdin.
-Each checkpoint is limited to 6000 compact JSON characters. Keep detailed reports
+Each checkpoint is limited to 6000 compact JSON characters. A task can have
+up to 1000 topics per project. You can still add revisions to those topics
+at the limit. Keep detailed logs and reports
 in [artifacts](ARTIFACTS.md) and cite the exact version or file.
 
 | Required field | What to supply |
@@ -121,7 +123,28 @@ content fails. On a base conflict, reread the current checkpoint and reconcile
 the evidence. For a new revision, supply the whole checkpoint with its new ID,
 preserving relevant conditions, sources and dependencies.
 Omit the read-only fields `current`, `created_at`, `task_updated_at`,
-`evidence_revisions`, `needs_recheck` and `recheck_reasons`.
+`evidence_revisions`, `confirmation`, `needs_recheck` and `recheck_reasons`.
+
+When a cited entry or an upstream topic checkpoint changes without affecting a
+current topic's conclusion, re-pin the current checkpoint without resending its
+full JSON payload:
+
+```sh
+richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason "Formatting edit on experiment card only"
+```
+
+`checkpoint confirm` verifies that `batch-1` is still the topic's current head,
+checks that every cited entry and upstream dependency remains valid and not
+superseded, advances replaced `depends_on` references to their current topic
+heads, and appends `batch-2` (`base: "batch-1"`). Retry with the same ID,
+author and reason to get `replayed`. Verify the evidence yourself first.
+If the conclusion changed, use `checkpoint put` instead.
+
+Current topic checkpoints (`topic`, `summary`, `why`, `conditions` and inline
+`measurements`) are also searchable through `recall`, `brief` and
+`tracker list --query`, so tried or rejected hypotheses discover the owning task
+without its ID. Completing a task via `tracker finish` includes
+`checkpoint_readiness` when unfinished or `needs_recheck` topics remain.
 
 ## Check before repeating work
 

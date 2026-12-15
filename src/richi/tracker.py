@@ -197,6 +197,11 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
         result = tracker_board.transition(conn, action, values, TrackerConflict)
         if "actor" in values:
             result["actor"] = values["actor"]
+        if action == "finish":
+            from . import checkpoints
+            cp_ready = checkpoints.readiness(conn, values["task_id"], project)
+            if cp_ready is not None and not cp_ready["ready_to_close"]:
+                result["checkpoint_readiness"] = cp_ready
     elif action == "capture":
         source = values.get("source")
         local_source = _graph_source(conn, source) if source else False
@@ -331,10 +336,14 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
     if view not in TODO_VIEWS:
         clauses.append("NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))")
     if query is not None and query != "":
+        from . import checkpoints
         needle = _text(query, "query", 500).casefold()
         conn.create_function("tracker_casefold", 1, str.casefold)
-        clauses.append("""instr(tracker_casefold('entry:' || e.id || ' ' || e.title || ' ' || e.summary ||
-                          ' ' || coalesce(ti.task_id, '')), ?) > 0""")
+        hits = checkpoints.matching_tasks(conn, project, needle) if view not in TODO_VIEWS else set()
+        conn.create_function("tracker_cp_match", 2, lambda pid, tid: (pid, tid) in hits)
+        clauses.append("""(instr(tracker_casefold('entry:' || e.id || ' ' || e.title || ' ' || e.summary ||
+                          ' ' || coalesce(ti.task_id, '')), ?) > 0
+                          OR tracker_cp_match(ep.project_id, e.id))""")
         values.append(needle)
     board_fields = "NULL AS board_stage, NULL AS owner, NULL AS revision, NULL AS result"
     board_join = ""

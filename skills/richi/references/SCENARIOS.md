@@ -201,7 +201,15 @@ Rules inside the loop:
    matching workspace `<store_uuid>`, skipping catalog lookup). On
    project-scoped `prod` runs, `ready` and `claimed` step payloads expose
    `artifact_task_id` and `artifact_put_hint` so `artifact put` links outputs to
-   the run's task entry. On `type: "storage"` steps, `step.storage` also
+   the run's task entry. A linked production run also returns `user_task_id`
+   and `checkpoint_hint` for the original task. In engineering research, read
+   [prior decisions](CHECKPOINTS.md) and check conditions before a retry.
+   During an approved experiment, record an `in_progress` checkpoint with inputs,
+   evidence, the next step and any `cleanup_experiment`. After the decision,
+   append the supported conclusion with the current base and review the report.
+   Forks and evaluations omit the live task hint. No step writes a checkpoint
+   automatically.
+   On `type: "storage"` steps, `step.storage` also
    provides `effective_artifact_id`, `existing` (current HEAD UUID/URI/version
    when present), `recommended_base` (`"0"` for v1 or HEAD UUID for v2+ omitting
    `--title`/`--type`), and `commands.put_stdin`, while `artifacts_required`

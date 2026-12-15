@@ -79,7 +79,7 @@ class StorageTests(unittest.TestCase):
         self.assertNotIn("confidential", output.rendered(stats))
         self.assertNotIn("Private", output.rendered(stats))
         self.assertFalse(any(sql.startswith(("INSERT", "UPDATE", "DELETE", "ANALYZE", "VACUUM")) for sql in calls))
-        self.assertFalse(any("checkpoint" in sql.lower() or "pragma optimize" in sql.lower() for sql in calls))
+        self.assertFalse(any("wal_checkpoint" in sql.lower() or "pragma optimize" in sql.lower() for sql in calls))
 
     def test_size_categories_are_separate_and_utf8_bytes_explicit(self):
         for directory, payload in (("backups", b"123"), ("artifacts/git", b"12345"),

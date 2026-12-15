@@ -1244,9 +1244,10 @@ def _run_store(args, cli, settings, held_guards):
     writing_rules = rules.writes(args)
     writing_freshness = freshness.writes(args)
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
+    writing_checkpoint = args.command == "checkpoint" and args.action == "confirm"
     writing_scenarios = scenario_commands.writes(args)
     project_path = getattr(args, "project_path", None)
-    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios
+    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios or writing_checkpoint
     # Provisioning performs its own registration check and recovers interrupted legacy migrations.
     open_store = connect if args.command in {"init", "migrate"} else connect_workspace
     conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
@@ -1477,13 +1478,14 @@ def _run_store(args, cli, settings, held_guards):
                     return context(conn, args)
                 if args.command == "check":
                     import time
-                    from . import index_check, search_index, semantic_index, storage
+                    from . import checkpoint_index, index_check, search_index, semantic_index, storage
 
                     check_deadline = time.monotonic() + 15.0
                     try:
                         with storage.sql_deadline(conn, 15.0):
                             integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
                             foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
+                            checkpoint_index.validate_store(conn)
                             derived, index_errors = index_check.verify(
                                 conn, search_backend, sys.modules[__name__], deadline=check_deadline,
                                 search_index=search_index, semantic_index=semantic_index,

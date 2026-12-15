@@ -130,6 +130,23 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             stdin_text=json.dumps({"action": "add", "scope": "project", "project": "svc", "definition": defn}),
         )
 
+    def test_research_checkpoint_guidance_requires_a_linked_production_run(self):
+        from richi import scenario_runs
+
+        run = dict(project_id="svc", task_entry_id="task:scenario-1", user_task_id="task:trial one",
+                   run_kind="prod", scenario_id="engineering-research")
+        for step, command in (("formulate_hypotheses", "checkpoint check"),
+                              ("run_experiment", "checkpoint resume"), ("finalize_and_cleanup", "checkpoint put")):
+            rendered = {"id": step}
+            scenario_runs._attach_artifact_task_hint(rendered, run, "richi ")
+            self.assertEqual(rendered["checkpoint_hint"], "richi checkpoint list 'task:trial one' --project svc")
+            self.assertIn(command, rendered["checkpoint_guidance"])
+        for override in (dict(project_id=None), dict(user_task_id=None), dict(run_kind="eval"), dict(run_kind="fork")):
+            rendered = {"id": "run_experiment"}
+            scenario_runs._attach_artifact_task_hint(rendered, dict(run, **override), "richi ")
+            self.assertNotIn("checkpoint_hint", rendered)
+            self.assertNotIn("checkpoint_guidance", rendered)
+
     def test_backlog_excludes_synthetic_scenario_run_entries_and_blocks_todo_promotion_to_them(self):
         self._add_review_and_record_scenario()
         added = self.cli("tracker", "add", "Real backlog task", "--project", "svc", "--outcome", "Clean UI", "--request-id", "req-add-1")
@@ -273,6 +290,13 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             "--project", "svc", "--task", "  task:confirmed-1  ",
         )
         self.assertEqual(padded_run["user_task_id"], "task:confirmed-1")
+        linked_step = self.cli("--project-path", str(self.repo), "scenario", "next", padded_run["run_id"])["step"]
+        self.assertEqual(linked_step["user_task_id"], "task:confirmed-1")
+        self.assertIn("checkpoint list task:confirmed-1 --project svc", linked_step["checkpoint_hint"])
+        self.assertEqual(linked_step["artifact_task_id"], padded_run["task_entry_id"])
+        fork = self.cli("--project-path", str(self.repo), "scenario", "fork", padded_run["run_id"], "--from", "audit")
+        fork_step = self.cli("--project-path", str(self.repo), "scenario", "next", fork["run_id"])["step"]
+        self.assertNotIn("checkpoint_hint", fork_step)
         with closing(sqlite3.connect(self.db)) as conn:
             padded_edge = conn.execute(
                 "SELECT to_ref FROM graph_edges WHERE id = ?", (f"scn-task-{padded_run['run_id']}",)

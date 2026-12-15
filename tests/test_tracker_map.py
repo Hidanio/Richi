@@ -141,6 +141,10 @@ class TrackerMapTests(unittest.TestCase):
                 checkpoints.put(conn, "shared", "alpha", item, memory)
             checkpoints.put(conn, "shared", "beta", dict(point, id="0", base=None, summary="Beta only"), memory)
             checkpoints.put(conn, "task:source", "alpha", dict(point, id="only", base=None), memory)
+        for project, expected in (("alpha", []), ("beta", ["entry:shared"])):
+            status, lookup = self.fetch("GET", "/api/project?" + urlencode(dict(project=project, query="Beta only")))
+            self.assertEqual(status, 200, lookup)
+            self.assertEqual([item["ref"] for item in lookup["items"]], expected)
         url = "/api/tracker/card?ref=entry:shared"
         status, card = self.fetch("GET", url)
         self.assertEqual(status, 200, card)

@@ -39,6 +39,27 @@ class CheckpointTests(TestCase):
         args = [s for c in conditions for s in ("--condition", c)]
         return self.cli("checkpoint", "check", self.task, "--project", "search", "--topic", topic, *args)
 
+    def test_topic_limit_does_not_prevent_finishing_or_replaying_a_long_trial(self):
+        with patch.object(checkpoints, "MAX_TASK_TOPICS", 1):
+            self.put([point("c1", status="in_progress"), point("c2", base="c1", status="in_progress")])
+            with self.assertRaisesRegex(memory.MemoryError, "topic limit"):
+                self.put([point("other", topic="another")])
+            final = point("c3", base="c2", status="done")
+            self.assertEqual(self.put([final])[0]["status"], "created")
+            self.assertEqual(self.put([final])[0]["status"], "replayed")
+            self.assertEqual(len(self.listing("--history")["items"]), 3)
+
+    def test_confirmation_does_not_replay_an_unrelated_revision_or_changed_arguments(self):
+        self.put([point(), point("c2", base="c1", summary="A different conclusion")])
+        args = ("checkpoint", "confirm", self.task, "--project", "search")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, "c1", "--id", "c2")
+        self.cli(*args, "c2", "--id", "c3", "--by", "reviewer", "--reason", "Same inputs")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.cli(*args, "c2", "--id", "c3")
+        self.assertEqual(self.cli(*args, "c2", "--id", "c3", "--by", "reviewer",
+                                  "--reason", "Same inputs")["status"], "replayed")
+
     def test_batch_topics_history_clock_replay_after_completion(self):
         initial = self.cli("entry", "get", self.task, "--history")
         first = point(topic="cache:容量[*]")
@@ -677,3 +698,105 @@ class CheckpointCliTests(TestCase):
         self.assertEqual([c["id"] for c in fixture["cases"]], list(mod.CASE_RUNNERS))
         with patch("sys.stderr", io.StringIO()):
             self.assertEqual(mod.main(["--output", str(fixture_path)]), 1)
+
+    def test_confirm_finish_readiness_tracker_search_punisher_and_integrity(self):
+        from contextlib import closing
+        import sqlite3
+        from richi import checkpoints, memory
+
+        store = test_tracker_cli.TrackerCliTests()
+        self.addCleanup(store.doCleanups)
+        store.setUp()
+        cli = store.invoke
+        project = ("--project", "a")
+        actor = ("--chat", "writer")
+        cli(*actor, "chat", "bind", "--current")
+        task = cli(*actor, "tracker", "add", "Investigate shard hashing", *project,
+                   "--outcome", "Select shard function", "--request-id", "add-t1")["task_id"]
+        exp = dict(id="experiment:hash-1", kind="experiment", title="Hash trial",
+                   summary="Measured SipHash.", project_ids=["a"], knowledge_state="confirmed",
+                   sources=[{"reference": "bench.log"}])
+        cli(*actor, "entry", "put", "--json", "-", payload=exp)
+
+        # 1. Upstream topic A and downstream topic B, then benign edit on experiment + replacement on A.
+        write = ("checkpoint", "put", task, *project, "--json", "-")
+        cli(*actor, *write, payload=point("a1", topic="hash-fn", status="accepted",
+                                          summary="Use SipHash-2-4.", why="Zero bucket skew.",
+                                          conditions={"hash": "siphash24"}, experiment="experiment:hash-1"))
+        cli(*actor, *write, payload=point("b1", topic="pool-workers", status="in_progress",
+                                          summary="Testing 64 workers.", why="Scale over SipHash.",
+                                          conditions={"workers": "64"}, depends_on=["a1"]))
+
+        # Tracker search finds the task by checkpoint topic, rationale, and condition=value.
+        for q in ("siphash24", "hash=siphash24", "Zero bucket skew", "workers=64"):
+            found = cli(*actor, "tracker", "list", *project, "--view", "tasks", "--query", q)
+            self.assertEqual([it["id"] for it in found["items"]], [task], q)
+        self.assertEqual(cli(*actor, "tracker", "list", "--project", "b", "--view", "tasks", "--query", "siphash24")["items"], [])
+
+        # Benign edit on experiment marks a1 (and transitively b1) as needs_recheck.
+        loaded_exp = cli(*actor, "entry", "get", "experiment:hash-1")
+        cli(*actor, "entry", "put", "--json", "-", payload=dict(
+            exp, summary="Measured SipHash (typo fixed).", expected_updated_at=loaded_exp["updated_at"]))
+        items = {p["topic"]: p for p in cli(*actor, "checkpoint", "list", task, *project)["items"]}
+        self.assertTrue(items["hash-fn"]["needs_recheck"])
+        self.assertTrue(items["pool-workers"]["needs_recheck"])
+
+        # Cannot confirm downstream b1 before upstream a1 is confirmed.
+        premature = cli(*actor, "checkpoint", "confirm", task, "b1", "--id", "b2", *project, ok=False)
+        self.assertIn("Confirm upstream dependency first", premature["error"])
+
+        # Confirm a1 -> a2 (and test idempotent replay of a2).
+        c_a2 = cli(*actor, "checkpoint", "confirm", task, "a1", "--id", "a2", *project,
+                   "--by", "reviewer", "--reason", "Editorial update only")
+        self.assertEqual(c_a2["status"], "created")
+        replay_a2 = cli(*actor, "checkpoint", "confirm", task, "a1", "--id", "a2", *project,
+                        "--by", "reviewer", "--reason", "Editorial update only")
+        self.assertEqual(replay_a2["status"], "replayed")
+
+        # Confirming stale non-head a1 with a new ID conflicts.
+        stale_conf = cli(*actor, "checkpoint", "confirm", task, "a1", "--id", "a3", *project, ok=False)
+        self.assertEqual(stale_conf["code"], "conflict")
+
+        # Confirm downstream b1 -> b2: upgrades depends_on from ["a1"] to ["a2"] and clears needs_recheck.
+        c_b2 = cli(*actor, "checkpoint", "confirm", task, "b1", "--id", "b2", *project)
+        self.assertEqual(c_b2["status"], "created")
+        refreshed = {p["topic"]: p for p in cli(*actor, "checkpoint", "list", task, *project)["items"]}
+        self.assertFalse(refreshed["hash-fn"]["needs_recheck"])
+        self.assertFalse(refreshed["pool-workers"]["needs_recheck"])
+        self.assertEqual(refreshed["pool-workers"]["depends_on"], ["a2"])
+        self.assertEqual(refreshed["hash-fn"]["reopen_reason"], "Editorial update only")
+
+        # 2. Finishing a task while b2 is still in_progress surfaces checkpoint_readiness AND punisher review finding.
+        plan = cli(*actor, "tracker", "plan", task, *project, "--request-id", "plan-t1")
+        claim = cli(*actor, "tracker", "claim", task, *project, "--revision", str(plan["revision"]), "--request-id", "claim-t1")
+        fin = cli(*actor, "tracker", "finish", task, *project, "--revision", str(claim["revision"]),
+                  "--claim-id", claim["claim_id"], "--result", "Done early", "--request-id", "fin-t1")
+        self.assertIn("checkpoint_readiness", fin)
+        self.assertFalse(fin["checkpoint_readiness"]["ready_to_close"])
+        self.assertEqual(fin["checkpoint_readiness"]["unfinished_topics"], ["pool-workers"])
+
+        pun = cli(*actor, "punisher", *project)
+        self.assertIn("finished_task_open_checkpoints", pun["finding_counts"])
+
+        stale = cli(*actor, "punisher", *project, "--as-of", "2099-01-01", "--stale-days", "7")
+        self.assertIn("stale_checkpoint", stale["finding_counts"])
+        self.assertNotIn("stale_checkpoint", cli(*actor, "punisher", "--project", "b",
+                                                  "--as-of", "2099-01-01")["finding_counts"])
+        self.assertEqual(cli(*actor, "storage", "stats")["task_checkpoints"],
+                         {"journals": 1, "topics": 2, "revisions": 4, "in_progress": 1})
+
+        # 3. Corrupting checkpoint metadata is caught by richi check, punisher, and checkpoints.validate_store.
+        from pathlib import Path
+        cli(*actor, "check")
+        db_path = Path(cli("workspace", "list")["workspaces"][0]["database"])
+        with closing(sqlite3.connect(db_path)) as raw_conn, raw_conn:
+            raw_conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)",
+                             ('checkpoint:v1:index:["a","' + task + '"]:head:ghost', "missing-pt"))
+        bad_check = cli(*actor, "check", ok=False)
+        self.assertIn("Corrupt checkpoint metadata", bad_check["error"])
+        bad_pun = cli(*actor, "punisher", *project)
+        self.assertEqual(bad_pun["health"]["status"], "error")
+        self.assertIn("corrupt_checkpoint_metadata", bad_pun["finding_counts"])
+        with closing(memory.connect(db_path, readonly=True)) as v_conn:
+            with self.assertRaisesRegex(memory.MemoryError, "Corrupt checkpoint metadata"):
+                checkpoints.validate_store(v_conn)

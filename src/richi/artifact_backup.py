@@ -222,6 +222,11 @@ def _validate_db(conn, store, api, expected_schema, layout_error, check_contents
         from . import artifact_shortlinks
 
         artifact_shortlinks.validate_links(conn, store)
+    from . import checkpoints
+    try:
+        checkpoints.validate_store(conn)
+    except api.MemoryError as exc:
+        raise ArtifactError(layout_error, str(exc)) from exc
 
 
 def backup(settings, conn, record, destination, api, max_chars):

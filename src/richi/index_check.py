@@ -506,21 +506,30 @@ def _check_annotation_index(conn, by_type, errors, search_index, *, base):
     ):
         errors.append("brief prefix index schema or triggers are incomplete")
         return "error"
-    families = (search_index.decision_cards.KEY_PREFIX + "*", search_index.measurements.KEY_PREFIX + "*")
+    family_sets = (search_index.ANNOTATION_FAMILIES, search_index.LEGACY_ANNOTATION_FAMILIES)
     events = (("INSERT", ("NEW.key",)), ("UPDATE OF key, value", ("OLD.key", "NEW.key")), ("DELETE", ("OLD.key",)))
-    for tname, (event, references) in zip(search_index.ANNOTATION_TRIGGERS, events):
-        cond = " OR ".join("{} GLOB '{}'".format(ref, pattern) for ref in references for pattern in families)
-        exp_sql = _norm_sql(
-            "CREATE TRIGGER {} AFTER {} ON metadata WHEN {} BEGIN DELETE FROM {} WHERE sidecar IN ({}); END".format(
-                tname, event, cond, search_index.ANNOTATIONS, ", ".join(references)
+    matched_family_set = False
+    for families in family_sets:
+        ok = True
+        for tname, (event, references) in zip(search_index.ANNOTATION_TRIGGERS, events):
+            cond = " OR ".join("{} GLOB '{}'".format(ref, pattern) for ref in references for pattern in families)
+            exp_sql = _norm_sql(
+                "CREATE TRIGGER {} AFTER {} ON metadata WHEN {} BEGIN DELETE FROM {} WHERE sidecar IN ({}); END".format(
+                    tname, event, cond, search_index.ANNOTATIONS, ", ".join(references)
+                )
             )
-        )
-        owner = conn.execute(
-            "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
-        ).fetchone()
-        if not owner or owner[0] != "metadata" or _norm_sql(owner[1]) != exp_sql:
-            errors.append("brief prefix index trigger {} is invalid or bound to the wrong table".format(tname))
-            return "error"
+            owner = conn.execute(
+                "SELECT tbl_name, sql FROM sqlite_master WHERE type='trigger' AND name=?", (tname,)
+            ).fetchone()
+            if not owner or owner[0] != "metadata" or _norm_sql(owner[1]) != exp_sql:
+                ok = False
+                break
+        if ok:
+            matched_family_set = True
+            break
+    if not matched_family_set:
+        errors.append("brief prefix index trigger is invalid or bound to the wrong table")
+        return "error"
     orphan = conn.execute(
         "SELECT 1 FROM " + search_index.ANNOTATIONS + " a LEFT JOIN metadata m ON m.key = a.sidecar "
         "WHERE m.key IS NULL LIMIT 1"

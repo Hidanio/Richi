@@ -204,8 +204,12 @@ def read(conn, project, view="overview", category="all", kind="", hypothesis="0"
             filters.append(key + " = :" + key)
             params[key] = value
     if query:
+        from . import checkpoints
         conn.create_function("project_fold", 1, str.casefold)
-        filters.append("instr(project_fold(title || ' ' || summary || ' ' || ref), :needle) > 0")
+        hits = checkpoints.matching_tasks(conn, project, query.casefold())
+        conn.create_function("project_cp_match", 1, lambda ref: ref.startswith("entry:") and (project, ref[6:]) in hits)
+        filters.append("(instr(project_fold(title || ' ' || summary || ' ' || ref), :needle) > 0 "
+                       "OR project_cp_match(ref))")
         params["needle"] = query.casefold()
     source = " FROM (" + _CATALOG + ") WHERE " + " AND ".join(filters)
     counts = dict.fromkeys(CATEGORIES, 0)

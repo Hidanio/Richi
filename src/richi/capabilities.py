@@ -74,6 +74,7 @@ COMMANDS = (
     ('checkpoint list', 'checkpoints', 'read', 'Read current task decisions and attempts, optionally with their history.', 'CHECKPOINTS.md'),
     ('checkpoint check', 'checkpoints', 'read', 'Compare proposed conditions with the latest checkpoint before a retry.', 'CHECKPOINTS.md'),
     ('checkpoint put', 'checkpoints', 'write', 'Append a sourced task checkpoint against the last known ID for its topic.', 'CHECKPOINTS.md'),
+    ('checkpoint confirm', 'checkpoints', 'write', 'Re-confirm a current checkpoint against updated evidence or upstream dependencies without resending its payload.', 'CHECKPOINTS.md'),
     ('checkpoint resume', 'checkpoints', 'read', 'Inspect interrupted or invalidated topics, surviving scratch files and continuation steps.', 'CHECKPOINTS.md'),
     ('checkpoint diff', 'checkpoints', 'read', 'Compare two checkpoint versions, conditions, measurements and sources.', 'CHECKPOINTS.md'),
     ('checkpoint impact', 'checkpoints', 'read', 'Trace dependent conclusions and project records affected by an erroneous or replaced checkpoint.', 'CHECKPOINTS.md'),

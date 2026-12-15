@@ -44,7 +44,9 @@ the Git working copy remains mutable during the read.
 
 ## Planning a change
 
-For an existing task, first look up the exact task ID or issue key in its
+If the task ID is unknown, search for a condition, a measurement or the reason
+an approach failed. The matching current checkpoint comes first in the preview.
+For a known task, first look up the exact task ID or issue key in its
 project. The task's `checkpoints` preview can show up to three current topics
 with their reasons. Follow `checkpoints.read_more` to read the full evidence
 and [check conditions before a retry](CHECKPOINTS.md). A tight budget can

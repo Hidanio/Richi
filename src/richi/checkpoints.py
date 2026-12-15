@@ -10,15 +10,15 @@ import re
 import shlex
 import time
 
+from .checkpoint_index import INDEX, POINTS, PREFIX, STATUSES, current_points, scope_key, validate_store
+from .entity_scope import entity_projects
 from .errors import MemoryError
 
-PREFIX = "checkpoint:v1:"
-POINTS = PREFIX + "point:"
-STATUSES = {"proposed", "accepted", "rejected", "in_progress", "done", "inconclusive", "invalid"}
 OPTIONAL_TEXT = {"next_step", "revisit_when", "reopen_reason"}
 FIELDS = OPTIONAL_TEXT | {"id", "base", "topic", "stage", "status", "summary", "why", "by",
                           "sources", "experiment", "cleanup_experiment", "conditions", "depends_on"}
 MAX_CHARS = 6000
+MAX_TASK_TOPICS = 1000
 LANGUAGES = ("en", "ru")
 _DIFF_SCALARS = ("topic", "stage", "status", "summary", "why", "by", "experiment",
                  "cleanup_experiment", "next_step", "revisit_when", "reopen_reason")
@@ -181,9 +181,9 @@ class _Journal:
         self.task_id = task_id
         _, self.task_revision, self.task_state = _entry(conn, project, task_id, "task")
         # Encode the tuple, since both fields may themselves contain ':'.
-        scope = json.dumps([project, task_id], separators=(",", ":")) + ":"
+        scope = scope_key(project, task_id)
         self.data = POINTS + scope
-        self.index = PREFIX + "index:" + scope
+        self.index = INDEX + scope
         self.cache = {}
         self.heads = {}
         self.heads_loaded = False
@@ -329,15 +329,10 @@ class _Journal:
         pending = [root_id]
         seen = set()
         collected = []
-        incomplete = False
         while pending:
             identity = pending.pop()
             if identity in seen:
                 continue
-            if len(seen) >= 512:
-                collected.append("dependency_check_incomplete")
-                incomplete = True
-                break
             seen.add(identity)
             point = self.get(identity)
             if identity != root_id and self.head(point["topic"]) != identity:
@@ -352,7 +347,7 @@ class _Journal:
             collected.extend(self._entry_reasons(identity))
             pending.extend(point.get("depends_on", ()))
         deduped = tuple(dict.fromkeys(collected))
-        if is_root_head and not incomplete:
+        if is_root_head:
             self.head_reasons[root_id] = deduped
         yield from deduped
 
@@ -367,7 +362,7 @@ class _Journal:
         return dict(point, current=self.head(point["topic"]) == identity,
                     needs_recheck=bool(reasons), recheck_reasons=sorted(reasons))
 
-    def append(self, point, api):
+    def append(self, point, api, *, confirmation=None):
         identity, topic = point["id"], point["topic"]
         old = self.find(identity)
         if old is not None:
@@ -379,6 +374,9 @@ class _Journal:
         if point["base"] != head:
             raise CheckpointConflict("Checkpoint conflict for {}. Read the current topic before updating "
                                      "(current base: {}).".format(topic, api.dumps(head)))
+        if head is None and _page(self.conn, self.index + "current:", 1, MAX_TASK_TOPICS - 1):
+            raise MemoryError("Task checkpoint topic limit reached ({} topics per project task). "
+                              "Existing topics can still be updated.".format(MAX_TASK_TOPICS))
         visited_deps = set()
         dep_stack = []
         for dependency in point.get("depends_on", ()):
@@ -386,7 +384,7 @@ class _Journal:
             if parent["topic"] == topic or self.head(parent["topic"]) != dependency:
                 raise MemoryError("Use base for the same topic and depend on current checkpoints of other topics")
             dep_stack.append(dependency)
-        while dep_stack and len(visited_deps) < 512:
+        while dep_stack:
             dep_id = dep_stack.pop()
             if dep_id in visited_deps:
                 continue
@@ -400,6 +398,8 @@ class _Journal:
         stamp = api.next_updated_at(self.get(previous[0])["created_at"] if previous else None)
         saved = dict(point, created_at=stamp, task_updated_at=self.task_revision,
                      evidence_revisions=_evidence(self.conn, self.project, point))
+        if confirmation is not None:
+            saved["confirmation"] = confirmation
         if head:
             self.conn.execute("DELETE FROM metadata WHERE key=?",
                               (self.index + "current:" + self.get(head)["created_at"],))
@@ -431,10 +431,106 @@ def has_any(conn, task_id, project):
 def put(conn, task_id, project, obj, api, settings=None):
     """Append one checkpoint under the write lock held by the command."""
     journal = _Journal(conn, task_id, project)
-    existing = None
-    if isinstance(obj, dict) and isinstance(obj.get("id"), str):
-        existing = journal.find(obj["id"])
+    existing = journal.find(obj["id"]) if isinstance(obj, dict) and isinstance(obj.get("id"), str) else None
     return journal.append(_validate(conn, project, obj, settings, api, existing=existing), api)
+
+
+def confirm(conn, task_id, project, checkpoint_id, *, new_id, by=None, reason=None, settings=None, api=None):
+    """Re-confirm a current topic checkpoint against updated live entries and upstream topic heads."""
+    api.identifier(checkpoint_id, "checkpoint")
+    api.identifier(new_id, "id")
+    if new_id == checkpoint_id:
+        raise MemoryError("Supply a new checkpoint --id distinct from the confirmed checkpoint")
+    if by is not None:
+        api.identifier(by, "by")
+    if reason is not None:
+        reason = api.string(reason, "reason")
+    journal = _Journal(conn, task_id, project)
+    confirmation = {"by": by, "reason": reason}
+    existing = journal.find(new_id)
+    if existing is not None:
+        if existing.get("base") == checkpoint_id and existing.get("confirmation") == confirmation:
+            return dict(id=new_id, topic=existing["topic"], base=checkpoint_id,
+                        status="replayed", created_at=existing["created_at"])
+        raise CheckpointConflict("Checkpoint ID already used with a different payload: " + new_id)
+    point = journal.get(checkpoint_id)
+    head = journal.head(point["topic"])
+    if head != checkpoint_id:
+        raise CheckpointConflict("Checkpoint conflict for {}. Read the current topic before confirming "
+                                 "(current base: {}).".format(point["topic"], api.dumps(head)))
+    if journal.task_state == "superseded":
+        raise MemoryError("Cannot confirm checkpoint on a superseded task: " + task_id)
+    if "experiment" in point and _entry(conn, project, point["experiment"], "experiment")[2] == "superseded":
+        raise MemoryError("Cannot confirm checkpoint with superseded experiment: " + point["experiment"])
+    for src in point["sources"]:
+        if src["reference"].startswith("entry:") and _entry(conn, project, src["reference"][6:])[2] == "superseded":
+            raise MemoryError("Cannot confirm checkpoint with superseded source entry: " + src["reference"][6:])
+    updated_deps = []
+    for dep_id in point.get("depends_on", ()):
+        dep_topic = journal.get(dep_id)["topic"]
+        dep_head = journal.head(dep_topic)
+        if not dep_head:
+            raise MemoryError("Upstream dependency topic has no current checkpoint: " + dep_topic)
+        dep_view = journal.view(dep_head)
+        if dep_view["status"] == "invalid":
+            raise MemoryError("Cannot confirm checkpoint while upstream dependency is invalid: " + dep_head)
+        if dep_view["needs_recheck"]:
+            raise MemoryError("Confirm upstream dependency first: " + dep_head)
+        if dep_head not in updated_deps:
+            updated_deps.append(dep_head)
+    candidate = {k: point[k] for k in FIELDS if k in point}
+    candidate.update(id=new_id, base=checkpoint_id, by=by if by is not None else point["by"])
+    if updated_deps:
+        candidate["depends_on"] = updated_deps
+    else:
+        candidate.pop("depends_on", None)
+    if reason is not None:
+        candidate["reopen_reason"] = reason
+    res = journal.append(_validate(conn, project, candidate, settings, api), api, confirmation=confirmation)
+    return dict(res, base=checkpoint_id)
+
+
+def search_fields(point):
+    """Yield human-facing searchable strings from a checkpoint payload."""
+    if not isinstance(point, dict):
+        return
+    for field in ("topic", "stage", "status", "summary", "why", "next_step", "revisit_when", "reopen_reason"):
+        val = point.get(field)
+        if isinstance(val, str) and val:
+            yield val
+    conds = point.get("conditions")
+    if isinstance(conds, dict):
+        for k, v in conds.items():
+            if isinstance(k, str) and isinstance(v, str):
+                yield from (k, v, k + "=" + v)
+    for src in point.get("sources") or ():
+        if isinstance(src, dict):
+            for row in src.get("measurements") or ():
+                if isinstance(row, dict):
+                    for mf in ("metric", "value", "unit", "sample"):
+                        if isinstance(row.get(mf), str) and row[mf]:
+                            yield row[mf]
+                    if isinstance(row.get("value"), str) and isinstance(row.get("unit"), str):
+                        yield row["value"] + row["unit"]
+
+
+def matching_tasks(conn, project, needle):
+    """Match one current decision at a time, keeping both parts of the task address."""
+    return {(pid, tid) for pid, tid, point in current_points(conn, project)
+            if needle in " ".join(search_fields(point)).casefold()}
+
+
+def readiness(conn, task_id, project):
+    """Return task closure readiness across current checkpoints, or None when none exist."""
+    journal = _Journal(conn, task_id, project)
+    if not journal.ids(True, None, 1, 0):
+        return None
+    journal.preload(history=False)
+    views = [journal.view(cid) for cid in journal.all_ids(history=False)]
+    unfinished = [p["topic"] for p in views if p["status"] in _UNFINISHED_STATUSES]
+    recheck = [p["topic"] for p in views if p["needs_recheck"]]
+    return {"topics": len(views), "ready_to_close": bool(views) and not unfinished and not recheck,
+            "unfinished_topics": unfinished, "needs_recheck_topics": recheck}
 
 
 def list_points(conn, task_id, project, *, history=False, topic=None, limit=20, offset=0, journal=None):
@@ -445,9 +541,15 @@ def list_points(conn, task_id, project, *, history=False, topic=None, limit=20, 
                 has_more=more, next_offset=offset + limit if more else None)
 
 
-def preview(conn, task_id, project, *, limit=3):
+def preview(conn, task_id, project, *, limit=3, preferred=None):
     """Keep decisions and reasons together, with an exact pointer to the full record."""
-    page = list_points(conn, task_id, project, limit=limit)
+    journal = _Journal(conn, task_id, project)
+    page = list_points(conn, task_id, project, limit=limit, journal=journal)
+    if preferred:
+        point = journal.view(preferred)
+        if point["current"]:
+            others = [p for p in page["items"] if p["id"] != preferred]
+            page["items"] = [point, *others[:limit - 1]]
     if not page["items"]:
         return None
     keys = ("id", "topic", "stage", "status", "summary", "why", "by", "created_at", "experiment",
@@ -458,13 +560,8 @@ def preview(conn, task_id, project, *, limit=3):
         source = point["sources"][0]
         item["source"] = {k: source[k] for k in ("reference", "locator", "revision", "sha256") if k in source}
         items.append(item)
-    return dict(
-        task=task_id,
-        project=project,
-        items=items,
-        has_more=page["has_more"],
-        read_more={"command": "checkpoint list", "task": task_id, "project": project},
-    )
+    return dict(task=task_id, project=project, items=items, has_more=page["has_more"],
+                read_more={"command": "checkpoint list", "task": task_id, "project": project})
 
 
 def _advice(point, proposed, changes):
@@ -511,12 +608,8 @@ def _suspected_key_drift(recorded, proposed, omitted, added):
             stem_match = len(nr) >= 3 and len(np) >= 3 and (nr == np or nr in np or np in nr)
             ratio = difflib.SequenceMatcher(None, nr or r_key.casefold(), np or p_key.casefold()).ratio()
             if stem_match or ratio >= 0.65:
-                drifts.append({
-                    "recorded_key": r_key,
-                    "proposed_key": p_key,
-                    "recorded_value": recorded[r_key],
-                    "proposed_value": proposed[p_key],
-                })
+                drifts.append({"recorded_key": r_key, "proposed_key": p_key,
+                               "recorded_value": recorded[r_key], "proposed_value": proposed[p_key]})
     return drifts
 
 
@@ -587,7 +680,7 @@ def _task_meta(conn, task_id, project):
 
 
 def _verify_source_db(conn, project, point, source, schema):
-    from . import artifact_objects as objects, artifact_shortlinks, artifact_workspace, artifacts, recall
+    from . import artifact_objects as objects, artifact_shortlinks, artifact_workspace, artifacts
     from .errors import ArtifactError
 
     ref = source["reference"]
@@ -652,7 +745,7 @@ def _verify_source_db(conn, project, point, source, schema):
             info.update(source_kind="entity", entity_id=entity_id, in_project=False, status="unavailable")
             return info
         ent_kind, ent_state = row
-        routable = ent_kind in {"artifact", "concept", "tool"} and project in recall.entity_projects(
+        routable = ent_kind in {"artifact", "concept", "tool"} and project in entity_projects(
             conn, ref, ent_kind, ["confirmed"]
         )
         status = "superseded" if ent_state == "superseded" else "verified"
@@ -906,18 +999,9 @@ def _decimal_delta(before_value, after_value):
 
 
 def _extract_measurements(point):
-    rows = []
-    for src in point.get("sources", ()):
-        for m in src.get("measurements", ()):
-            rows.append({
-                "metric": m["metric"],
-                "value": m["value"],
-                "unit": m["unit"],
-                "sample": m["sample"],
-                "reference": src["reference"],
-                "locator": src.get("locator"),
-            })
-    return rows
+    return [{"metric": m["metric"], "value": m["value"], "unit": m["unit"], "sample": m["sample"],
+             "reference": src["reference"], "locator": src.get("locator")}
+            for src in point.get("sources", ()) for m in src.get("measurements", ())]
 
 
 def _diff_measurements(before_point, after_point):
@@ -971,39 +1055,26 @@ def _diff_measurements(before_point, after_point):
     for b_idx, b_row in enumerate(before_rows):
         match_idx = paired_after_for_before.get(b_idx)
         if match_idx is None:
-            changes.append({
-                "change": "removed",
-                "metric": b_row["metric"],
-                "unit": b_row["unit"],
-                "before": {"value": b_row["value"], "sample": b_row["sample"], "reference": b_row["reference"]},
-                "after": None,
-                "delta": None,
-            })
+            changes.append({"change": "removed", "metric": b_row["metric"], "unit": b_row["unit"],
+                            "before": {"value": b_row["value"], "sample": b_row["sample"], "reference": b_row["reference"]},
+                            "after": None, "delta": None})
             continue
         a_row = after_rows[match_idx]
         if b_row["value"] == a_row["value"] and b_row["sample"] == a_row["sample"]:
             unchanged += 1
             continue
         changes.append({
-            "change": "changed",
-            "metric": a_row["metric"],
-            "unit": a_row["unit"],
+            "change": "changed", "metric": a_row["metric"], "unit": a_row["unit"],
             "before": {"value": b_row["value"], "sample": b_row["sample"], "reference": b_row["reference"]},
             "after": {"value": a_row["value"], "sample": a_row["sample"], "reference": a_row["reference"]},
             "delta": _decimal_delta(b_row["value"], a_row["value"]),
         })
 
     for a_idx, a_row in enumerate(after_rows):
-        if a_idx in used_after:
-            continue
-        changes.append({
-            "change": "added",
-            "metric": a_row["metric"],
-            "unit": a_row["unit"],
-            "before": None,
-            "after": {"value": a_row["value"], "sample": a_row["sample"], "reference": a_row["reference"]},
-            "delta": None,
-        })
+        if a_idx not in used_after:
+            changes.append({"change": "added", "metric": a_row["metric"], "unit": a_row["unit"], "before": None,
+                            "after": {"value": a_row["value"], "sample": a_row["sample"], "reference": a_row["reference"]},
+                            "delta": None})
     return changes, unchanged
 
 
@@ -1112,12 +1183,8 @@ def _artifact_keys_overlap(left, right):
 
 def _matching_references(conn, target_refs, candidate_refs, store, schema):
     target_set = set(target_refs)
-    target_artifacts = [
-        parsed for parsed in (_parse_artifact_ref(conn, ref, store, schema) for ref in target_set)
-        if parsed is not None
-    ]
-    matched = []
-    seen = set()
+    target_artifacts = [p for p in (_parse_artifact_ref(conn, ref, store, schema) for ref in target_set) if p is not None]
+    matched, seen = [], set()
     for ref in candidate_refs:
         if not isinstance(ref, str) or ref in seen:
             continue
@@ -1133,7 +1200,7 @@ def _matching_references(conn, target_refs, candidate_refs, store, schema):
 
 
 def _related_project_records(conn, project, task_id, target, limit=25):
-    from . import artifact_shortlinks, artifact_workspace, recall
+    from . import artifact_shortlinks, artifact_workspace
 
     schema = conn.execute("PRAGMA user_version").fetchone()[0]
     store = artifact_workspace.metadata(conn, "artifact_store_uuid") if schema >= 6 else None
@@ -1165,14 +1232,8 @@ def _related_project_records(conn, project, task_id, target, limit=25):
         key = (ref, relation)
         if key not in seen:
             seen.add(key)
-            found.append({
-                "ref": ref,
-                "kind": kind,
-                "title": title,
-                "knowledge_state": state,
-                "relation": relation,
-                "in_project": in_project,
-            })
+            found.append({"ref": ref, "kind": kind, "title": title, "knowledge_state": state,
+                          "relation": relation, "in_project": in_project})
 
     if all_entry_refs or artifact_refs:
         needles = set()
@@ -1194,11 +1255,9 @@ def _related_project_records(conn, project, task_id, target, limit=25):
                     needles.add(short_ver)
 
         needle_list = sorted(n for n in needles if n)
-        sql = (
-            "SELECT e.id, e.kind, e.title, e.knowledge_state, e.sources "
-            "FROM entry_projects p JOIN entries e ON e.id=p.entry_id "
-            "WHERE p.project_id=? AND e.id<>? AND e.knowledge_state<>'superseded' AND e.sources<>'[]'"
-        )
+        sql = ("SELECT e.id, e.kind, e.title, e.knowledge_state, e.sources "
+               "FROM entry_projects p JOIN entries e ON e.id=p.entry_id "
+               "WHERE p.project_id=? AND e.id<>? AND e.knowledge_state<>'superseded' AND e.sources<>'[]'")
         params = [project, task_id]
         if 1 <= len(needle_list) <= 200:
             sql += " AND (" + " OR ".join("instr(e.sources, ?)>0" for _ in needle_list) + ")"
@@ -1248,10 +1307,10 @@ def _related_project_records(conn, project, task_id, target, limit=25):
                         continue
                     ent_kind, ent_title, ent_state = row
                     if ent_kind in {"artifact", "concept", "tool"}:
-                        scoped_all = recall.entity_projects(conn, peer, ent_kind, ["confirmed", "hypothesis"])
+                        scoped_all = entity_projects(conn, peer, ent_kind, ["confirmed", "hypothesis"])
                         if project not in scoped_all:
                             continue
-                        routable = project in recall.entity_projects(conn, peer, ent_kind, ["confirmed"])
+                        routable = project in entity_projects(conn, peer, ent_kind, ["confirmed"])
                     else:
                         linked = conn.execute(
                             "SELECT 1 FROM graph_edges WHERE knowledge_state<>'superseded' "
@@ -1399,13 +1458,8 @@ def impact(conn, task_id, project, checkpoint_id, *, journal=None):
         head_id = journal.head(view["topic"])
         topic_migrated = not view["current"] and head_id not in affected_ids and head_id not in target_lineage
         active_risk = view["current"] and view["status"] in {"accepted", "done", "in_progress", "proposed"}
-        affected.append({
-            "checkpoint": view,
-            "distance": len(chain) - 1,
-            "chain": chain,
-            "active_risk": active_risk,
-            "topic_migrated": topic_migrated,
-        })
+        affected.append({"checkpoint": view, "distance": len(chain) - 1, "chain": chain,
+                         "active_risk": active_risk, "topic_migrated": topic_migrated})
     affected.sort(key=lambda row: (not row["checkpoint"]["current"], row["distance"], row["checkpoint"]["topic"]))
 
     topic_replacements = []
@@ -1437,12 +1491,8 @@ def impact(conn, task_id, project, checkpoint_id, *, journal=None):
         needs_review = bool(shared and erroneous) or (
             target["current"] and target["status"] == "invalid" and card["decision"]["status"] == "accepted"
         )
-        card_impact = {
-            "decision_status": card["decision"]["status"],
-            "question": card["question"],
-            "shared_references": shared,
-            "needs_review": needs_review,
-        }
+        card_impact = {"decision_status": card["decision"]["status"], "question": card["question"],
+                       "shared_references": shared, "needs_review": needs_review}
 
     related, related_omitted = _related_project_records(conn, project, task_id, target)
     affected_current = [row for row in affected if row["checkpoint"]["current"]]
@@ -1451,36 +1501,23 @@ def impact(conn, task_id, project, checkpoint_id, *, journal=None):
     target_head = all_views.get(journal.head(target["topic"]))
 
     return {
-        "task": task_id,
-        "project": project,
-        "target": target,
+        "task": task_id, "project": project, "target": target,
         "mode": "erroneous_or_stale" if erroneous_state else "what_if",
-        "topic_replacements": topic_replacements,
-        "affected_checkpoints": affected,
-        "counts": {
-            "total_affected": len(affected),
-            "current_affected": len(affected_current),
-            "active_risk": sum(1 for row in affected if row["active_risk"]),
-            "migrated_historical": sum(1 for row in affected if row["topic_migrated"]),
-            "related_records": len(related),
-        },
+        "topic_replacements": topic_replacements, "affected_checkpoints": affected,
+        "counts": {"total_affected": len(affected), "current_affected": len(affected_current),
+                   "active_risk": sum(1 for row in affected if row["active_risk"]),
+                   "migrated_historical": sum(1 for row in affected if row["topic_migrated"]),
+                   "related_records": len(related)},
         "remediation_order": _topological_topics(target, target_head, affected, all_views),
-        "task_decision_card": card_impact,
-        "related_records": related,
-        "related_records_omitted": related_omitted,
+        "task_decision_card": card_impact, "related_records": related, "related_records_omitted": related_omitted,
     }
 
 
 def _ru_plural(count, one, few, many):
     rem100 = abs(count) % 100
-    rem10 = rem100 % 10
     if 11 <= rem100 <= 19:
         return many
-    if rem10 == 1:
-        return one
-    if 2 <= rem10 <= 4:
-        return few
-    return many
+    return one if rem100 % 10 == 1 else few if 2 <= rem100 % 10 <= 4 else many
 
 
 def _md_inline(value):
@@ -1521,34 +1558,24 @@ def _render_report_markdown(data, lang):
     ]
     if ru:
         lead = "Задача {} в проекте {} содержит {} {} ({} {}).".format(
-            _md_code(task["id"]),
-            _md_code(data["project"]),
-            counts["topics"],
-            _ru_plural(counts["topics"], "тему", "темы", "тем"),
-            counts["revisions"],
-            _ru_plural(counts["revisions"], "запись в журнале", "записи в журнале", "записей в журнале"),
-        )
-        if data["ready_to_close"]:
-            verdict = "Все текущие выводы согласованы со своими источниками; незавершённых и требующих перепроверки тем нет."
-        else:
-            verdict = ("Отчёт содержит открытые или требующие перепроверки выводы "
-                       "(требуют перепроверки: {}, не завершены: {}). Проверьте их перед закрытием задачи.").format(
-                           counts["needs_recheck"], counts["unfinished_topics"])
+            _md_code(task["id"]), _md_code(data["project"]),
+            counts["topics"], _ru_plural(counts["topics"], "тему", "темы", "тем"),
+            counts["revisions"], _ru_plural(counts["revisions"], "запись в журнале", "записи в журнале", "записей в журнале"))
+        verdict = ("Все текущие выводы согласованы со своими источниками; незавершённых и требующих перепроверки тем нет."
+                   if data["ready_to_close"] else
+                   ("Отчёт содержит открытые или требующие перепроверки выводы "
+                    "(требуют перепроверки: {}, не завершены: {}). Проверьте их перед закрытием задачи.").format(
+                        counts["needs_recheck"], counts["unfinished_topics"]))
     else:
         lead = "Task {} in project {} records {} {} across {} {}.".format(
-            _md_code(task["id"]),
-            _md_code(data["project"]),
-            counts["topics"],
-            "topic" if counts["topics"] == 1 else "topics",
-            counts["revisions"],
-            "checkpoint" if counts["revisions"] == 1 else "checkpoints",
-        )
-        if data["ready_to_close"]:
-            verdict = "All current topic conclusions match their pinned evidence, with no unfinished or invalidated topics."
-        else:
-            verdict = ("Some topics remain unfinished or require rechecking "
-                       "(needs_recheck: {}, unfinished: {}). Resolve them before treating this report as final.").format(
-                           counts["needs_recheck"], counts["unfinished_topics"])
+            _md_code(task["id"]), _md_code(data["project"]),
+            counts["topics"], "topic" if counts["topics"] == 1 else "topics",
+            counts["revisions"], "checkpoint" if counts["revisions"] == 1 else "checkpoints")
+        verdict = ("All current topic conclusions match their pinned evidence, with no unfinished or invalidated topics."
+                   if data["ready_to_close"] else
+                   ("Some topics remain unfinished or require rechecking "
+                    "(needs_recheck: {}, unfinished: {}). Resolve them before treating this report as final.").format(
+                        counts["needs_recheck"], counts["unfinished_topics"]))
     lines.extend([lead + " " + verdict, ""])
 
     if task.get("decision_card"):
@@ -1622,21 +1649,16 @@ def _render_report_markdown(data, lang):
                     _md_inline(res.get("reopen_reason") or res["summary"])))
         if data.get("rejected_and_failed_omitted"):
             omitted_n = data["rejected_and_failed_omitted"]
-            lines.append("")
-            lines.append("_{}_".format(
+            lines.extend(["", "_{}_".format(
                 "Скрыто более ранних исторических попыток: {} (доступны через richi checkpoint list --history).".format(omitted_n)
-                if ru else
-                "{} earlier historical failed attempts omitted (read via richi checkpoint list --history).".format(omitted_n)
-            ))
+                if ru else "{} earlier historical failed attempts omitted (read via richi checkpoint list --history).".format(omitted_n))])
         lines.append("")
 
     if data["measurements"]:
         lines.append("## {}".format("Сводная таблица измерений" if ru else "Consolidated measurements"))
         lines.append("")
-        if ru:
-            lines.append("| Метрика | Значение | Выборка | Тема и точка | Источник |")
-        else:
-            lines.append("| Metric | Value | Sample | Topic & checkpoint | Source |")
+        lines.append("| Метрика | Значение | Выборка | Тема и точка | Источник |" if ru
+                     else "| Metric | Value | Sample | Topic & checkpoint | Source |")
         lines.append("|---|---|---|---|---|")
         for row in data["measurements"]:
             src = row.get("short_uri") or row["reference"]
@@ -1644,22 +1666,12 @@ def _render_report_markdown(data, lang):
                 src = "{} ({})".format(src, row["locator"])
             state_note = "" if row["current"] else (" [история]" if ru else " [historical]")
             lines.append("| {} | {} | {} | {} ({}){} | {} |".format(
-                _md_cell(row["metric"]),
-                _md_cell(row["value"] + " " + row["unit"]),
-                _md_cell(row["sample"]),
-                _md_cell(row["topic"]),
-                _md_code(row["checkpoint_id"]).replace("|", "\\|"),
-                state_note,
-                _md_cell(src),
-            ))
+                _md_cell(row["metric"]), _md_cell(row["value"] + " " + row["unit"]), _md_cell(row["sample"]),
+                _md_cell(row["topic"]), _md_code(row["checkpoint_id"]).replace("|", "\\|"), state_note, _md_cell(src)))
         if data.get("measurements_omitted"):
             omitted_m = data["measurements_omitted"]
-            lines.append("")
-            lines.append("_{}_".format(
-                "Скрыто более ранних исторических измерений: {}.".format(omitted_m)
-                if ru else
-                "{} earlier historical measurements omitted.".format(omitted_m)
-            ))
+            lines.extend(["", "_{}_".format("Скрыто более ранних исторических измерений: {}.".format(omitted_m) if ru
+                                            else "{} earlier historical measurements omitted.".format(omitted_m))])
         lines.append("")
 
     if data["open_items"]:
@@ -1683,27 +1695,15 @@ def _render_report_markdown(data, lang):
         lines.append("")
         for idx, src in enumerate(data["sources"], 1):
             label = src.get("short_uri") or src["reference"]
-            extra = []
-            if src.get("short_uri"):
-                extra.append(_md_inline(src["reference"]))
-            if src.get("label"):
-                extra.append(_md_inline(src["label"]))
-            if src.get("locator"):
-                extra.append(_md_inline(src["locator"]))
-            if src.get("revision"):
-                extra.append(_md_inline(src["revision"]))
+            extra = [_md_inline(src[k]) for k in ("reference", "label", "locator", "revision")
+                     if src.get(k) and (k != "reference" or src.get("short_uri"))]
             if src.get("sha256"):
                 extra.append("sha256:" + src["sha256"][:16])
-            suffix = " — " + " · ".join(extra) if extra else ""
-            lines.append("{}. {}{}".format(idx, _md_code(label), suffix))
+            lines.append("{}. {}{}".format(idx, _md_code(label), " — " + " · ".join(extra) if extra else ""))
         if data.get("sources_omitted"):
             omitted_s = data["sources_omitted"]
-            lines.append("")
-            lines.append("_{}_".format(
-                "Скрыто более ранних исторических источников: {}.".format(omitted_s)
-                if ru else
-                "{} earlier historical sources omitted.".format(omitted_s)
-            ))
+            lines.extend(["", "_{}_".format("Скрыто более ранних исторических источников: {}.".format(omitted_s) if ru
+                                            else "{} earlier historical sources omitted.".format(omitted_s))])
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -1829,30 +1829,23 @@ def report(conn, task_id, project, *, language=None, journal=None):
     lang = language or _detect_language([task_meta["title"], *(p["summary"] for p in current_decorated),
                                          *(p["why"] for p in current_decorated)])
     counts = {
-        "topics": len(current_decorated),
-        "revisions": len(all_decorated),
+        "topics": len(current_decorated), "revisions": len(all_decorated),
         "accepted": sum(1 for p in current_decorated if p["status"] == "accepted"),
         "done": sum(1 for p in current_decorated if p["status"] == "done"),
         "rejected": sum(1 for p in all_decorated if p["status"] == "rejected"),
         "invalid": sum(1 for p in all_decorated if p["status"] == "invalid"),
         "inconclusive": sum(1 for p in all_decorated if p["status"] == "inconclusive"),
-        "unfinished_topics": unfinished_topics,
-        "needs_recheck": recheck_topics,
-        "measurements": len(all_measurements),
-        "sources": len(dedup_sources),
+        "unfinished_topics": unfinished_topics, "needs_recheck": recheck_topics,
+        "measurements": len(all_measurements), "sources": len(dedup_sources),
     }
-
     rejected_and_failed, failed_omitted = _bound_rows(
-        all_failed, lambda r: r["checkpoint"]["current"], _REPORT_FAILED_LIMIT
-    )
+        all_failed, lambda r: r["checkpoint"]["current"], _REPORT_FAILED_LIMIT)
     measurements, measurements_omitted = _bound_rows(
-        all_measurements, lambda r: r["current"], _REPORT_HISTORY_ROWS_LIMIT
-    )
+        all_measurements, lambda r: r["current"], _REPORT_HISTORY_ROWS_LIMIT)
     bibliography, sources_omitted = _bound_rows(
         dedup_sources,
         lambda s: (s["reference"], s.get("locator"), s.get("revision"), s.get("sha256")) in current_src_keys,
-        _REPORT_HISTORY_ROWS_LIMIT,
-    )
+        _REPORT_HISTORY_ROWS_LIMIT)
 
     payload = {
         "task": {"id": task_meta["id"], "title": task_meta["title"], "work_state": task_meta["work_state"],
@@ -1873,15 +1866,9 @@ def _managed_workspace_paths(settings):
     from .errors import ArtifactError
 
     db = settings.database
-    blocked = [
-        db,
-        *(Path(str(db) + s) for s in ("-wal", "-shm", "-journal")),
-        db.parent / "artifacts",
-        workspace.registry_path(),
-        workspace.guard_path(settings),
-        workspace.guard_path(settings).with_suffix(".inventory.lock"),
-        workspace.journal_path(settings),
-    ]
+    blocked = [db, *(Path(str(db) + s) for s in ("-wal", "-shm", "-journal")), db.parent / "artifacts",
+               workspace.registry_path(), workspace.guard_path(settings),
+               workspace.guard_path(settings).with_suffix(".inventory.lock"), workspace.journal_path(settings)]
     if getattr(settings, "data_dir", None) is not None:
         blocked.append(Path(settings.data_dir) / "artifacts")
     if getattr(settings, "config_file", None) is not None:
@@ -1930,11 +1917,7 @@ def write_report(output_path, payload, settings=None):
             same_db_dir = os.path.samefile(resolved.parent, db.parent)
         except OSError:
             same_db_dir = resolved.parent == db.parent
-        if same_db_dir and (
-            folded_name == folded_db
-            or folded_name.startswith(folded_db + "-")
-            or folded_name.startswith(folded_db + ".")
-        ):
+        if same_db_dir and (folded_name == folded_db or folded_name.startswith((folded_db + "-", folded_db + "."))):
             raise MemoryError("Refusing to write report over workspace database files")
         try:
             if artifact_paths.intersects_managed(resolved, _managed_workspace_paths(settings)):
@@ -1970,6 +1953,9 @@ def run(conn, args, checked_project, items, settings, api, *, defer_post=False):
         api.identifier(args.topic, "topic")
     if args.action == "put":
         return {"results": [put(conn, args.task, project, item, api, settings) for item in items]}
+    if args.action == "confirm":
+        return confirm(conn, args.task, project, args.checkpoint, new_id=args.id,
+                       by=args.by, reason=args.reason, settings=settings, api=api)
     if args.action == "list":
         return list_points(conn, args.task, project, history=args.history, topic=args.topic,
                            limit=args.limit, offset=args.offset)

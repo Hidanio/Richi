@@ -264,11 +264,12 @@ def add_checkpoint_commands(commands, bounded):
     listing = actions.add_parser("list", help="Read the current checkpoint for each topic, newest first")
     check = actions.add_parser("check", help="Compare proposed conditions with the latest checkpoint for a topic")
     put = actions.add_parser("put", help="Append a task checkpoint with its reason and evidence")
+    confirm = actions.add_parser("confirm", help="Re-confirm a current checkpoint against updated entries or dependencies")
     resume = actions.add_parser("resume", help="Inspect interrupted topics, surviving scratch files and continuation steps")
     diff = actions.add_parser("diff", help="Compare two checkpoint versions, conditions, measurements and sources")
     impact = actions.add_parser("impact", help="Trace dependent conclusions and project records affected by a checkpoint")
     report = actions.add_parser("report", help="Assemble a sourced task decision and measurement report")
-    for action in (listing, check, put, resume, diff, impact, report):
+    for action in (listing, check, put, confirm, resume, diff, impact, report):
         action.add_argument("task", metavar="TASK", help="Exact task entry ID, for example task:EXAMPLE-17")
         action.add_argument("--project", help="Registered project ID (required unless --project-path selects it)")
     listing.add_argument("--history", action="store_true", help="Include earlier checkpoints for each topic")
@@ -280,6 +281,10 @@ def add_checkpoint_commands(commands, bounded):
     check.add_argument("--condition", metavar="KEY=VALUE", action="append", default=[],
                        help="Proposed condition, repeated once per key for the complete comparison")
     put.add_argument("--json", required=True, metavar="FILE")
+    confirm.add_argument("checkpoint", metavar="CHECKPOINT", help="Exact current checkpoint ID to confirm")
+    confirm.add_argument("--id", required=True, metavar="NEW_ID", help="New checkpoint ID for the confirmed revision")
+    confirm.add_argument("--by", help="Author identifier for the confirmation (default: previous checkpoint author)")
+    confirm.add_argument("--reason", help="Optional note explaining why the conclusion still holds")
     resume.add_argument("--topic", help="Inspect and prepare continuation for one exact topic")
     diff.add_argument("before", metavar="BEFORE", help="Baseline checkpoint ID within this task and project")
     diff.add_argument("after", metavar="AFTER", help="Target checkpoint ID within this task and project")

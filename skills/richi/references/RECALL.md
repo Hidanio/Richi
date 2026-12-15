@@ -76,7 +76,9 @@ A word with a digit that is not a key matches as a whole token: `sha256` does no
 
 ## What the output means
 
-An exact task ID or issue key can bring up a `checkpoints` preview on the task
+Search for a rejected approach by topic, condition, rationale or measurement.
+A `checkpoint` match puts the best matching current topic first. Historical
+queries exclude live checkpoints. An exact task or issue ID also opens the preview on the task
 card. For tasks shared across projects, select one with `--project` or
 `--project-path`. The preview is limited to that project and up to three current
 topics. `has_more` signals omitted topics. Follow `checkpoints.read_more` to

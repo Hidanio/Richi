@@ -263,6 +263,7 @@ const words={
   checkpointDiffSame:['Различий в полях, условиях, замерах и источниках нет.','No differences in fields, conditions, measurements or sources.'],
   checkpointImpact:['Последствия решения','Decision impact'],checkpointImpactTitle:['Анализ последствий решения','Decision impact analysis'],
   checkpointImpactNone:['Зависимых выводов и связанных записей проекта не найдено.','No dependent conclusions or related project records found.'],
+  checkpointFinishWarning:['Открытых тем или решений для перепроверки — {n}. Проверьте их перед завершением задачи.','Review the {n} open or stale decision topics before finishing this task.'],
   checkpointRepairOrder:['Порядок пересмотра тем','Upstream-first topic repair order'],
   checkpointChain:['Цепочка зависимости','Dependency chain'],checkpointActiveRisk:['Действующий вывод опирается на это решение','Active conclusion relies on this decision'],
   checkpointTopicMigrated:['Тема уже перешла на новую версию без этой зависимости','Topic already moved to a newer revision without this dependency'],
@@ -781,6 +782,12 @@ function openTransition(intent,item){
   $('finish-experiments').replaceChildren();
   if(finish){
     $('experiment-hint').textContent=t('experimentHint');
+    const cpCheckParams=new URLSearchParams({ref:'entry:'+intent.task_id,project:intent.project,checkpoints:'current'});
+    jsonRequest('/api/tracker/card?'+cpCheckParams).then(cardPayload=>{
+      if(transitionIntent!==intent)return;
+      const count=cardPayload?.checkpoints?.resumable_count;
+      if(count>0)$('transition-warning').textContent=t('checkpointFinishWarning').replace('{n}',String(count));
+    }).catch(()=>{});
     jsonRequest('/api/sanitizer/experiments?project='+encodeURIComponent(intent.project)).then(payload=>{
       if(transitionIntent!==intent)return;
       for(const experiment of payload.experiments){
@@ -1085,9 +1092,9 @@ function renderCheckpointResumePanel(resume,task,scope,closeLink){
       copyTextButton('checkpointCopyPrompt',()=>resume.continuation.prompt),
       copyTextButton('checkpointCopyCommands',()=>cmdText)
     );
-    const scnParams=new URLSearchParams({for_task:task});
+    const scnParams=new URLSearchParams({for_task:task,scenario:'engineering-research'});
     if(scope)scnParams.set('project',scope);
-    actions.append(link(t('checkpointStartScenario'),'/\#scenarios?'+scnParams));
+    actions.append(link(t('checkpointStartScenario'),'/#scenarios?'+scnParams));
     panel.append(promptPre,cmdPre,actions);
   }
   return panel;
@@ -1288,7 +1295,7 @@ function checkpointSection(record,page){
           summary:'Describe tested hypothesis',why:'Why this direction is being tested',
           conditions:{example:'1'},next_step:'Measure outcome',sources:[{reference:'entry:'+record.native_id}]},null,2)+"\nEOF";
       emptyActions.append(copyTextButton('checkpointCopyTemplate',()=>templateCmd));
-      const scnParams=new URLSearchParams({for_task:record.native_id});
+      const scnParams=new URLSearchParams({for_task:record.native_id,scenario:'engineering-research'});
       if(page.project)scnParams.set('project',page.project);
       emptyActions.append(link(t('checkpointStartScenario'),'/#scenarios?'+scnParams));
       section.append(emptyActions);
