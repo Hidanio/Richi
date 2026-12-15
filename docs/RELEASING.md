@@ -19,6 +19,20 @@ a draft, which is invisible to the updater; inspect or remove that draft before
 retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
 
+The newest selected source also runs the candidate's updater a second time
+with the same wheel and a pinned standalone Python archive. This checks both
+release environments and the original launcher, then checks another scheduled
+run and offline rollback where compatible. To repeat with a local copy of the
+matching archive, pass `--python-archive PATH` to `tests/update_matrix_e2e.py`.
+The updater checks its size and digest even for a local copy.
+
+To change Python, verify each upstream asset's GitHub attestation against
+`astral-sh/python-build-standalone`. Update the build ID, version, byte count,
+SHA-256 and unpacked tree digest in `launcher/richi_launcher/managed_runtime.py`.
+Rebuild the installer and run the matrix on both architectures before rollout.
+Keep the protocol-1 wheel compatible with the original Python until legacy
+installations have another supported upgrade path.
+
 Do not publish an empty release with GitHub's **New release** button while the
 workflow is running: the updater can see it before the manifest and wheel exist,
 and the final `gh release create` step expects to create the release itself.

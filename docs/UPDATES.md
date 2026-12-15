@@ -69,8 +69,8 @@ on the next installation attempt.
 
 Keep the original Python available until `update check` reports a path in
 `installation.managed_python`. The console, agent hooks and scheduler keep
-their existing paths. Offline rollback still checks schema and agent
-compatibility. Both releases use the same Python, so rollback cannot repair
+their existing paths. Offline rollback follows the [schema rules](#schema-support)
+and agent compatibility checks below. Both releases use the same Python, so rollback cannot repair
 damage to the interpreter itself. A failed transfer leaves the prior pair
 selected. A later update or cleanup reconciles interrupted file changes.
 The scheduler can finish confirming a switch only for the exact generation
@@ -167,8 +167,10 @@ Activation and rollback refuse to remove supported schemas, including a rollback
 from support for 1/2/3 to 1/2. This conservative check does not open workspace
 databases and applies even when no database has been migrated. A bootstrap
 installed by 1.1.0 or later also checks before handing rollback to the previous
-manager, using recorded metadata even if the current package is damaged;
-installations that started on 1.0.x keep their original bootstrap, which does not.
+manager, using recorded metadata even if the current package is damaged.
+The original 1.0.x bootstrap lacks this check. A switch from another Python
+minor version to 3.15 installs a new bootstrap with the check. Installations
+already on 3.15 keep their original bootstrap.
 Rollback between generations with compatible schema support remains available. A
 refusal reports that package rollback does not roll back databases; select a
 compatible release.

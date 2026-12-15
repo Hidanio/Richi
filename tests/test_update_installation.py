@@ -464,6 +464,24 @@ class InstallationTests(unittest.TestCase):
                 for descriptor in bootstrap.lease_fds():
                     os.close(descriptor)
 
+    def test_first_rollback_after_interrupted_switch_selects_old_seed_site(self):
+        current = self.apply("0.2.0")["current"]
+        (Path(current["site"]) / "richi_launcher/cli.py").unlink()
+        interrupted = dict(self.ctx, site=str(self.prefix / "lib/python3.15/site-packages"))
+        with patch.object(bootstrap, "context", return_value=interrupted), \
+                patch.object(sys, "prefix", str(self.prefix)), patch.dict(os.environ), \
+                patch.object(bootstrap.os, "execve", side_effect=RuntimeError("captured")) as execute:
+            try:
+                with self.assertRaisesRegex(RuntimeError, "captured"):
+                    bootstrap.main(["update", "rollback"])
+                command = execute.call_args.args[1]
+                self.assertIn("sys.path.insert", command[4])
+                self.assertEqual(command[5:], [str(self.site), "update", "rollback"])
+                self.assertEqual(os.environ[bootstrap.GENERATION_ENV], "seed")
+            finally:
+                for descriptor in bootstrap.lease_fds():
+                    os.close(descriptor)
+
     def test_bootstrap_recovery_accepts_chat_prefix_without_reading_registry(self):
         self.assertTrue(bootstrap._rollback_requested(["update", "rollback"]))
         self.assertTrue(bootstrap._rollback_requested(["--chat", "missing", "update", "rollback"]))
@@ -516,10 +534,12 @@ class InstallationTests(unittest.TestCase):
     def test_busy_seed_and_revoked_consent_do_not_publish_either_candidate(self):
         with self.transition():
             before = self.state()
+            locks = set((self.root / "leases").iterdir())
             with open(before["seed_bootstrap"], "rb") as anchor:
                 import fcntl
                 fcntl.flock(anchor, fcntl.LOCK_SH)
                 self.assertEqual(self.apply("0.4.0")["status"], "busy")
+            self.assertEqual(set((self.root / "leases").iterdir()), locks)
             @contextmanager
             def denied():
                 yield False

@@ -397,6 +397,8 @@ def _activate(ctx, state, action, *, switch=None):
         # The seed lease protects running legacy processes. Release it before
         # collection takes the same lease to prune the retired seed.
         with switch if switch is not None else nullcontext([]) as changes:
+            if switch is not None:
+                _register_leases(ctx, [state["current"], state["previous"]])
             operations = agent_setup.activation_operations(ctx, state)
             changes.extend(operations)
             transaction = setup_files.begin(ctx, changes, generation=state["current"]) if changes else None
@@ -536,8 +538,9 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             with guard as allowed:
                 if not allowed:
                     return dict(_summary(ctx, state), status="cancelled")
-                _register_leases(ctx, candidates)
-                if migrate:
+                if not migrate:
+                    _register_leases(ctx, candidates)
+                else:
                     state = dict(state, generations=dict(state["generations"]), managed_python=str(interpreter))
                     state["generations"][previous] = backup
                 state["generations"][generation] = record

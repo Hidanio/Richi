@@ -287,10 +287,16 @@ def main(argv=None):
         os.environ[LEASE_ENV] = str(fd)
         os.environ[ROOT_ENV] = ctx["root"]
         os.environ[GENERATION_ENV] = generation
-        if Path(record["prefix"]) != Path(sys.prefix).resolve():
+        # Before the pointer commit, a cross-minor switch can leave the
+        # original prefix running the new interpreter with only a trampoline.
+        # Rollback must load the selected seed's launcher and its own anchor.
+        seed_site = generation == "seed" and record["site"] != ctx["site"]
+        if seed_site or Path(record["prefix"]) != Path(sys.prefix).resolve():
             python = str(Path(record["prefix"]) / "bin" / "python")
-            code = "import sys; from richi_launcher.cli import main; sys.exit(main(sys.argv[1:]))"
-            os.execve(python, [python, "-I", "-B", "-c", code, *argv], dict(os.environ))
+            prelude = "sys.path.insert(0, sys.argv.pop(1)); " if seed_site else ""
+            code = "import sys; " + prelude + "from richi_launcher.cli import main; sys.exit(main(sys.argv[1:]))"
+            site = [record["site"]] if seed_site else []
+            os.execve(python, [python, "-I", "-B", "-c", code, *site, *argv], dict(os.environ))
         from richi_launcher.cli import main as launch
         return launch(argv)
     except (InstallationError, OSError) as exc:

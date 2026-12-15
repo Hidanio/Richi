@@ -651,6 +651,19 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(auto_update.run()["status"], "updated")
             installation.apply_release.assert_called_once()
 
+    def test_interrupted_runtime_download_retries_current_wheel(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True):
+            with patch.object(installation, "apply_release", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    auto_update.run()
+            self.assertTrue(self.state()["in_progress"]["python_transfer"])
+            self.assertEqual(auto_update.run()["status"], "interrupted_check")
+            self.assertIsNone(self.state()["quarantine"])
+            self.due()
+            self.assertEqual(auto_update.run()["status"], "updated")
+
     def test_crash_after_verified_activation_recovers_without_reinstalling(self):
         auto_update.enable(auto_install=True)
         self.pending()

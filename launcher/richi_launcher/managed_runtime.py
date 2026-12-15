@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -71,8 +72,12 @@ def expected(ctx):
     return None
 
 
+def asset_url(build):
+    return _SOURCE + build.replace("+", "%2B") + "-install_only_stripped.tar.gz"
+
+
 def _download(path, build, pin):
-    url = _SOURCE + build.replace("+", "%2B") + "-install_only_stripped.tar.gz"
+    url = asset_url(build)
     digest = hashlib.sha256()
     with path.open("xb") as output:
         def write(block):
@@ -113,7 +118,7 @@ def _unpack(archive, root):
         path.symlink_to(link)
 
 
-def _tree_digest(root):
+def _tree_digest(root, caches=None):
     """Verify cached files and aliases again before executing a staged build."""
     digest = hashlib.sha256()
     for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
@@ -124,8 +129,12 @@ def _tree_digest(root):
             value = "link " + os.readlink(path)
         elif stat.S_ISREG(mode):
             # Creating a venv can populate the base interpreter's bytecode cache.
-            if path.parent.name == "__pycache__" and path.suffix == ".pyc":
-                continue
+            if path.parent.name == "__pycache__":
+                match = re.fullmatch(r"(.+)\.cpython-315(?:\.opt-\d+)?\.pyc", path.name)
+                if match and (path.parent.parent / (match[1] + ".py")).is_file():
+                    if caches is not None:
+                        caches.append(path)
+                    continue
             value = "file " + hashlib.sha256(path.read_bytes()).hexdigest()
         else:
             raise ConfigError("Unexpected file in managed Python runtime")
@@ -134,9 +143,13 @@ def _tree_digest(root):
 
 
 def _verify(root, pin):
-    if root.is_symlink() or not root.is_dir() or _tree_digest(root) != pin.tree:
+    caches = []
+    if root.is_symlink() or not root.is_dir() or _tree_digest(root, caches) != pin.tree:
         raise ConfigError("Managed Python files do not match the pinned build")
-    # Ignore bytecode left by previous staging attempts when probing the build.
+    # These are disposable caches of the verified private distribution. Clear
+    # them before the probe and venv children can read an unchecked .pyc.
+    for path in caches:
+        path.unlink(missing_ok=True)
     probe = ("import ensurepip, platform, sqlite3, ssl, sys, venv; "
              "print(platform.python_version(), sys.base_prefix)")
     with tempfile.TemporaryDirectory(dir=root.parent) as empty:

@@ -40,6 +40,17 @@ def _check_distribution(prefix, anchor, version):
             _check(row[1:] == ["sha256=" + digest, str(len(data))], "modified " + row[0])
     _check(not expected, "incomplete pip record")
     for dist in site.iterdir():
+        if dist.name == "distutils-precedence.pth":
+            # ensurepip on older Python versions installs this setuptools hook.
+            records = list(site.glob("setuptools-*.dist-info/RECORD"))
+            _check(len(records) == 1, "unknown setuptools startup file")
+            data = _read(dist)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+            _check([dist.name, "sha256=" + digest, str(len(data))] in
+                   csv.reader(_read(records[0]).decode().splitlines()), "edited setuptools startup file")
+        elif (dist.name.endswith((".pth", ".start")) or
+              dist.name.partition(".")[0] in {"sitecustomize", "usercustomize"}):
+            raise ConfigError("Customized Python startup in the original environment")
         if dist.name.endswith((".dist-info", ".egg-info")) and dist != info:
             _check(dist.name.partition("-")[0] in {"pip", "setuptools", "wheel"}, "shared installation")
 

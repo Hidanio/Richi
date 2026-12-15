@@ -114,7 +114,11 @@ def install(args):
                 update_args = [console, "update", "apply"]
                 if args.version:
                     update_args += ["--version", args.version]
-                _run(update_args)
+                update = json.loads(_run(update_args))
+                if update.get("status") not in {"updated", "already_current"}:
+                    raise ConfigError("Update did not complete: " + str(update.get("status")) + ". Retry installation")
+                if args.version and (update.get("current") or {}).get("version") != args.version:
+                    raise ConfigError("Requested version is not active. Retry installation")
             else:
                 manifest = releases.validate_manifest(releases._json(Path(args.manifest).read_bytes()))
                 releases.verify_wheel(Path(args.wheel), manifest)

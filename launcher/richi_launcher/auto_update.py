@@ -408,9 +408,9 @@ def _recovery(ctx, pending):
                     _write(ctx, "auto-pause.json", {"format_version": 1, "reason": "installation_changed",
                            "time": _now(), "generation": current.get("generation")})
                     outcome = "superseded"
-                elif pending.get("target_generation"):
-                    # Staging and checks had passed. A file journal was rolled
-                    # back above, so another attempt can safely start afresh.
+                elif pending.get("target_generation") or pending.get("python_transfer") is True:
+                    # No candidate failed validation. Either the interpreter
+                    # transfer stopped or we reconciled a prepared activation.
                     outcome = "interrupted_check"
                 else:
                     outcome = "interrupted_candidate" if pending["phase"] == "applying" else "interrupted_check"
@@ -483,9 +483,10 @@ def run():
         if releases.version_tuple(version) < releases.version_tuple(current["version"]):
             return _finish(ctx, pending, "older_release", version=version)
         checksum = release["manifest"]["wheel"]["sha256"]
+        from . import runtime_transition
+        switching = config["auto_install"] and runtime_transition.pending(local)
         if version == current["version"] and checksum == current.get("wheel_sha256"):
-            from . import runtime_transition
-            if not config["auto_install"] or not runtime_transition.pending(local):
+            if not switching:
                 return _finish(ctx, pending, "up_to_date", version=version)
         if not config["auto_install"]:
             assessment = installation.assess_release(release["manifest"], current)
@@ -504,6 +505,8 @@ def run():
                 active = state.get("in_progress")
                 if active and active.get("attempt_id") == pending["attempt_id"]:
                     pending.update(phase="applying", version=version, wheel_sha256=checksum)
+                    if switching:
+                        pending["python_transfer"] = True
                     state["in_progress"] = pending
                     _write(ctx, "auto-state.json", state)
         if blocked:

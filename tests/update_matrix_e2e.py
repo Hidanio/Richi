@@ -27,7 +27,9 @@ scripts leave them alone.
 
 Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--list]
 DIST holds the candidate's wheel and its richi-release.json; install that wheel in
-the running Python first. Needs the git tags (a full clone) and the `build`
+the running Python first. The newest selected source also runs a second automatic
+update with the pinned Python archive (downloaded once or supplied locally by
+--python-archive). Needs the git tags (a full clone) and the `build`
 package; building a tag fetches its build backend.
 """
 import argparse
@@ -53,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from cli_environment import cli_environment, synthetic_port  # noqa: E402
 import test_update_e2e  # noqa: E402
-from richi_launcher import maps  # noqa: E402
+from richi_launcher import managed_runtime, maps  # noqa: E402
 
 # v1.0.0 was tagged from code reporting 0.1.0; its validation failed, nothing was published.
 FIRST_PUBLISHED = (1, 0, 1)
@@ -575,7 +577,94 @@ def rollback_with_new_agents(source, candidate, home):
     home.assert_map(home.map)
 
 
-def automatic(source, candidate, home):
+def matrix_runner():
+    """Keep wheel-only tests isolated from runtime downloads, including future tags."""
+    entry = "    raise SystemExit(bootstrap.main(sys.argv[2:]))"
+    setup = """
+    import importlib.util
+    if importlib.util.find_spec("richi_launcher.managed_runtime") is not None:
+        from richi_launcher import managed_runtime
+        managed_runtime._transfer = transfer
+        if not responses.pop("exercise_runtime", False):
+            managed_runtime.target = lambda: None
+"""
+    runner = test_update_e2e._OFFLINE_COMMAND
+    assert runner.count(entry) == 1
+    return runner.replace(entry, setup + entry)
+
+
+def runtime_archive(work, supplied):
+    build = managed_runtime.target()
+    if build is None:
+        if supplied is not None:
+            raise ValueError("This platform has no pinned Richi runtime")
+        return None
+    if supplied is None:
+        supplied = work / "python.tar.gz"
+        pin = managed_runtime._PINS[build[len(managed_runtime._PREFIX):]]
+        managed_runtime._download(supplied, build, pin)
+    return {managed_runtime.asset_url(build): str(supplied.resolve(strict=True))}
+
+
+def switch_runtime(source, candidate, home, installation, archive):
+    """Offer the identical wheel again. The installed candidate now runs its own updater."""
+    root = Path(installation["root"])
+    assert root.is_relative_to(home.root) and not installation.get("managed_python")
+    expected = managed_runtime.expected(installation)
+    assert expected is not None and home.python.resolve(strict=True) != expected
+    feed = home.root / "runtime-responses.json"
+    responses = {**json.loads(source.feed.read_text()), **json.loads(candidate.feed.read_text()),
+                 **archive, "exercise_runtime": True}
+    feed.write_text(json.dumps(responses))
+
+    def tick():
+        # Advance only this synthetic installation's scheduler deadline.
+        path = root / "auto-state.json"
+        state = json.loads(path.read_text())
+        assert state["in_progress"] is None
+        path.write_text(json.dumps(dict(state, next_due=0)))
+        command = [home.python, "-I", "-B", home.runner, feed, "update", "auto", "run"]
+        return json.loads(run(command, home.env).stdout)
+
+    before = store_files(home.store)
+    first = tick()
+    assert first["status"] == "updated" and first["version"] == candidate.version, first
+    state = json.loads((root / "state.json").read_text())
+    assert state["managed_python"] == str(expected)
+    assert state["current"] != installation["current"]["generation"]
+    prefixes = [home.python.parent.parent]
+    for key, release in (("current", candidate), ("previous", source)):
+        record = state["generations"][state[key]]
+        assert record["version"] == release.version
+        assert record["wheel_sha256"] == json.loads(release.manifest.read_text())["wheel"]["sha256"]
+        prefixes.append(Path(record["prefix"]))
+    for prefix in prefixes:
+        python = prefix / "bin/python"
+        assert python.resolve(strict=True) == expected
+        probe = "import sys, platform; print(platform.python_version(), sys.base_prefix)"
+        output = run([python, "-I", "-B", "-c", probe], home.env).stdout.strip()
+        assert output == managed_runtime.VERSION + " " + str(expected.parent.parent), output
+    assert run([home.python, "-I", "-B", "-m", "richi", "--version"], home.env).stdout.strip() == home.version()
+    home.activated(candidate, before)
+    # A repeat must need neither the Python archive nor another installation.
+    feed.write_text(json.dumps({**json.loads(candidate.feed.read_text()), "exercise_runtime": True}))
+    repeated = tick()
+    assert repeated["status"] == "up_to_date", repeated
+    assert json.loads((root / "state.json").read_text()) == state
+    # An existing 3.15 seed retains its original bootstrap. Only 1.0.1
+    # allowed an unchecked rollback. A new bootstrap always checks schemas.
+    probe = "import richi_bootstrap; print(richi_bootstrap.__file__)"
+    anchor = run([home.python, "-I", "-B", "-c", probe], home.env).stdout.strip()
+    retained = anchor == state["seed_bootstrap"]
+    if set(candidate.schemas).issubset(source.schemas) or (retained and rollback_allowed(source, candidate)):
+        home.rollback(source)
+        home.rollback(candidate)
+    else:
+        assert_schema_rollback_refused(source, candidate, home)
+    assert store_files(home.store) == before
+
+
+def automatic(source, candidate, home, *, archive=None):
     prepare(home, source)
     before = store_files(home.store)
     enabled = json.loads(home.update(candidate, "auto", "enable", "--install").stdout)
@@ -587,6 +676,8 @@ def automatic(source, candidate, home):
     assert home.json("update", "auto", "run")["status"] == "not_due"
     status = json.loads(home.update(candidate, "auto", "status").stdout)
     assert status["enabled"] and status["auto_install"] and status["status"] == "enabled", status
+    if archive:
+        switch_runtime(source, candidate, home, status["installation"], archive)
     home.stop_map()
 
 
@@ -643,6 +734,7 @@ def main(argv=None):
     parser.add_argument("--from", dest="only", action="append", metavar="TAG",
                         help="Run only this source release (repeatable); skips the chained path")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
+    parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="richi-update-matrix-") as directory:
         work = Path(directory).resolve()
@@ -656,7 +748,7 @@ def main(argv=None):
         unknown = sorted(set(args.only or []) - set(tags))
         if unknown:
             parser.error("Not a source for {}: {} (sources: {})".format(candidate.version, " ".join(unknown), " ".join(tags)))
-        (work / "offline.py").write_text(test_update_e2e._OFFLINE_COMMAND)
+        (work / "offline.py").write_text(matrix_runner())
         selected = [tag for tag in tags if not args.only or tag in args.only]
         sources = {}
         for tag in selected:
@@ -665,8 +757,13 @@ def main(argv=None):
             print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
         runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
                 for tag in selected]
-        runs += [("automatic " + tag, "auto-" + tag, sources[tag], partial(automatic, sources[tag], candidate))
-                 for tag in selected]
+        archive = runtime_archive(work, args.python_archive)
+        latest = max(selected, key=version_key)
+        for tag in selected:
+            fixture = archive if tag == latest else None
+            label = "automatic " + tag + (" with private Python" if fixture else "")
+            runs.append((label, "auto-" + tag, sources[tag],
+                         partial(automatic, sources[tag], candidate, archive=fixture)))
         legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
         if b"\nname: richi\n" in candidate.skill:
             # Keep the latest published source for each actual rollback outcome.

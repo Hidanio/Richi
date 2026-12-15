@@ -39,6 +39,7 @@ class RuntimeTests(unittest.TestCase):
         self.payload = _archive([
             ("python/bin/python3", tarfile.SYMTYPE, "python3.15"),
             ("python/bin/python3.15", tarfile.REGTYPE, b"synthetic executable"),
+            ("python/lib/module.py", tarfile.REGTYPE, b"pass"),
         ])
         file_hash = hashlib.sha256(b"synthetic executable").hexdigest()
         tree = hashlib.sha256(("bin/python3\0link python3.15\0bin/python3.15\0file "
@@ -81,6 +82,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.resolve(self.ctx), self.python)
         self._transfer_mock.assert_called_once()
         self.assertEqual(self.run_mock.call_count, 2)
+        self.assertFalse((cache / "module.cpython-315.pyc").exists())
+
+    def test_unrelated_files_in_cache_are_not_deleted(self):
+        runtime.resolve(self.ctx)
+        cache = self.python.parent.parent / "lib/__pycache__"
+        cache.mkdir()
+        extra = cache / "other.cpython-315.pyc"
+        extra.write_bytes(b"unknown")
+        with self.assertRaisesRegex(ConfigError, "pinned build"):
+            runtime.resolve(self.ctx)
+        self.assertEqual(extra.read_bytes(), b"unknown")
+        self.run_mock.assert_called_once()
 
     def test_cache_damage_detected_before_reuse(self):
         runtime.resolve(self.ctx)

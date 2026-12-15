@@ -138,6 +138,28 @@ class SeedSwitchTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), data + b"# edit")
                 path.write_bytes(data)
 
+    def test_only_the_recorded_setuptools_startup_hook_is_allowed(self):
+        self.seed()
+        site = self.anchor.parent
+        for name in ("shared.pth", "local.start", "sitecustomize.py", "usercustomize.py", "sitecustomize"):
+            with self.subTest(name=name):
+                path = site / name
+                path.write_bytes(b"custom")
+                self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+                with self.assertRaises(ConfigError):
+                    self.plan()
+                self.assertEqual(path.read_bytes(), b"custom")
+                path.unlink()
+        hook = site / "distutils-precedence.pth"
+        hook.write_bytes(b"fixture")
+        info = site / "setuptools-79.0.dist-info"
+        info.mkdir()
+        digest = base64.urlsafe_b64encode(hashlib.sha256(hook.read_bytes()).digest()).decode().rstrip("=")
+        (info / "RECORD").write_text(f"{hook.name},sha256={digest},7\n")
+        self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+        hook.write_bytes(b"changed")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+
     def test_foreign_alias_and_occupied_destination_are_preserved(self):
         self.seed()
         alias = self.bin / "python3.15"

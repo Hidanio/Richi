@@ -80,6 +80,20 @@ class FirstInstallFailureTests(unittest.TestCase):
             confirm.assert_not_called()
         self.assertFalse(self.prefix.exists())
 
+    def test_repeated_pinned_install_requires_the_requested_active_release(self):
+        self.prefix.mkdir()
+        self.args.version = "1.5.2"
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        for outcome in ({"status": "busy"}, {"status": "updated", "current": {"version": "1.5.1"}}):
+            with self.subTest(outcome=outcome), patch.object(installer, "_run", return_value=json.dumps(outcome)) as run:
+                with self.assertRaisesRegex(ConfigError, "Retry installation"):
+                    self.run_install()
+                run.assert_called_once()
+        ok = {"status": "already_current", "current": {"version": self.args.version}}
+        with patch.object(installer, "_run", side_effect=[json.dumps(ok), "{}"]):
+            self.assertEqual(self.run_install()["status"], "configured")
+
     def test_online_install_uses_private_python_and_bundled_pip(self):
         manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
         private = self.home / "managed/bin/python3.15"
