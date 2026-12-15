@@ -267,9 +267,13 @@ class StorageMarkdownTests(unittest.TestCase):
           const previous=fetch, source={path:'README.md',uri:v1+'/README.md'}, dest=v2+'/metrics.json';
           const ok=data=>({ok:true,status:200,json:async()=>data});
           const saved='2026-12-05T07:00:00Z', newer='2026-12-05T08:00:00Z';
-          let saveTag, loadContent, scenario;
+          let saveTag, loadContent, scenario, finishVersions;
           globalThis.fetch=async (url,init)=>{
             const {pathname,searchParams:q}=new URL(url,'http://localhost'), uri=q.get('uri');
+            if(pathname==='/api/artifacts/show'&&q.get('section')==='versions'&&scenario==='refresh'){
+              scenario='refreshing';
+              await new Promise(resolve=>{finishVersions=resolve;});
+            }
             if(pathname==='/api/artifacts/show'&&!q.has('section')){
               const row=await (await previous(url,init)).json();
               if(uri===v1) return ok({...row,files:[source],entry_path:source.path});
@@ -313,6 +317,20 @@ class StorageMarkdownTests(unittest.TestCase):
             await new Promise(setImmediate);
             assert.equal(recordedPosts.at(-1).body.expected_updated_at,scenario==='newer'?newer:saved);
           }
+          // Starting the save after a refresh began must not lose the confirmed edit either.
+          await RichiStorage.activate(location.hash=origin+'&detail=tasks');
+          scenario='refresh';
+          const refreshing=RichiStorage.refresh();
+          await new Promise(setImmediate);
+          await submit('confirmed-tag');
+          saveTag();
+          await new Promise(setImmediate);
+          assert.ok(mount.textContent.includes('confirmed-tag'));
+          finishVersions();
+          await refreshing;
+          await submit('after-refresh');
+          await new Promise(setImmediate);
+          assert.equal(recordedPosts.at(-1).body.expected_updated_at,saved);
         """)
 
     def test_markdown_ambiguous_table_shows_every_source_cell_and_warning(self):

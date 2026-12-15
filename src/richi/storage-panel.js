@@ -1308,9 +1308,9 @@
     }
   }
 
-  // A manifest can arrive before a tag save and become visible only after
-  // the file is checked. Keep just the writes that overlapped the read.
-  const pendingTagWrites = new Set();
+  // A refreshed card or a linked file can still be loading when a tag
+  // change is confirmed. Keep the receipts only for the overlapping read.
+  const tagReceipts = new WeakMap();
 
   function applyTagReceipt(card, { saved, expected }) {
     if (card && saved && card.artifact_id === saved.artifact_id && card.updated_at === expected) {
@@ -1320,7 +1320,8 @@
   }
 
   async function readVersionSelection(uri, project, signal, current) {
-    const tagWrites = [...pendingTagWrites];
+    const tagWrites = [];
+    tagReceipts.set(signal, tagWrites);
     const initial = await apiGet('/api/artifacts/show', { uri, project, limit: 200 }, signal);
     if (!current()) return;
     if (initial.file || initial.has_more) {
@@ -1373,6 +1374,8 @@
       return openUriInternal(initial.version_uri, { preferredFilePath: path, exactFile: true, selection });
     } catch (err) {
       if (current() && err.name !== 'AbortError') setToast('Не удалось открыть ссылку: ' + err.message, true);
+    } finally {
+      tagReceipts.delete(ctrl.signal);
     }
   }
 
@@ -1482,6 +1485,8 @@
       state.mobileDetailOpen = false;
       const hint = failedOpen ? ' Для повтора нажмите «Обновить».' : '';
       setToast(`Не удалось открыть артефакт: ${err.message}${hint}`, true);
+    } finally {
+      tagReceipts.delete(ctrl.signal);
     }
   }
 
@@ -2244,8 +2249,7 @@
     const submittedInput = addList.length ? state.tagDrafts.get(card.artifact_id) : null;
     // A new selection can still be loading while the old card is visible.
     const navigation = activationSeq;
-    const write = { expected: card.updated_at };
-    pendingTagWrites.add(write);
+    const expected = card.updated_at;
     const sameCard = () => navigation === activationSeq && state.showData?.artifact_id === card.artifact_id;
     try {
       const saved = await apiPost('/api/artifacts/tag', {
@@ -2253,7 +2257,7 @@
         project: (state.project && card.projects?.includes(state.project) ? state.project : card.projects?.[0]) || null,
         add: addList,
         remove: removeList,
-        expected_updated_at: write.expected,
+        expected_updated_at: expected,
       });
       if (state.tagDrafts.get(card.artifact_id) === submittedInput) state.tagDrafts.delete(card.artifact_id);
       // A relative file link shares the same card. Apply the server's receipt
@@ -2261,7 +2265,8 @@
       const complete = saved.artifact_id === card.artifact_id && saved.updated_at &&
         Array.isArray(saved.tags) && !saved.tags_truncated;
       if (complete) {
-        write.saved = saved;
+        const write = { saved, expected };
+        tagReceipts.get(detailController?.signal)?.push(write);
         applyTagReceipt(state.showData?.card, write);
       }
       await Promise.all([
@@ -2277,8 +2282,6 @@
       } else {
         setToast(err.message, true);
       }
-    } finally {
-      pendingTagWrites.delete(write);
     }
   }
 
