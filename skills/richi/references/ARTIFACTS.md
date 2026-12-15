@@ -86,6 +86,8 @@ The viewer supports headings, emphasis, lists, quotes, code, tables and links. T
 
 Storage recognizes the standard English and Russian checkpoint reports by their document structure. It preserves literal values in the generated measurement table and source list. If you edit the structure or publish only an excerpt, surround paths and formulas with backticks to keep their punctuation visible.
 
+If a current decision summary starts with code, wrap the example in triple backticks. The Markdown export trims leading whitespace from the summary. Without fences the first line can lose its indentation, and link syntax in the example can become an active link.
+
 Exported open steps put the summary, rationale and signature on one line. A dash inside any of them can look like a field separator. When the signature boundary is ambiguous, Storage shows that part literally to keep names and file paths intact. Open **Final report** on the task card to see each field with its original formatting.
 
 Leave a blank line before the next paragraph or table. Inside a table, a plain line without pipes counts as a one-cell row and a row of dashes such as `| - | - |` counts as data. Keep the leading pipe in this example. Without it, `- | -` starts a list. If rows have different numbers of cells, the viewer shows the original table with a warning. Escape a pipe inside a cell as `\|`.

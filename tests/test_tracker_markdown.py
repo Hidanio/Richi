@@ -55,6 +55,7 @@ assert.equal(find(intro,'A').length,0);
 const markdown='# Report\r\n\r\n- **Decision**\n- [Evidence](ra:1234567890abcdef)\n\n'+
   '| Metric | Value |\n|---|---|\n| p95 | 230 ms |\n\n<img src=x> [bad](javascript:alert(1))\n';
 const report={task:{title:'**raw** title'},ready_to_close:true,markdown};
+data={...card,checkpoint_cli:'richi --workspace sandbox'};
 let copied;
 const navigator={clipboard:{writeText:async value=>{copied=value}}},setTimeout=fn=>fn();
 for(language of ['ru','en']){
@@ -74,7 +75,8 @@ for(language of ['ru','en']){
   await copy('checkpointCopyMarkdown');
   assert.equal(copied,markdown);
   await copy('checkpointCopyCommands');
-  assert.match(copied,/^richi checkpoint report /);
+  assert.match(copied,/^richi --workspace sandbox checkpoint report /);
+  assert.match(copied,/\nrichi --workspace sandbox artifact put /);
   assert.ok(copied.includes('**raw** title'));
   assert.equal(copied,find(panel,'PRE').at(-1).textContent);
 }

@@ -1042,21 +1042,20 @@ def _task_command(command, task_id, *options):
     return ["richi", "checkpoint", command, *args]
 
 
-def _build_continuation(task_meta, project, items, settled, lang, *, past=(), past_truncated=False):
+def _build_continuation(task_meta, project, items, settled, lang, *, past=(), past_truncated=False, store=()):
     task_id = task_meta["id"]
     scope = _option("--project", project)
-    commands = [
-        shlex.join(["richi", "entry", "get", *(["--"] if task_id.startswith("-") else []), task_id]),
-        shlex.join(_task_command("list", task_id, *scope)),
-    ]
-    seen_cmds = set(commands)
+    commands = []
+    seen_cmds = set()
 
     def add_cmd(argv):
-        cmd = shlex.join(argv)
+        cmd = shlex.join([argv[0], *store, *argv[1:]])
         if cmd not in seen_cmds:
             seen_cmds.add(cmd)
             commands.append(cmd)
 
+    add_cmd(["richi", "entry", "get", *(["--"] if task_id.startswith("-") else []), task_id])
+    add_cmd(_task_command("list", task_id, *scope))
     for item in items:
         point = item["checkpoint"]
         selection = [*scope, *_option("--topic", point["topic"])]
@@ -1231,7 +1230,7 @@ def _verify_resume_sources(state, settings):
     return rows.values()
 
 
-def finish_resume(state, settings=None):
+def finish_resume(state, settings=None, *, store=()):
     """Complete filesystem checks outside SQLite locks before recommending a recovery step."""
     from . import cleanup
 
@@ -1280,7 +1279,7 @@ def finish_resume(state, settings=None):
         "resumable_count": len(items), "settled_count": len(settled),
         "items": items, "settled": settled_brief,
         "past_attempts": state["past_attempts"], "past_attempts_truncated": state["past_attempts_truncated"],
-        "continuation": _build_continuation(task_meta, project, items, settled, lang,
+        "continuation": _build_continuation(task_meta, project, items, settled, lang, store=store,
                                             past=state["past_attempts"], past_truncated=state["past_attempts_truncated"]),
     }
 

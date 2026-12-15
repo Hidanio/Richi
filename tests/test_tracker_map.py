@@ -128,6 +128,19 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         return result["items"]
 
+    def test_checkpoint_terminal_commands_pin_the_store_even_when_the_cli_uses_another(self):
+        for store in (["--workspace", "sandbox"],
+                      ["--config", "/path with spaces/it's here", "--db", "/tmp/example $db"]):
+            self.start_server(store=store, workspace="sandbox")
+            status, card = self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=alpha&checkpoint_resume=1")
+            self.assertEqual(status, 200)
+            self.assertEqual(shlex.split(card["checkpoint_cli"]), ["richi", *store])
+            continuation = card["checkpoints"]["resume"]["continuation"]
+            self.assertTrue(continuation["commands"])
+            for cmd in continuation["commands"]:
+                self.assertEqual(shlex.split(cmd)[:1 + len(store)], ["richi", *store])
+            self.assertNotIn(store[0], continuation["prompt"])
+
     def test_decisions_are_read_only_scoped_and_paginated_separately_from_board_history(self):
         point = dict(topic="cache", stage="trial", status="rejected", by="agent", summary="Skip cache",
                      why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3", "measurements": [

@@ -219,7 +219,7 @@ const impact={target:origin,affected_checkpoints:[],related_records:[{ref:'entry
 let line=checkpointSection({native_id:'a'},mainPage);
 document.getElementById=id=>line.querySelectorAll('button').find(b=>b.id===id)||line.querySelectorAll('div').find(d=>d.id===id);
 draw=()=>{line=checkpointSection({native_id:'a'},data.checkpoints)};
-replies.push(respond({checkpoints:{impact}}));
+replies.push(respond({...card,checkpoints:{...mainPage,impact}}));
 line.querySelector('.path-point').click();
 await turn();
 const folds=()=>line.querySelectorAll('details');
@@ -435,6 +435,7 @@ const richPage={
     markdown:'# Report\n<b>literal</b>'
   }
 };
+data={...card,checkpoint_cli:'richi --workspace sandbox'};
 const renderedPanels=checkpointSection(record,richPage);
 const panelText=parts(renderedPanels).join(' ');
 assert.ok(!panelText.includes('hide-me')&&!panelText.includes('[object Object]'));
@@ -467,15 +468,15 @@ copy.after=el=>{fallback=el;};
 Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});
 await copy.click();
 assert.equal(copy.textContent,'checkpointCopyManual');
-assert.equal(fallback.textContent.split('\n')[0],"richi checkpoint put --project='-demo' --json - -- '-trial' <<'EOF'");
+assert.equal(fallback.textContent.split('\n')[0],"richi --workspace sandbox checkpoint put --project='-demo' --json - -- '-trial' <<'EOF'");
 assert.ok(fallback.textContent.includes('entry:-trial'));
-const command=parts(dottedReport).find(v=>v.startsWith('richi checkpoint report '));
-assert.ok(command.includes('--expected-sha256 '+'a'.repeat(64)+' --output ./svc-api-prod-a-report-1111-aaaa.md -- a &&\nrichi artifact put ./svc-api-prod-a-report-1111-aaaa.md'));
+const command=parts(dottedReport).find(v=>v.startsWith('richi --workspace sandbox checkpoint report '));
+assert.ok(command.includes('--expected-sha256 '+'a'.repeat(64)+' --output ./svc-api-prod-a-report-1111-aaaa.md -- a &&\nrichi --workspace sandbox artifact put ./svc-api-prod-a-report-1111-aaaa.md'));
 assert.ok(command.endsWith('--request-id svc-api-prod-a-report-1111-aaaa'));
 const shell=require('node:child_process');
 // A pre-existing file makes report fail. Even if the file is readable, publication must not run.
-const run=shell.spawnSync('/bin/sh',['-c','richi() { echo "$1"; return 1; }\n'+command],{encoding:'utf8'});
-assert.equal(run.status,1);assert.equal(run.stdout,'checkpoint\n');
+const run=shell.spawnSync('/bin/sh',['-c','richi() { echo "$1 $2 $3"; return 1; }\n'+command],{encoding:'utf8'});
+assert.equal(run.status,1);assert.equal(run.stdout,'--workspace sandbox checkpoint\n');
 const changed=renderCheckpointDiffPanel({before:{id:'a'},after:{id:'b'},identical:true,validity_changes:{
   current:{before:false,after:true},needs_recheck:{before:true,after:false},
   recheck_reasons:{added:[],removed:['entry_changed:trial']}}},label=>node('a',label),node('a'));

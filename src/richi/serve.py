@@ -1254,6 +1254,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                                         config_required, catalog=True, tool_id=tool_id)
                 else:
                     status, payload = _run_graph_request(database, flags, runtime, config_file, workspace, config_required)
+                    return self.send_data(status, payload, extra_headers=(("X-Richi-Store-Id", map_access.store_id(database)),))
                 return self.send_data(status, payload)
             finally:
                 request_lock.release()

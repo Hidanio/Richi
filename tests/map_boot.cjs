@@ -144,8 +144,12 @@ async function checkTaskDecisionPreview() {
     assert.equal(query.get('project'), 'beta');
     const item = {topic:'cache', status:'rejected', summary:'**<b>Keep current version</b>**', why:'[RSS grew](ra:sample)',
       needs_recheck:true, by:'Reviewer', stage:'trial', created_at:'2026-01-02T03:04:05Z'};
-    return {ok:true, json:async () => ({checkpoints:{project:'beta',items:[item]}})};
+    return {ok:true, json:async () => ({store_id:'alpha-store',checkpoints:{task:'task:shared',project:'beta',items:[item]}})};
   };
+  vm.runInContext("state.graphStoreId='different-store'", context);
+  await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
+  assert.equal(panel.children.length, 0);
+  vm.runInContext("state.graphStoreId='alpha-store'", context);
   await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
   const labels = panel.children.map(el => el.textContent);
   assert.ok(labels.includes('cache · Отклонено'));
