@@ -127,6 +127,28 @@ class FirstInstallFailureTests(unittest.TestCase):
         provision.assert_called_once()
         self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text())["managed_python"], str(private))
 
+    def test_online_install_without_a_managed_build_keeps_the_bootstrap_python(self):
+        import sys
+        manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
+        with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
+                patch.object(installer.releases, "download_wheel", return_value=self.home / "wheel"), \
+                patch("richi_launcher.installation._compatible"), \
+                patch.object(installer.managed_runtime, "target", return_value=None), \
+                patch.object(installer.managed_runtime, "resolve") as provision, \
+                patch.object(installer, "_run", return_value="{}") as run:
+            self.args.dry_run = True
+            self.assertNotIn("private_python", self.run_install())
+            self.args.dry_run = False
+            self.assertEqual(self.run_install()["status"], "configured")
+        provision.assert_not_called()
+        base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+        calls = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(calls[0], [base, "-I", "-m", "venv", str(self.prefix)])
+        self.assertEqual(calls[1][0], self.prefix / "bin/python")
+        self.assertEqual(calls[1][-3:], ["install", "--upgrade", "pip"])
+        self.assertIn("--no-index", calls[2])
+        self.assertNotIn("managed_python", json.loads((self.prefix / installer.MARKER).read_text()))
+
     def test_disappearing_python_target_stops_before_creating_venv(self):
         manifest = {"version": "1.5.1", "wheel": {"sha256": "a" * 64}}
         with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
