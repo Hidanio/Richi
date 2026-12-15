@@ -124,6 +124,33 @@ class AutoUpdateTests(unittest.TestCase):
         installation._atomic_json(self.root / "state.json", {"current": "bridge"})
         return marker
 
+    def test_legacy_offer_requires_completed_setup_and_upgrade(self):
+        marker = self.legacy_installer()
+        old = json.loads(marker.read_text())
+        with patch.object(installation, "_state", return_value={"current": "bridge"}) as read:
+            for phase in ("creating", "installed"):
+                installation._atomic_json(marker, dict(old, phase=phase))
+                self.assertIsNone(auto_update.offer_once())
+            installation._atomic_json(marker, old)
+            (self.root / "state.json").unlink()
+            self.assertIsNone(auto_update.offer_once())
+            read.assert_not_called()
+        self.assertFalse((self.root / "auto-offer").exists())
+
+    def test_an_explicit_choice_before_lock_acquisition_suppresses_offer(self):
+        self.legacy_installer()
+        lock = auto_update._lock
+        def choose(ctx, **kwargs):
+            installation._atomic_json(self.root / "auto.json", {"format_version": 2, "enabled": False,
+                                                                 "interval_seconds": 21600})
+            return lock(ctx, **kwargs)
+        with patch.object(auto_update, "_lock", side_effect=choose) as acquire, \
+                patch.object(installation, "_state", return_value={"current": "bridge"}) as read:
+            self.assertIsNone(auto_update.offer_once())
+            acquire.assert_called_once_with(self.ctx, blocking=False)
+            read.assert_not_called()
+        self.assertFalse((self.root / "auto-offer").exists())
+
     def test_legacy_offer_is_per_installation_never_a_policy(self):
         marker = self.legacy_installer()
         with patch.object(installation, "_state", return_value={"current": "bridge"}):

@@ -128,9 +128,14 @@ def _schedule(python):
         if isinstance(answer, dict):
             if answer.get("status") == "preserved":
                 return {"status": "preserved"}
+            # Policy and the final OS registration check can disagree.
+            scheduler = answer.get("scheduler")
+            required = ("supported", "installed", "registered", "active", "enabled")
+            if not isinstance(scheduler, dict) or not all(scheduler.get(key) is True for key in required):
+                raise ConfigError("Could not verify an active user schedule")
             interval = answer.get("interval_seconds")
-            if (answer.get("status") == "enabled" and answer.get("auto_install") is True
-                    and type(interval) is int and interval == 6 * 60 * 60):
+            if (answer.get("status") == "enabled" and answer.get("enabled") is True
+                    and answer.get("auto_install") is True and type(interval) is int and interval == 6 * 60 * 60):
                 return {"status": "enabled", "interval_seconds": interval}
         raise ConfigError("Unexpected scheduler response")
     except (OSError, ValueError) as exc:
@@ -173,6 +178,9 @@ def install(args):
         import richi_bootstrap
         _check_seed_root(richi_bootstrap.installation_root(prefix))
     setup_plan["auto_update"] = policy
+    if owner and owner["phase"] == "creating":
+        setup_plan["settings"] = ("This retry creates a new environment. The update mode in this plan applies. "
+                                  "Use --no-auto-update to keep updates off.")
     if policy == "preserve":
         setup_plan["settings"] = _PRESERVE
         if not args.wheel:

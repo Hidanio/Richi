@@ -124,6 +124,12 @@ class FirstInstallFailureTests(unittest.TestCase):
             self.assertIn("richi update auto status", result["auto_update"]["settings"])
             self.assertIn("richi update auto enable --install", result["auto_update"]["notice"])
 
+    @staticmethod
+    def scheduled():
+        return {"status": "enabled", "enabled": True, "auto_install": True, "interval_seconds": 21600,
+                "scheduler": {"supported": True, "installed": True, "registered": True,
+                              "active": True, "enabled": True}}
+
     def test_initial_consent_only_schedules_after_setup_with_installed_python(self):
         manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
         for i, (options, expected) in enumerate((([], True), (["--yes"], False),
@@ -134,7 +140,7 @@ class FirstInstallFailureTests(unittest.TestCase):
                 if "auto_update.enable" in str(command):
                     self.assertEqual(command[:4], [prefix / "bin/python", "-I", "-B", "-c"])
                     self.assertEqual(json.loads((prefix / installer.MARKER).read_text())["phase"], "configured")
-                    return json.dumps({"status": "enabled", "auto_install": True, "interval_seconds": 21600})
+                    return json.dumps(self.scheduled())
                 return "{}"
             with self.subTest(options=options), patch.object(installer.releases, "fetch_release",
                     return_value={"manifest": manifest}), patch.object(installer.releases, "download_wheel",
@@ -333,9 +339,45 @@ class FirstInstallFailureTests(unittest.TestCase):
         _, python = installer._create_seed(self.prefix, None, manifest, managed=managed)
         return python
 
+    def test_schedule_requires_final_os_confirmation(self):
+        for key in (*self.scheduled()["scheduler"], None):
+            for value in (False, None, 1, "true", "missing"):
+                answer = self.scheduled()
+                target, field = (answer, "scheduler") if key is None else (answer["scheduler"], key)
+                if value == "missing":
+                    del target[field]
+                else:
+                    target[field] = value
+                with self.subTest(key=key, value=value), patch.object(installer, "_run", return_value=json.dumps(answer)), \
+                        contextlib.redirect_stderr(io.StringIO()) as err:
+                    result = installer._schedule(self.prefix / "bin/python")
+                    self.assertEqual(result["status"], "unconfirmed")
+                    self.assertIn("richi update auto status", err.getvalue())
+        for fields in ({"enabled": False}, {"auto_install": False}, {"status": "paused"}):
+            with self.subTest(fields=fields), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(installer, "_run", return_value=json.dumps(dict(self.scheduled(), **fields))):
+                self.assertEqual(installer._schedule(self.prefix / "bin/python")["status"], "unconfirmed")
+
+    def test_restarting_creation_uses_current_consent(self):
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "creating", "auto_update_offered": True}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        self.args.dry_run = True
+        for mode, expected in ((None, "off"), (False, "off"), (True, "enable")):
+            self.args.auto_update = mode
+            plan = self.run_install()
+            self.assertEqual(plan["auto_update"], expected)
+            self.assertIn("new environment", plan["settings"])
+        self.args.yes = False
+        self.args.auto_update = None
+        self.assertEqual(self.run_install()["auto_update"], "enable")
+        self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text()), marker)
+
     def test_scheduler_requires_confirmation_of_the_requested_interval(self):
         for extra in ({}, {"interval_seconds": None}, {"interval_seconds": 900}):
-            answer = dict(extra, status="enabled", auto_install=True)
+            answer = self.scheduled()
+            del answer["interval_seconds"]
+            answer.update(extra)
             with self.subTest(extra=extra), patch.object(installer, "_run", return_value=json.dumps(answer)), \
                     contextlib.redirect_stderr(io.StringIO()):
                 result = installer._schedule(self.prefix / "bin/python")
