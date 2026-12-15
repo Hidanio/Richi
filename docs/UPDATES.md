@@ -384,6 +384,11 @@ Use `--no-auto-update` to skip it. With `--yes`, enabling the schedule requires
 leaves the schedule off.
 
 Updating Richi or rerunning the installer preserves your update settings.
+A rerun that activates a different release or switches Python counts as a
+manual change. Automatic installation can pause at the next check until you
+confirm the new environment with `richi update auto enable --install`.
+This clears the blocked release and resets the interval to six hours. Add
+`--interval` with your previous value to keep a custom interval.
 If an earlier official installer created your installation and you have never
 chosen an update mode, Richi offers automatic updates once after you upgrade.
 The first ordinary command in an interactive terminal, such as
@@ -458,6 +463,11 @@ doubling up to the chosen interval. No published releases is a normal `no_releas
 result. If GitHub sends a longer wait in `Retry-After` or a reset time for
 an exhausted API quota, the scheduler waits until that deadline as well.
 A rate limit during rollback wheel retrieval does not block the release.
+
+On Linux, systemd limits each background run to 30 minutes. If a slow Python
+migration exceeds this limit during preparation, Richi may block the interrupted
+release at the next check. Inspect `richi update auto status` before retrying
+with `richi update apply` in a terminal.
 
 <a id="защита-при-включённой-автоустановке"></a>
 ## Safeguards for automatic installation

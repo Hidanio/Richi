@@ -64,6 +64,66 @@ class FirstInstallFailureTests(unittest.TestCase):
         run.assert_not_called()
         self.assertFalse(self.prefix.exists())
 
+    def test_interactive_confirmation_on_a_nonseekable_terminal(self):
+        import socket
+        plan = {"agent": "codex", "auto_update": "enable"}
+        user, tty = socket.socketpair()
+        with user, tty, contextlib.redirect_stderr(io.StringIO()):
+            user.settimeout(2)
+            user.sendall(b"yes\n")
+            def open_tty(path, mode):
+                self.assertEqual(path, "/dev/tty")
+                return open(tty.fileno(), mode, closefd=False)
+            with patch.object(installer, "open", side_effect=open_tty, create=True):
+                self.assertTrue(installer._confirm(plan, False))
+            self.assertIn(b"every 6 hours", user.recv(1024))
+
+    def test_initial_child_preserves_an_explicit_opt_out(self):
+        from richi_launcher import auto_update, installation, update_scheduler
+        root = self.home / "installation"
+        root.mkdir()
+        ctx = {"root": str(root), "original_prefix": str(self.prefix)}
+        local = {"supported": True, "current": {"generation": "seed"}}
+        def child(command):
+            self.assertEqual(command[1:4], ["-I", "-B", "-c"])
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                exec(command[4], {})
+            return output.getvalue()
+        with patch.object(installation, "_context", return_value=ctx), \
+                patch.object(installation, "status", return_value=local), \
+                patch.object(update_scheduler, "install") as register, patch.object(update_scheduler, "remove"), \
+                patch.object(update_scheduler, "status", return_value={}), \
+                patch.object(installer, "_run", side_effect=child):
+            auto_update.disable()
+            policy = (root / "auto.json").read_bytes()
+            self.assertEqual(installer._schedule(self.prefix / "bin/python"), {"status": "preserved"})
+            self.assertEqual((root / "auto.json").read_bytes(), policy)
+            self.assertFalse((root / "auto-state.json").exists())
+            register.assert_not_called()
+
+    def test_rerun_preview_and_manual_activation_notice(self):
+        self.prefix.mkdir()
+        for phase in ("installed", "configured"):
+            marker = {"format_version": 1, "prefix": str(self.prefix), "phase": phase}
+            (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+            self.args.dry_run = True
+            self.args.yes = False
+            for mode in (None, True, False):
+                self.args.auto_update = mode
+                plan = self.run_install()
+                self.assertEqual(plan["auto_update"], "preserve")
+                self.assertNotIn("schedule", plan)
+                self.assertIn("interrupted setup", plan["settings"])
+                self.assertIn("can pause", plan["manual_update"])
+            self.args.dry_run = False
+            self.args.yes = True
+            self.args.auto_update = True
+            with patch.object(installer, "_run", side_effect=['{"status":"updated"}', "{}"]):
+                result = self.run_install()
+            self.assertEqual(result["auto_update"]["status"], "preserved")
+            self.assertIn("richi update auto status", result["auto_update"]["settings"])
+            self.assertIn("richi update auto enable --install", result["auto_update"]["notice"])
+
     def test_initial_consent_only_schedules_after_setup_with_installed_python(self):
         manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
         for i, (options, expected) in enumerate((([], True), (["--yes"], False),
@@ -116,7 +176,9 @@ class FirstInstallFailureTests(unittest.TestCase):
             self.args.auto_update = mode
             with self.subTest(mode=mode), patch.object(installer, "_schedule") as schedule, \
                     patch.object(installer, "_run", side_effect=['{"status":"already_current"}', "{}"]):
-                self.assertEqual(self.run_install()["auto_update"]["status"], "preserved")
+                policy = self.run_install()["auto_update"]
+                self.assertEqual(policy["status"], "preserved")
+                self.assertNotIn("notice", policy)
                 schedule.assert_not_called()
 
     def test_new_owner_after_preview_requires_another_confirmation(self):

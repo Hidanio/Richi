@@ -39,6 +39,11 @@ Omitting `--agent` selects Codex.
   rejects `--auto-update` with `--version` or `--wheel`.
 - Rerunning the installer for an existing installation preserves the update
   policy, including checks only, disabled updates and a pause after rollback.
+  A rerun after interrupted setup also leaves scheduling alone, even with
+  `--auto-update`. Check with `richi update auto status`.
+  If a rerun changes the active release or switches Python, automatic
+  installation can pause at the next check. Confirm the new environment with
+  `richi update auto enable --install` to resume it.
   Use [the update commands](UPDATES.md#background-checks-and-installation-choice)
   to change it.
 

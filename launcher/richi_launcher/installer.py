@@ -37,13 +37,14 @@ def _confirm(plan, yes):
     if yes:
         return True
     try:
-        with open("/dev/tty", "r+") as terminal:
+        # Buffered read/write streams require seeking on Linux terminals.
+        with open("/dev/tty", "r") as answers, open("/dev/tty", "w") as terminal:
             question = "Install Richi and connect " + plan["agent"]
             if plan["auto_update"] == "enable":
                 question += " and automatically install stable updates every 6 hours"
             terminal.write(question + "? [y/N] ")
             terminal.flush()
-            return terminal.readline().strip().lower() in {"y", "yes"}
+            return answers.readline().strip().lower() in {"y", "yes"}
     except OSError as exc:
         raise ConfigError("Noninteractive installation requires --yes. Use --dry-run to inspect paths") from exc
 
@@ -65,6 +66,18 @@ def _install_python(prefix):
             # the first update creates state.json. Keep the provisioning root.
             _write(prefix / richi_bootstrap.OWNER_FILE, generation_owner(ctx, "seed"))
         return python
+
+
+_PRESERVE = (
+    "Reruns keep existing settings, even after interrupted setup. No schedule is added or removed. "
+    "Check with richi update auto status. Use richi update auto enable --install to opt in "
+    "or richi update auto disable to opt out."
+)
+_MANUAL_UPDATE = (
+    "If automatic installation is enabled, changing the active release or Python can pause it at the next check. "
+    "Check with richi update auto status. To resume, run richi update auto enable --install. "
+    "This clears blocked releases and defaults to 6 hours unless you specify --interval."
+)
 
 
 def _update_plan(args, owner):
@@ -129,6 +142,10 @@ def install(args):
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
     policy = _update_plan(args, owner)
     setup_plan["auto_update"] = policy
+    if policy == "preserve":
+        setup_plan["settings"] = _PRESERVE
+        if not args.wheel:
+            setup_plan["manual_update"] = _MANUAL_UPDATE
     if policy == "enable":
         setup_plan["schedule"] = ("Install stable releases every 6 hours using the user scheduler. "
                                   "Use --no-auto-update to opt out. Existing preferences are preserved.")
@@ -166,6 +183,7 @@ def install(args):
             setup_args.append("--no-path")
         if owner and owner["phase"] in {"installed", "configured"}:
             console = prefix / "bin/richi"
+            schedule = {"status": "preserved", "settings": _PRESERVE}
             if not args.wheel:
                 update_args = [console, "update", "apply"]
                 if args.version:
@@ -177,6 +195,8 @@ def install(args):
                     raise ConfigError("Update did not complete: " + str(update.get("status")) + ". Retry installation")
                 if args.version and (update.get("current") or {}).get("version") != args.version:
                     raise ConfigError("Requested version is not active. Retry installation")
+                if update["status"] == "updated":
+                    schedule["notice"] = _MANUAL_UPDATE
             else:
                 manifest = releases.validate_manifest(releases._json(Path(args.manifest).read_bytes()))
                 releases.verify_wheel(Path(args.wheel), manifest)
@@ -184,7 +204,7 @@ def install(args):
                     raise ConfigError("This prefix already holds a different wheel; use richi update apply or a new prefix")
             result = json.loads(_run([console, *setup_args]))
             _write(prefix / MARKER, dict(owner, phase="configured"))
-            return dict(result, prefix=str(prefix), status="configured", auto_update={"status": "preserved"})
+            return dict(result, prefix=str(prefix), status="configured", auto_update=schedule)
         with tempfile.TemporaryDirectory(prefix="richi-install-") as temporary:
             if args.wheel:
                 manifest = releases.validate_manifest(releases._json(Path(args.manifest).read_bytes()))
