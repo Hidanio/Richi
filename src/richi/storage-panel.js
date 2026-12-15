@@ -561,7 +561,7 @@
   const savedPrefs = loadLayoutPrefs();
 
   function renderSafeMarkdown(sourceText) {
-    const body = globalThis.RichiMarkdown?.blocks(sourceText, h, { followLink: followMarkdownLink })
+    const body = globalThis.RichiMarkdown?.blocks(sourceText, h, { followLink: followMarkdownLink, checkpointReport: true })
       ?? h('pre', null, sourceText);
     return h('div', { key: 'viewer-md', className: 'st-md-box', tabindex: '0',
       onScroll: event => rememberFilePosition(event.currentTarget) }, body);

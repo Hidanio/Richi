@@ -43,7 +43,9 @@ class MarkdownLayoutTests(BrowserLayoutFixture, unittest.TestCase):
                 window.onerror = message => {document.title = 'layout=' + JSON.stringify([message])};
                 window.onload = () => {
                   const word = 'выборка'.repeat(60), comment = 'Reviewer comment: /tmp/__scratch__/' + word;
+                  const nested = Array.from({length:10}, (_, i) => '  '.repeat(i) + '- ' + (i === 9 ? word : 'item'));
                   const source = ['# ' + word, '', '- item', '  - **' + word + '**', '',
+                    ...nested, '', '> '.repeat(10) + word, '',
                     '~~~', word, '~~~', '', 'A | B', '- | -', '1 | ' + word, '', comment].join('\n');
                   const failures = [];
                   for (const frame of document.querySelectorAll('iframe')) {
@@ -61,6 +63,10 @@ class MarkdownLayoutTests(BrowserLayoutFixture, unittest.TestCase):
                         check(el.textContent === (selector === '.rw-step-text' ? comment : word), selector + ' text');
                         check(el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1 &&
                           el.clientHeight > 30, selector + ' wrap');
+                      }
+                      for (const block of ['li','blockquote']) {
+                        const deep = reader.querySelector((block + ' ').repeat(10) + 'p');
+                        check(deep.clientWidth > 35 && deep.textContent === word, block + ' depth');
                       }
                       for (const selector of ['pre', '.st-md-table']) {
                         const el = reader.querySelector(selector);

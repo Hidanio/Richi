@@ -130,7 +130,8 @@ class TrackerMapTests(unittest.TestCase):
 
     def test_decisions_are_read_only_scoped_and_paginated_separately_from_board_history(self):
         point = dict(topic="cache", stage="trial", status="rejected", by="agent", summary="Skip cache",
-                     why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3"}])
+                     why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3", "measurements": [
+                         {"metric": "memory", "value": "3*4*5", "unit": "B", "sample": "__trial__"}]}])
         with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
             memory.entry_put(conn, {"id": "shared", "kind": "task", "title": "Shared task",
                                     "summary": "Check both options", "project_ids": ["alpha", "beta"]})
@@ -199,6 +200,11 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(cp["impact"]["target"]["id"], "0")
         report = cp["report"]
         self.assertEqual(report["markdown_sha256"], hashlib.sha256(report["markdown"].encode()).hexdigest())
+        self.assertIn("Skip cache", report["before_measurements"])
+        self.assertEqual(len(report["measurement_columns"]), 5)
+        self.assertEqual(report["measurements"][0]["display_source"], "run.log (line 3)")
+        self.assertIn("run.log", report["preview_markdown"])
+        self.assertIn("3*4*5 B", report["markdown"])
 
         def publication():
             return self.fetch("GET", url + "&project=alpha&checkpoint_report=1")[1]["checkpoints"]["report"]
@@ -730,6 +736,35 @@ class TrackerMapTests(unittest.TestCase):
                     self.assertNotIn("task_rules", card)
                     self.assertNotIn("task_rules_problem", self.fetch("GET", path)[1])
                     self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, expected_version=1), self.key)[0], 400)
+
+    def test_invalid_store_identity_blocks_deletion_without_hiding_the_finished_card(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        add = dict(params, action="task-rule-add", text="Keep private", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        claim = self.write("claim", "claim", revision=1, **params)
+        self.write("finish", "finish", revision=2, claim_id=claim["claim_id"], result="Done", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        token = self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"]
+        delete = dict(params, action="task-rules-delete", revision=3, expected_version=1, review_token=token)
+        with closing(memory.connect(self.database)) as conn:
+            for name in ("artifact_store_uuid", "artifact_generation"):
+                original = conn.execute("SELECT value FROM metadata WHERE key=?", (name,)).fetchone()[0]
+                for value in ("CAST(value AS BLOB)", "CAST(x'ff' AS TEXT)"):
+                    with self.subTest(name=name, value=value):
+                        with memory.transaction(conn):
+                            conn.execute("UPDATE metadata SET value=" + value + " WHERE key=?", (name,))
+                        status, card = self.fetch("GET", path, key=self.key)
+                        self.assertEqual(status, 200)
+                        self.assertEqual(card["board"]["board_stage"], "done")
+                        self.assertIn("store identity", card["task_rules_problem"])
+                        self.assertNotIn("task_rules", card)
+                        self.assertNotIn(add["text"], json.dumps(card))
+                        self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 400)
+                        with memory.transaction(conn):
+                            conn.execute("UPDATE metadata SET value=? WHERE key=?", (original, name))
+                        self.assertEqual(self.fetch("GET", path, key=self.key)[1]["task_rules"]["review_token"], token)
 
     def test_invalid_unicode_timestamp_cannot_break_the_finished_task_card(self):
         task = self.write("add", "add", text="Review", outcome="Record findings")["id"]

@@ -33,6 +33,10 @@
   const markdownListItem = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
   const indented = /^(?: {4}| {0,3}\t)/;
 
+  function closingFence(marker) {
+    return new RegExp('^ {0,3}' + marker[0] + '{' + marker.length + ',}\\s*$');
+  }
+
   function indentColumns(space, start = 0) {
     let end = start;
     for (const c of space) end += c === '\t' ? 4 - end % 4 : 1;
@@ -57,7 +61,74 @@
       h('table', null, h('thead', null, renderRow(header, 'th')), h('tbody', null, rows.map(row => renderRow(row, 'td')))));
   }
 
-  function blocks(source, h, { project, onArtifactClick, followLink, language = globalThis.document?.documentElement?.lang } = {}) {
+  // Published checkpoint reports have no JSON sidecar. Match only the final
+  // generated sections of _render_report_markdown, never tables in a summary.
+  function checkpointSections(lines, h, cells) {
+    const ru = lines[0].startsWith('# Итоговый отчёт по решениям задачи: ');
+    if (!ru && !lines[0].startsWith('# Task decision report: ')) return;
+    const lead = ru ? /^Задача `[^`]+` в проекте `[^`]+` содержит \d+ тем[уы]? \(\d+ запис(?:ь|и|ей) в журнале\)\. / :
+      /^Task `[^`]+` in project `[^`]+` records \d+ topics? across \d+ checkpoints?\. /;
+    if (lines[1] !== '' || !lead.test(lines[2]) || lines[3] !== '') return;
+    const sources = lines.lastIndexOf(ru ? '## Источники' : '## Sources');
+    if (sources < 4 || lines[sources + 1] !== '') return;
+    const sections = {
+      why: ru ? '**Основание:** ' : '**Why:** ',
+      author: ru ? '- **Автор и этап:** ' : '- **Author & stage:** ',
+    };
+    function codeField(text) {
+      const ticks = /^`+/.exec(text)?.[0].length;
+      const close = ticks && codeClosers(text).get(0);
+      if (!close) return;
+      let value = text.slice(ticks, close);
+      if (value.startsWith(' ') && value.endsWith(' ')) value = value.slice(1, -1);
+      return { node: h('code', null, value), tail: text.slice(close + ticks) };
+    }
+    const list = [];
+    let end = sources + 2;
+    while (lines[end]) {
+      const prefix = (list.length + 1) + '. ';
+      if (!lines[end].startsWith(prefix)) return;
+      const ref = codeField(lines[end++].slice(prefix.length));
+      if (!ref || (ref.tail && !ref.tail.startsWith(' — '))) return;
+      list.push(h('li', null, ref.node, ref.tail));
+    }
+    if (!list.length) return;
+    const history = lines.slice(end).filter(Boolean);
+    if (history.length && !history.slice(0, 2).includes(ru ? '## Полная история' : '## Full history')) return;
+    sections[sources + 2] = { end, node: h('ol', null, list) };
+
+    const heading = lines.lastIndexOf(ru ? '## Сводная таблица измерений' : '## Consolidated measurements', sources);
+    const header = ru ? '| Метрика | Значение | Выборка | Тема и точка | Источник |' :
+      '| Metric | Value | Sample | Topic & checkpoint | Source |';
+    const start = heading + 2;
+    if (heading < 4 || lines[heading + 1] !== '' || lines[start] !== header ||
+        lines[start + 1] !== '|---|---|---|---|---|') return sections;
+    const rows = [];
+    end = start + 2;
+    while (lines[end]) {
+      if (!lines[end].startsWith('| ') || !lines[end].endsWith(' |')) return sections;
+      const row = cells(lines[end++]);
+      if (row.length !== 5 || row.includes('')) return sections;
+      const split = row[3].indexOf(' (`');
+      if (split < 1) return sections;
+      const id = codeField(row[3].slice(split + 2));
+      if (!id || (id.tail !== ')' && id.tail !== (ru ? ') [история]' : ') [historical]'))) return sections;
+      // markdownCells decodes escaped pipes. _md_cell also doubles backslashes.
+      row[3] = row[3].slice(0, split + 2);
+      const values = row.map(value => value.replaceAll('\\\\', '\\'));
+      values[3] = [values[3], id.node, id.tail];
+      rows.push(values);
+    }
+    const next = lines[end + 1]?.startsWith('_') ? end + 3 : end + 1;
+    const open = ru ? '## Открытые шаги и условия пересмотра' : '## Open steps and reconsideration triggers';
+    if (rows.length && (next === sources || lines[next] === open)) {
+      sections[start] = { end, node: table(cells(header), rows, { h }) };
+    }
+    return sections;
+  }
+
+  function blocks(source, h, { project, onArtifactClick, followLink, checkpointReport,
+    language = globalThis.document?.documentElement?.lang } = {}) {
     function markdownInline(text) {
       const stack = [];
       const tokens = new RegExp(markdownTokens);
@@ -197,6 +268,12 @@
           item.push(' '.repeat(Math.max(0, column - width)) + line.slice(consumed));
           end++;
         }
+        // The CLI prints the first line of the rationale beside its label.
+        if (!depth && sections && item[0].startsWith(sections.why) && lines[end]?.startsWith(sections.author)) {
+          const first = item[0].slice(sections.why.length);
+          const fence = markdownFence.exec(first);
+          if (fence && closingFence(fence[1]).test(item.at(-1))) item.splice(0, 1, sections.why.trimEnd(), first);
+        }
         items.push(h('li', null, markdownBlocks(item, depth + 1)));
       }
       const node = ordered ? h('ol', { start: parseInt(marker, 10) }, items) : h('ul', null, items);
@@ -210,6 +287,12 @@
       while (i < lines.length) {
         const line = lines[i];
         if (!line.trim()) { i++; continue; }
+        const section = depth === 0 && sections?.[i];
+        if (section) {
+          blocks.push(section.node);
+          i = section.end;
+          continue;
+        }
         const fence = markdownFence.exec(line);
         const heading = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/.exec(line);
         if (indented.test(line)) {
@@ -221,7 +304,7 @@
           blocks.push(h('pre', null, h('code', null, code.join('\n'))));
         } else if (fence) {
           const start = ++i;
-          const closing = new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+          const closing = closingFence(fence[1]);
           while (i < lines.length && !closing.test(lines[i])) i++;
           blocks.push(h('pre', null, h('code', null, lines.slice(start, i).map(
             row => row.replace(/^ {0,3}/, spaces => spaces.slice(fence[0].length - fence[1].length))
@@ -289,16 +372,27 @@
         onClick: onArtifactClick }, label);
     }
 
-    return markdownBlocks(String(source ?? '').replace(/\r\n?/g, '\n').split('\n'));
+    const lines = String(source ?? '').replace(/\r\n?/g, '\n').split('\n');
+    const sections = checkpointReport ? checkpointSections(lines, h, markdownCells) : null;
+    return markdownBlocks(lines);
   }
 
   function recordedBlocks(source, options) {
     // memory.record stores prose and the gate reply in one string. A reply can
-    // itself contain labels, newlines and Markdown-looking file names. Keep
-    // everything from the first gate label literal within each recorded run.
+    // itself contain labels, newlines and Markdown-looking file names.
     const text = String(source ?? '');
-    const parts = text.split(/(\r?\n\r?\n--- Run run-[\w-]{1,40}-\d{8}-\d{4,} ---\r?\n)/);
     const literal = value => element('div', { className: 'rw-step-text' }, value);
+    if (options.literalReply) {
+      const marker = '\n' + options.literalReply + '\n';
+      const start = text.indexOf(marker);
+      if (start >= 0 && start === text.lastIndexOf(marker)) {
+        return [blocks(text.slice(0, start), element, options), literal(options.literalReply),
+          blocks(text.slice(start + marker.length), element, options)];
+      }
+    }
+    // A snapshot belongs to one run. Only a saved entry can combine runs.
+    const parts = options.recordedSummary ? [text] :
+      text.split(/(\r?\n\r?\n--- Run run-[\w-]{1,40}-\d{8}-\d{4,} ---\r?\n)/);
     const body = [];
     let showSource = parts.length > 1;
     for (let i = 0; i < parts.length; i += 2) {

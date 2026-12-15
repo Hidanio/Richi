@@ -38,7 +38,7 @@
 }
 
 :is(.richi-markdown, .st-md-box) :is(ul, ol) {
-  padding-left: 1.8em;
+  padding-inline-start: min(1.8em, 11%);
 }
 
 :is(.richi-markdown, .st-md-box) li > :is(p, ul, ol) {
@@ -48,7 +48,7 @@
 :is(.richi-markdown, .st-md-box) blockquote {
   border-left: 3px solid var(--st-border-strong, var(--line));
   color: var(--st-muted, var(--muted));
-  padding-left: 14px;
+  padding-inline-start: min(14px, 8%);
 }
 
 :is(.richi-markdown, .st-md-box) .st-md-link {

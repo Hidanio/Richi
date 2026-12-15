@@ -284,6 +284,20 @@ class TrackerBoardTests(unittest.TestCase):
                 with memory.transaction(conn):
                     saved = task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Проверка 😀")
                     self.assertEqual(task_rules.run(*params, "task-review"), saved)
+                    board.update(stage="done", revision=3)
+                    conn.execute("PRAGMA user_version=6")
+                    legacy = task_rules.run(*params, "task-review")["review_token"]
+                    conn.execute("PRAGMA user_version=7")
+                    with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                        task_rules.run(*params, "task-review")
+                    conn.executemany("INSERT INTO metadata VALUES (?, ?)",
+                                     [("artifact_store_uuid", "store"), ("artifact_generation", "generation")])
+                    token = task_rules.run(*params, "task-review")["review_token"]
+                    self.assertNotEqual(token, legacy)
+                    conn.execute("UPDATE metadata SET key=CAST(key AS BLOB) WHERE key='artifact_generation'")
+                    with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                        task_rules.run(*params, "task-delete", revision=3, expected_version=1, review_token=token)
+                    self.assertTrue(task_rules.retained(conn, "a", "sample"))
 
     def test_finish_signals_other_projects_without_disclosing_their_rules(self):
         task = self.shared()

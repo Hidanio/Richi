@@ -669,11 +669,21 @@
     return link;
   }
 
-  function reportText(text,project,{cls='rw-step-text',recordedSummary=false}={}){
+  function reportText(text,project,{cls='rw-step-text',...options}={}){
     if(!globalThis.RichiMarkdown)return el('div',cls,text);
     const box=el('div',cls);
-    box.append(globalThis.RichiMarkdown.render(text,{project,language:rwState.lang,onArtifactClick,recordedSummary}));
+    box.append(globalThis.RichiMarkdown.render(text,{project,language:rwState.lang,onArtifactClick,...options}));
     return box;
+  }
+
+  function recordedText(text,run,step){
+    // The built-in incident record puts an authored result after the full gate reply.
+    const incident=run.scope==='builtin'&&run.scenario_id==='incident-triage'&&
+      step.type==='memory.record'&&step.id==='record_rca';
+    const gate=incident&&run.steps.find(s=>s.id==='mitigate_gate'&&s.type==='gate'&&s.status==='done');
+    return reportText(text,run.project_id,{
+      recordedSummary:true,literalReply:gate?.summary&&'Mitigation selected: '+gate.summary,
+    });
   }
 
   function stepSummary(step,project){
@@ -732,7 +742,7 @@
     }
     for(const step of records){
       if(step.recorded_summary){
-        const content=reportText(step.recorded_summary,run.project_id,{recordedSummary:true});
+        const content=recordedText(step.recorded_summary,run,step);
         body.append(outcomeText(step.recorded_summary,content));
       }
       const params=new URLSearchParams({ref:step.record_ref});
@@ -873,7 +883,7 @@
           const list=el(isList?'ul':'div');
           for(const item of values){
             if(typeof item==='string'&&reportFields.has(key)){
-              const line=reportText(item,run.project_id,{recordedSummary:key==='recorded_summary'});
+              const line=key==='recorded_summary'?recordedText(item,run,step):reportText(item,run.project_id);
               if(isList){const row=el('li');row.append(line);list.append(row);}
               else list.append(line);
             }else{

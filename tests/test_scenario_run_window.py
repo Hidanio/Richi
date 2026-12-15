@@ -662,7 +662,9 @@ const sandbox = {
   history: historyObj,
   fetch: async (url, opts = {}) => {
     const u = String(url);
-    if (u.includes('step=work') || u.includes('step=save')) return {ok:true, json:async()=>workResult};
+    if (u.includes('step=work') || u.includes('step=save') || u.includes('step=record_rca')) {
+      return {ok:true, json:async()=>workResult};
+    }
     if (u.includes('step=snapshot')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{cards:[savedCard]}})};
     if (u.includes('step=prior')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{
       cards:[], planning_leads:[{ref:'entry:task:trial',title:'Queue test',project_ids:['alpha'],
@@ -1039,6 +1041,41 @@ function allText(el) {
     const click = artifact.dispatch('click', {button:0});
     assert.ok(!click.defaultPrevented);
     assert.equal(runDlg.open, false);
+  }
+
+  // A gate reply can span multiple lines and even resemble a saved run separator.
+  const reply = 'rollback: '+comment+'\n\n--- Run run-incident-triage-20260102-0001 ---\n**keep**';
+  const selected = 'Mitigation selected: '+reply;
+  const incident = '**Cause**\n\nReproduced: true\n'+selected+'\n**Fixed** [traces](ra:trace)';
+  recordRun.scenario_id = 'incident-triage';
+  recordRun.steps = [
+    {key:'mitigate_gate',id:'mitigate_gate',type:'gate',status:'done',answer:'rollback',summary:reply},
+    {key:'record_rca',id:'record_rca',type:'memory.record',status:'done',attempts:1,
+      record_ref:'entry:investigation:trial',has_result_data:true,recorded_summary:incident},
+  ];
+  for (const variant of ['exact','stale','custom','ambiguous']) {
+    recordRun.revision++;
+    recordRun.scope = variant==='custom'?'project':'builtin';
+    recordRun.steps[0].summary = variant==='stale'?'rollback: different':reply;
+    const snapshot = variant==='ambiguous'?incident+'\n'+selected+'\n**Next**':incident;
+    recordRun.steps[1].recorded_summary = snapshot;
+    workResult = {status:'done',attempts:1,data:{recorded_summary:snapshot}};
+    sandbox.window.openScenarioRunWindow('run-record', {lang:'en',fromUrlSync:true});
+    await new Promise(r => setImmediate(r));
+    for (const pane of [runDlg.querySelector('.rw-results'),await openData()]) {
+      const report = pane.querySelector('.richi-markdown');
+      assert.ok(allText(report).includes(selected));
+      const strong = report.querySelectorAll('strong').map(n=>allText(n).trim());
+      assert.deepEqual(strong,variant==='exact'?['Cause','Fixed']:['Cause']);
+      if (variant==='exact') {
+        assert.equal(report.querySelectorAll('a').length,1);
+        assert.equal(report.querySelector('a').getAttribute('href'),'#storage?uri=ra%3Atrace&project=beta');
+      } else {
+        assert.equal(report.querySelector('a'),null);
+        assert.ok(allText(report).includes('**Fixed** [traces](ra:trace)'));
+      }
+    }
+    sandbox.window.closeScenarioRunWindow({replaceUrl:true});
   }
 
 })().catch(err => { console.error(err); process.exit(1); });

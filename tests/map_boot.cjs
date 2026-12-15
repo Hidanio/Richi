@@ -189,11 +189,35 @@ function checkMarkdownCards() {
     state.nodeMap.set('project:beta', {id:'project:beta', kind:'project'});
     const scope = {from_ref:concept.id, to_ref:'project:beta', origin:'explicit', kind:'used_in',
       knowledge_state:'confirmed', sources:[{reference:'manual'}]};
-    state.adjacency.set(concept.id,[scope,{...scope,knowledge_state:'hypothesis'}]);
+    state.adjacency.set(concept.id,[scope,{...scope},{...scope,knowledge_state:'hypothesis'}]);
     renderNodeDetail(concept);
   `, context);
   assert.equal(descendants(detail).find(node => node.tag === 'a' && node.textContent === 'Scope').attrs.href,
     '#storage?uri=ra%3Asample&project=beta');
+
+  vm.runInContext(`
+    const graphTool = {id:'entity:tool',kind:'tool',project_ids:[],summary:'[Result](ra:sample)'};
+    const usage = {id:'entry:usage',kind:'note',knowledge_state:'confirmed',project_ids:['beta']};
+    const usageEdge = {...scope,kind:'uses_tool',from_ref:usage.id,to_ref:graphTool.id};
+    const directEdge = {...scope,from_ref:graphTool.id,to_ref:'project:alpha'};
+    state.nodeMap.set(usage.id,usage);
+    state.nodeMap.set('project:alpha',{id:'project:alpha',kind:'project'});
+    state.adjacency.set(graphTool.id,[directEdge,usageEdge]);
+    state.focus='project:beta';
+    renderNodeDetail(graphTool);
+  `, context);
+  assert.equal(descendants(detail).find(node => node.tag==='a' && node.textContent==='Result').attrs.href,
+    '#storage?uri=ra%3Asample&project=beta');
+  const toolScope = (setup, current='') => vm.runInContext(
+    setup + ';nodeProjectScope(graphTool,' + JSON.stringify(current) + ')', context);
+  assert.equal(toolScope(''), '');
+  assert.equal(toolScope('state.adjacency.set(graphTool.id,[usageEdge])'), 'beta');
+  assert.equal(toolScope("usage.knowledge_state='hypothesis'"), '');
+  assert.equal(toolScope("usage.knowledge_state='confirmed';state.adjacency.set(graphTool.id,[{...usageEdge,sources:[]}])"), '');
+  assert.equal(toolScope("state.adjacency.set(graphTool.id,[{...usageEdge,knowledge_state:'superseded'}])"), '');
+  assert.equal(toolScope('state.adjacency.set(graphTool.id,[directEdge]);state.truncated=true','beta'), 'beta');
+  assert.equal(toolScope(''), '');
+  assert.equal(toolScope("state.truncated=false;state.focus='project:other'"), 'alpha');
 
   context.toolPanel = element();
   context.tool = {projects:[{id:'alpha'}],summary:'Intro\n\n~~~\nstart\n\nend\n~~~\n\n[Guide](ra:usage)'};

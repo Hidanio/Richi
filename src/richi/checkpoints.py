@@ -1312,12 +1312,28 @@ def _md_citations(point):
 
 
 def _render_report_markdown(data, lang, *, web=False):
+    # Publication, clipboard and CLI use the same source. Only the web preview
+    # separates authored blocks from labels and quotes literal metadata.
+    def literal(value):
+        text = _md_inline(value)
+        if web and re.search(r"[\\`*_~\[\]#]|  ", text):
+            return _md_code(text)
+        return text
+
+    def field(value, *, inline=False):
+        if not web:
+            return _md_inline(value) if inline else _md_bullet(value)
+        body = _md_bullet(value)
+        if "\n" in body or re.match(r"^(?: {4}|\t| {0,3}(?:[#>|]|[-*+]\s|\d+[.)]\s|~~~|```))", body):
+            return "\n\n  " + body + ("\n\n  " if inline else "")
+        return body
+
     ru = lang == "ru"
     task = data["task"]
     counts = data["counts"]
     lines = [
         "# {}: {}".format("Итоговый отчёт по решениям задачи" if ru else "Task decision report",
-                          _md_inline(task["title"] or task["id"])),
+                          literal(task["title"] or task["id"])),
         "",
     ]
     if ru:
@@ -1347,16 +1363,16 @@ def _render_report_markdown(data, lang, *, web=False):
         dec = card["decision"]
         lines.append("## {}".format("Ключевое решение карточки задачи" if ru else "Task decision card"))
         lines.append("")
-        lines.append("- **{}:** {}".format("Вопрос" if ru else "Question", _md_bullet(card["question"])))
+        lines.append("- **{}:** {}".format("Вопрос" if ru else "Question", field(card["question"])))
         status_txt = _md_inline(dec["status"])
         if dec.get("text"):
             lines.append("- **{} ({}, {}):** {}".format(
-                "Решение" if ru else "Decision", status_txt, _md_inline(dec.get("by", "—")), _md_bullet(dec["text"])))
+                "Решение" if ru else "Decision", status_txt, literal(dec.get("by", "—")), field(dec["text"])))
         else:
             lines.append("- **{}:** {}".format("Статус" if ru else "Status", status_txt))
         if card.get("reconsider_when"):
             lines.append("- **{}:** {}".format("Когда пересмотреть" if ru else "Reconsider when",
-                                               _md_bullet(card["reconsider_when"])))
+                                               field(card["reconsider_when"])))
         lines.append("")
 
     if data["flagged_decisions"]:
@@ -1365,8 +1381,8 @@ def _render_report_markdown(data, lang, *, web=False):
         for p in data["flagged_decisions"]:
             reasons = ", ".join(_md_inline(r) for r in p["recheck_reasons"])
             lines.append("- **{}** ({}, {}): {} — *{}: {}*".format(
-                _md_inline(p["topic"]), _md_code(p["id"]), _md_code(p["status"]),
-                _md_inline(p["summary"]), "причины" if ru else "reasons", reasons))
+                literal(p["topic"]), _md_code(p["id"]), _md_code(p["status"]),
+                field(p["summary"], inline=True), "причины" if ru else "reasons", reasons))
         lines.append("")
 
     lines.append("## {}".format("Действующие выводы по темам" if ru else "Current decisions by topic"))
@@ -1376,19 +1392,20 @@ def _render_report_markdown(data, lang, *, web=False):
                                    else "No current conclusions marked accepted or done."))
         lines.append("")
     for p in data["active_decisions"]:
-        lines.append("### {} ({}, {})".format(_md_inline(p["topic"]), _md_code(p["status"]), _md_code(p["id"])))
+        lines.append("### {} ({}, {})".format(literal(p["topic"]), _md_code(p["status"]), _md_code(p["id"])))
         lines.append("")
-        lines.append(re.sub(r"\r\n|\r", "\n", p["summary"]).strip())
+        summary = re.sub(r"\r\n|\r", "\n", p["summary"])
+        lines.append(summary if web else summary.strip())
         lines.append("")
-        lines.append("- **{}:** {}".format("Основание" if ru else "Why", _md_bullet(p["why"])))
+        lines.append("- **{}:** {}".format("Основание" if ru else "Why", field(p["why"])))
         lines.append("- **{}:** {} · {}".format("Автор и этап" if ru else "Author & stage",
-                                                _md_inline(p["by"]), _md_inline(p["stage"])))
+                                                literal(p["by"]), literal(p["stage"])))
         if p.get("conditions"):
             cond = ", ".join(_md_code("{}={}".format(k, v)) for k, v in sorted(p["conditions"].items()))
             lines.append("- **{}:** {}".format("Условия применимости" if ru else "Conditions", cond))
         if p.get("revisit_when"):
             lines.append("- **{}:** {}".format("Когда пересмотреть" if ru else "Reconsider when",
-                                               _md_bullet(p["revisit_when"])))
+                                               field(p["revisit_when"])))
         lines.append("- **{}:** {}".format("Источники" if ru else "Sources", _md_citations(p)))
         lines.append("")
 
@@ -1401,10 +1418,10 @@ def _render_report_markdown(data, lang, *, web=False):
             cond = (", ".join(_md_code("{}={}".format(k, v)) for k, v in sorted(p["conditions"].items()))
                     if p.get("conditions") else ("не указаны" if ru else "none recorded"))
             lines.append("- **{}** ({}, {}, {}): {} — {} ({}: {}).".format(
-                _md_inline(p["topic"]), _md_code(p["id"]), _md_code(p["status"]), _md_inline(p["by"]),
-                _md_inline(p["summary"]), _md_inline(p["why"]),
+                literal(p["topic"]), _md_code(p["id"]), _md_code(p["status"]), literal(p["by"]),
+                field(p["summary"], inline=True), field(p["why"], inline=True),
                 "условия" if ru else "conditions", cond))
-            lines.append("  - {} · {}".format(_md_inline(p["stage"]), _md_citations(p)))
+            lines.append("  - {} · {}".format(literal(p["stage"]), _md_citations(p)))
             if item.get("resolved_by"):
                 res = item["resolved_by"]
                 lines.append("  - *{}:* {} ({}) — {}".format(
@@ -1421,12 +1438,15 @@ def _render_report_markdown(data, lang, *, web=False):
     if data["measurements"]:
         lines.append("## {}".format("Сводная таблица измерений" if ru else "Consolidated measurements"))
         lines.append("")
+        columns = (["Метрика", "Значение", "Выборка", "Тема и точка", "Источник"] if ru
+                   else ["Metric", "Value", "Sample", "Topic & checkpoint", "Source"])
         if web:
-            # Authored tables can have the same header. Identify only the generated one.
-            data["measurement_table_line"] = sum(line.count("\n") + 1 for line in lines)
-        lines.append("| Метрика | Значение | Выборка | Тема и точка | Источник |" if ru
-                     else "| Metric | Value | Sample | Topic & checkpoint | Source |")
-        lines.append("|---|---|---|---|---|")
+            data["before_measurements"] = "\n".join(lines)
+            data["measurement_columns"] = columns
+            lines = []
+        else:
+            lines.append("| " + " | ".join(columns) + " |")
+            lines.append("|---|---|---|---|---|")
         for row in data["measurements"]:
             src = row.get("short_uri") or row["reference"]
             if row.get("locator"):
@@ -1437,6 +1457,7 @@ def _render_report_markdown(data, lang, *, web=False):
             state_note = "" if row["current"] else (" [история]" if ru else " [historical]")
             if web:
                 row["display_source"] = src
+                continue
             lines.append("| {} | {} | {} | {} ({}){} | {} |".format(
                 _md_cell(row["metric"]), _md_cell(row["value"] + " " + row["unit"]), _md_cell(row["sample"]),
                 _md_cell(row["topic"]), _md_code(row["checkpoint_id"]).replace("|", "\\|"), state_note, _md_cell(src)))
@@ -1451,17 +1472,17 @@ def _render_report_markdown(data, lang, *, web=False):
                                     else "Open steps and reconsideration triggers"))
         lines.append("")
         for item in data["open_items"]:
-            parts = ["**{}** ({}, {})".format(_md_inline(item["topic"]), _md_code(item["id"]), _md_code(item["status"]))]
+            parts = ["**{}** ({}, {})".format(literal(item["topic"]), _md_code(item["id"]), _md_code(item["status"]))]
             if item["status"] in {"in_progress", "proposed"} or item["needs_recheck"]:
-                parts.extend((_md_inline(item["summary"]), _md_inline(item["why"]),
-                              _md_inline(item["by"]) + " · " + _md_inline(item["stage"])))
+                parts.extend((field(item["summary"], inline=True), field(item["why"], inline=True),
+                              literal(item["by"]) + " · " + literal(item["stage"])))
                 if item.get("conditions"):
                     parts.append(", ".join(_md_code(k + "=" + v) for k, v in sorted(item["conditions"].items())))
                 parts.append(_md_citations(item))
             if item.get("next_step"):
-                parts.append("{}: {}".format("следующий шаг" if ru else "next step", _md_inline(item["next_step"])))
+                parts.append("{}: {}".format("следующий шаг" if ru else "next step", field(item["next_step"], inline=True)))
             if item.get("revisit_when"):
-                parts.append("{}: {}".format("пересмотреть при" if ru else "reconsider when", _md_inline(item["revisit_when"])))
+                parts.append("{}: {}".format("пересмотреть при" if ru else "reconsider when", field(item["revisit_when"], inline=True)))
             if item.get("needs_recheck"):
                 parts.append("{}: {}".format("перепроверить" if ru else "recheck",
                                              ", ".join(_md_inline(r) for r in item["recheck_reasons"])))
@@ -1473,7 +1494,7 @@ def _render_report_markdown(data, lang, *, web=False):
         lines.append("")
         for idx, src in enumerate(data["sources"], 1):
             label = src.get("short_uri") or src["reference"]
-            extra = [_md_inline(src[k]) for k in ("reference", "label", "locator", "revision")
+            extra = [literal(src[k]) for k in ("reference", "label", "locator", "revision")
                      if src.get(k) and (k != "reference" or src.get("short_uri"))]
             if src.get("sha256"):
                 extra.append("sha256:" + src["sha256"][:16])
@@ -1644,7 +1665,9 @@ def report(conn, task_id, project, *, language=None, journal=None, web=False):
     if failed_omitted or measurements_omitted or sources_omitted:
         payload["history_command"] = shlex.join(_task_command(
             "list", task_id, *_option("--project", project), "--history", "--limit", "100"))
-    payload["markdown"] = _render_report_markdown(payload, lang, web=web)
+    payload["markdown"] = _render_report_markdown(payload, lang)
+    if web:
+        payload["preview_markdown"] = _render_report_markdown(payload, lang, web=True)
     return payload
 
 

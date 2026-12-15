@@ -33,14 +33,30 @@
       state.mode==='tools'?state.toolFilter:state.focus;
     return projectRef?.startsWith('project:')?projectRef.slice(8):'';
   }
+  function sourcedEdge(edge){
+    return edge.origin==='explicit'&&edge.knowledge_state==='confirmed'&&list(edge.sources).some(s=>s?.reference);
+  }
+  function membershipIds(node){
+    if(Array.isArray(node?.project_ids))return node.project_ids;
+    return list(state.adjacency.get(node?.id)).filter(e=>(e.origin==='entry_project'||e.origin==='artifact_project')&&e.from_ref===node.id).map(e=>e.to_ref.slice(8));
+  }
   function nodeProjectScope(node,current){
-    // The graph exports concept and tool scopes as sourced used_in edges.
     if(['concept','tool'].includes(node?.kind)&&!node.project_ids?.length){
-      return projectScope(scopesFor(node).map(item=>item.node.id.slice(8)),current);
+      // A partial graph cannot prove a unique scope. Keep the selected filter.
+      if(state.truncated)return current;
+      const ids=new Set(scopesFor(node).map(item=>item.node.id.slice(8)));
+      // As in entity_scope.project_scope_sql, confirmed uses also scope a tool.
+      if(node.kind==='tool')for(const edge of list(state.adjacency.get(node.id))){
+        if(edge.kind!=='uses_tool'||edge.to_ref!==node.id||!sourcedEdge(edge))continue;
+        const entry=state.nodeMap.get(edge.from_ref);
+        if(entry?.knowledge_state!=='confirmed'||groupFor(entry)!=='record')continue;
+        for(const id of membershipIds(entry))ids.add(id);
+      }
+      return projectScope([...ids],current);
     }
-    const edges=list(state.adjacency.get(node?.id)).filter(e=>(e.origin==='entry_project'||e.origin==='artifact_project')&&e.from_ref===node.id).map(e=>e.to_ref.slice(8));
-    if(!Array.isArray(node?.project_ids)&&!edges.length)return current;
-    return projectScope(Array.isArray(node?.project_ids)?node.project_ids:edges,current);
+    const ids=membershipIds(node);
+    if(!Array.isArray(node?.project_ids)&&!ids.length)return current;
+    return projectScope(ids,current);
   }
   function projectScope(ids,current){
     return current&&ids.includes(current)?current:(ids.length===1?ids[0]:'');
@@ -517,7 +533,9 @@
   const normalized = value => String(value || '').normalize('NFKC').toLocaleLowerCase('ru').trim();
   const nameSet = node => new Set([titleFor(node),...list(node.aliases)].map(normalized).filter(Boolean));
   function scopesFor(node){
-    return list(state.adjacency.get(node.id)).filter(edge=>edge.origin==='explicit'&&edge.knowledge_state==='confirmed'&&list(edge.sources).some(source=>source&&source.reference)&&edge.kind==='used_in'&&edge.from_ref===node.id&&groupFor(state.nodeMap.get(edge.to_ref))==='project').map(edge=>({node:state.nodeMap.get(edge.to_ref),edge})).sort((a,b)=>sortNodes(a.node,b.node));
+    return list(state.adjacency.get(node.id)).filter(edge=>sourcedEdge(edge)&&edge.kind==='used_in'&&edge.from_ref===node.id&&
+      edge.to_ref?.startsWith('project:')&&state.nodeMap.has(edge.to_ref))
+      .map(edge=>({node:state.nodeMap.get(edge.to_ref),edge})).sort((a,b)=>sortNodes(a.node,b.node));
   }
   function scopeLabel(node){const scopes=scopesFor(node);return scopes.length?scopes.map(item=>titleFor(item.node)+(item.edge.knowledge_state==='hypothesis'?' (гипотеза)':item.edge.knowledge_state==='superseded'?' (устарело)':'')).join(' · '):'Область применения не указана';}
   function definitionExcerpt(node){

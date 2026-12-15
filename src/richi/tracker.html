@@ -97,6 +97,10 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 .checkpoint-badge.hold{background:light-dark(#fff5db,#3b2e19);color:light-dark(#7a4f08,#f6cf86)}
 .checkpoint-badge.warn{background:rgba(185,28,28,.1);color:var(--error)}
 @media(max-width:860px){.detail-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){
+  .detail-card{padding-inline:10px!important}
+  .detail-zone,.checkpoint-panel,.checkpoint{padding-inline:9px}
+}
 .project-overview .results,.project-board .results{padding:0;border:0;background:transparent}.project-panes{grid-template-columns:minmax(0,2fr) minmax(265px,1fr);gap:22px}.project-panes>div{min-width:0}.project-panes .box{padding:22px;margin:0 0 18px}.project-panes h2,.queue-preview h2{font-size:19px;letter-spacing:-.03em}
 .work-tiles a{grid-template-columns:1fr auto;align-items:center;gap:10px}.work-tiles a small{color:var(--ink);font-size:18px;line-height:1.1;letter-spacing:-.035em;font-weight:620;font-variant-numeric:tabular-nums}.work-tiles strong{grid-column:1/-1;font-size:15px}.work-tiles a:nth-child(1) .ico{color:var(--accent)}.work-tiles a:nth-child(2) .ico{color:#ab8036}.work-tiles a:nth-child(3) .ico{color:#398c82}
 .knowledge-row{gap:12px;flex-wrap:nowrap;text-decoration:none}.row-copy{flex:1;min-width:0;overflow-wrap:anywhere}.row-copy small,.queue-row small,.agent-status small,.thought-context small{display:block;color:var(--muted)}.material-icon{width:36px;height:38px}.chevron{color:var(--muted);font-size:20px}.composition-total strong{font-size:32px;line-height:1.1;color:var(--ink)}.composition-total{font-size:13px;color:var(--muted)}.composition a{font-size:14px;display:grid;grid-template-columns:minmax(0,1fr) auto 8px}.composition a strong{color:var(--muted);font-weight:550;font-variant-numeric:tabular-nums}.composition a span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:3px;background:var(--accent);margin-right:9px}.composition a:nth-of-type(2) span::before{background:#579e93}.composition a:nth-of-type(3) span::before{background:#c99752}.project-panes a,.project-panes .meta{overflow-wrap:anywhere}
@@ -1324,19 +1328,16 @@ function renderCheckpointImpactPanel(impact,task,scope,closeLink,panelLink){
   return panel;
 }
 function reportPreview(report,scope){
-  if(!report.measurements?.length)return readingText(report.markdown,scope);
-  const start=report.measurement_table_line,lines=report.markdown.split('\n');
-  const end=start+2+report.measurements.length;
-  if(!Number.isInteger(start)||start<0||end>lines.length||!globalThis.RichiMarkdown.table)
+  if(!report.measurements?.length)return readingText(report.preview_markdown??report.markdown,scope);
+  if(!report.before_measurements||!report.measurement_columns||!globalThis.RichiMarkdown.table)
     return node('pre',report.markdown,'checkpoint-code');
-  const headers=lines[start].split('|').slice(1,-1).map(label=>label.trim());
   const historical=report.language==='ru'?' [история]':' [historical]';
   const rows=report.measurements.map(row=>[
     row.metric,row.value+' '+row.unit,row.sample,
     [row.topic+' (',node('code',row.checkpoint_id),')'+(row.current?'':historical)],row.display_source
   ]);
-  const preview=readingText(lines.slice(0,start).join('\n'),scope);
-  preview.append(RichiMarkdown.table(headers,rows),readingText(lines.slice(end).join('\n'),scope));
+  const preview=readingText(report.before_measurements,scope);
+  preview.append(RichiMarkdown.table(report.measurement_columns,rows),readingText(report.preview_markdown,scope));
   return preview;
 }
 function renderCheckpointReportPanel(report,task,scope,closeLink){

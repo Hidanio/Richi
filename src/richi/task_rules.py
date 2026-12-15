@@ -43,19 +43,26 @@ def retained_elsewhere(conn, project, task_id):
     return any(retained(conn, row[0], task_id) for row in others)
 
 
-def _read(conn, key, api):
-    # Decode inside the validation boundary so a damaged TEXT value affects only this set.
+def _metadata_text(conn, key):
+    # Read raw bytes so a damaged TEXT value fails inside the caller's validation boundary.
     encoding = rules.database_encoding(conn)
     rows = conn.execute(
         "SELECT typeof(key), typeof(value), CAST(value AS BLOB) FROM metadata WHERE key IN (?, ?, ?)",
         _key_variants(key, encoding)).fetchall()
     if not rows:
-        return {"format": 1, "version": 0, "rules": []}
+        return None
+    [(key_type, value_type, raw)] = rows
+    if key_type != "text" or value_type != "text":
+        raise ValueError
+    return raw.decode(encoding)
+
+
+def _read(conn, key, api):
     try:
-        [(key_type, value_type, raw)] = rows
-        if key_type != "text" or value_type != "text":
-            raise ValueError
-        record = json.loads(raw.decode(encoding))
+        value = _metadata_text(conn, key)
+        if value is None:
+            return {"format": 1, "version": 0, "rules": []}
+        record = json.loads(value)
         if (not isinstance(record, dict) or set(record) != {"format", "version", "rules", "uid"}
                 or type(record["format"]) is not int or record["format"] != 1
                 or type(record["version"]) is not int or not isinstance(record["rules"], list)
@@ -79,7 +86,15 @@ def _read(conn, key, api):
 
 
 def _token(conn, api, workspace, view, uid):
-    identity = dict(conn.execute("SELECT key, value FROM metadata WHERE key IN ('artifact_store_uuid', 'artifact_generation')"))
+    identity = {}
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 7:
+        try:
+            for name in ("artifact_store_uuid", "artifact_generation"):
+                identity[name] = _metadata_text(conn, name)
+                if not identity[name]:
+                    raise ValueError
+        except ValueError as exc:
+            raise MemoryError("Cannot verify the store identity for task rule deletion.") from exc
     # Before schema 7 there is no store UUID. Bind a review to this database even for a copied store.
     database = conn.execute("PRAGMA database_list").fetchone()[2]
     payload = ["delete-task-rules-v1", workspace, database, identity, view, uid]

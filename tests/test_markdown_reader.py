@@ -46,7 +46,8 @@ assert.ok(doc().textContent.includes('2**10**3'));
                 cli = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
                 report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
                 self.assertEqual(cli["markdown"], report["markdown"])
-                self.assertNotIn("measurement_table_line", cli)
+                self.assertNotIn("before_measurements", cli)
+                self.assertNotIn("preview_markdown", cli)
                 self.assertNotIn("display_source", cli["measurements"][0])
                 tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
 const panel=renderCheckpointReportPanel(report,'task:compare','search',node('a'));
@@ -61,6 +62,31 @@ assert.ok(cells[4].includes('trial.csv (__row__ 7)'));
 assert.deepEqual(cells.slice(5,8),['__rows__','2 ms','[x](https://example.test/) | `y`']);
 assert.equal(find(find(panel,'DETAILS')[0],'PRE')[0].textContent,report.markdown);
 assert.ok(find(preview,'H2').some(n=>text(n)===(report.language==='en'?'Sources':'Источники')));
+assert.ok(text(find(preview,'OL').at(-1)).includes('__row__ 7'));
+""")
+
+    def test_authored_fences_start_on_their_own_line_and_source_paths_remain_literal(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        code = "~~~sql\nSELECT * FROM t; -- [sample](ra:sample)\n~~~"
+        fixture.put(points.point("a1", status="accepted", why=code, revisit_when=code,
+                                 sources=[dict(reference="trial.csv", locator="src/__init__.py",
+                                               revision="fix/__some__/branch")]))
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                plain = checkpoints.report(conn, fixture.task, "search", language=language)
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                self.assertEqual(plain["markdown"], report["markdown"])
+                self.assertIn("** ~~~sql", plain["markdown"])
+                tracker.TrackerMarkdownTests().run_reader("const report=" + json.dumps(report) + ";" + r"""
+const view=reportPreview(report,'search');
+assert.equal(find(view,'A').length,0);
+const code=find(view,'PRE').map(text);
+assert.ok(code.length>=2);
+assert.ok(code.every(block=>block==='SELECT * FROM t; -- [sample](ra:sample)'));
+const sources=text(find(view,'OL').at(-1));
+assert.ok(sources.includes('src/__init__.py')&&sources.includes('fix/__some__/branch'));
 """)
 
     def test_list_code_and_numeric_expressions_in_storage(self):
