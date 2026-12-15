@@ -1940,6 +1940,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           releaseGraph();
           await new Promise(setImmediate);
           assert.equal(vm.runInThisContext('state.loaded'), true);
+          assert.equal(vm.runInThisContext('state.graphStoreId'), null);
           assert.equal(vm.runInThisContext('state.lastError'), '');
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, 'Graph load must preserve the Storage note');
           const storageLinksForNode = vm.runInThisContext(`(focus, node) => {
