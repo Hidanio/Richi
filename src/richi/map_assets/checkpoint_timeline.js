@@ -152,6 +152,7 @@ function checkpointTimeline(section,record,page,route,panelRoute){
         if(step==null)return;
         e.preventDefault();controls.find(c=>!c.branch&&c.point===page.items[step])?.btn.focus();
       };
+      if(point.current===false)btn.append(node('span',t('checkpointPrevious'),'checkpoint-badge'));
       if(point.needs_recheck)btn.append(node('span',t('checkpointRecheck'),'checkpoint-badge warn'));
       btn.title=point.summary;
     }

@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 
-from richi import graph, memory, project_page, tracker
+from richi import checkpoints, graph, memory, project_page, tracker
 
 
 class TrackerBoardTests(unittest.TestCase):
@@ -67,6 +67,22 @@ class TrackerBoardTests(unittest.TestCase):
                 for table in ("t", "metadata"):
                     self.assertTrue(any(step.startswith("SEARCH " + table + " ") for step in measurement_plan),
                                     measurement_plan)
+
+    def test_finishing_a_shared_task_checks_only_the_selected_project(self):
+        task = self.shared()
+        with memory.transaction(self.conn):
+            checkpoints.put(self.conn, task, "b", dict(
+                id="child", topic="private topic", base=None, stage="test", status="in_progress",
+                by="agent", summary="Hidden experiment", why="Measure", sources=[{"reference": "trial.log"}]), memory)
+        self.write("plan", "plan", task_id=task)
+        claim = self.write("claim", "claim", task_id=task, actor="chat:a", revision=1)
+        fields = dict(task_id=task, actor="chat:a", revision=2, claim_id=claim["claim_id"], result="Done")
+        receipt = self.write("finish", "finish", **fields)
+        self.assertEqual(receipt["board_stage"], "done")
+        self.assertEqual(receipt["checkpoint_scope_warning"], "other_projects_not_checked")
+        self.assertNotIn("checkpoint_readiness", receipt)
+        self.assertNotIn("private topic", str(receipt))
+        self.assertEqual(self.write("finish", "finish", **fields), receipt)
 
     def test_plan_preserves_the_entry_and_legacy_status(self):
         task = self.shared(work_state="planned")

@@ -791,10 +791,11 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
 
     prefix = ("richi --project-path %s " % shlex.quote(str(project_path))) if project_path else "richi "
     if chosen["executor_role"] == "human":
+        scenario_tasks.attach_checkpoint_context(conn, rendered, run_row, prefix)
         rendered["answer_command"] = "%sscenario answer %s %s VALUE" % (prefix, run_id, chosen["step_key"])
     else:
         rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, chosen["step_key"])
-        scenario_tasks.attach_task_hints(rendered, run_row, prefix)
+        scenario_tasks.attach_task_hints(rendered, run_row, prefix, conn=conn)
         if spec["type"] == "storage":
             rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
 
@@ -912,7 +913,7 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     rendered["status"] = "claimed"
     rendered["lease_until"] = lease_until
     rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, step_key)
-    scenario_tasks.attach_task_hints(rendered, run_row, prefix)
+    scenario_tasks.attach_task_hints(rendered, run_row, prefix, conn=conn)
     if spec["type"] == "storage":
         rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
     return {"status": "claimed", "run_id": run_id, "step_key": step_key, "lease_until": lease_until, "step": rendered}

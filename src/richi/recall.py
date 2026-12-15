@@ -1420,7 +1420,12 @@ def _task_checkpoints(conn, item, record, project, checked_project):
     if not scope or scope not in projects:
         return None
     from . import checkpoints
-    return checkpoints.preview(conn, record["id"], scope, preferred=item.get("checkpoint_id"))
+    preview = checkpoints.preview(conn, record["id"], scope, preferred=item.get("checkpoint_id"))
+    if preview and "checkpoint" in item["reasons"]:
+        for match in ("exact", "approximate"):
+            if "checkpoint_condition_" + match in item["reasons"]:
+                preview["condition_match"] = match
+    return preview
 
 
 def _checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api):
@@ -1433,12 +1438,15 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
     scope_project = anchor_project or project
     cp_terms = [normalize(term) for term in terms if len(term) > 1]
     measured = measurements.MeasurementQuery(question_text)
+    # Keep values verbatim. Tokenization discards single digits and can
+    # conflate a measurement or another field with the requested condition.
+    conditions = re.findall(r"(?<!\S)([\w.-]+)=([^\s,;?]+)", question_text)
     probes = measured.lookup_terms().union(cp_terms)
     for term in cp_terms:
         probes.update(search_prefixes(term))
-    if not probes:
+    if not probes and not conditions:
         return
-    gate, patterns = search_index.annotation_gate(conn, probes)
+    gate, patterns = ("", []) if conditions else search_index.annotation_gate(conn, probes)
     subjects, symbols = technical_subjects(query), short_subjects(query)
     anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
     best_by_ref = {}
@@ -1477,9 +1485,12 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             measurement_hits.clear()
             exact_units.clear()
         matched = term_hits | measurement_hits
+        exact = bool(conditions) and all(point.get("conditions", {}).get(k) == v for k, v in conditions)
+        if exact:
+            matched.update(k + "=" + v for k, v in conditions)
         if not matched:
             continue
-        if cp_terms and not (measured.numbers and measurement_hits):
+        if not exact and cp_terms and not (measured.numbers and measurement_hits):
             rec_fields = record_fields(record)
             combined_hits = set(term_hits) | {t for t in cp_terms if term_points(t, rec_fields)}
             min_terms = 2 if len(cp_terms) >= 3 else 1
@@ -1487,13 +1498,15 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
                 continue
         written_units = measured.matched_quantity_units(measurement_hits) if rows else ()
         annotated = dict(record, summary=" ".join((record["summary"], cp_norm, *units, *measurement_hits, *written_units, *exact_units)))
-        if not (keys and matches_key(record, keys)) and (
+        if not exact and not (keys and matches_key(record, keys)) and (
             not matches_subject(annotated, subjects, matched_anchors=matched_anchors)
             or not matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
         ):
             continue
         score = 2 * len(matched) + 28 * len(matched) / max(len(terms), len(cp_terms), len(matched))
         reasons = ["checkpoint"]
+        if conditions:
+            reasons.append("checkpoint_condition_exact" if exact else "checkpoint_condition_approximate")
         if measurement_hits:
             reasons.append("measurement")
         for hit in matched_anchors:
@@ -1506,7 +1519,8 @@ def _checkpoint_matches(conn, query, question_text, terms, keys, states, project
             score += 18
             reasons.append(p_reason)
         prev = best_by_ref.get(ref)
-        if prev is None or (score, point["created_at"]) > (prev["score"], prev["checkpoint_time"]):
+        if prev is None or (exact, score, point["created_at"]) > (
+                "checkpoint_condition_exact" in prev["reasons"], prev["score"], prev["checkpoint_time"]):
             best_by_ref[ref] = {"ref": ref, "record": record, "score": score, "reasons": reasons,
                                 "checkpoint_id": point["id"], "checkpoint_time": point["created_at"]}
     for item in best_by_ref.values():

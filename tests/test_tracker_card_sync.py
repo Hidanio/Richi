@@ -20,7 +20,7 @@ const document={hidden:false},location={href:'http://localhost/tracker'};
 const params=new URLSearchParams(),projectViews=['overview','knowledge'],priorUrls=[];
 const history={pushState(_state,_title,url){priorUrls.push(location.href);location.href=url.href},
   replaceState(_state,_title,url){location.href=url.href}};
-const node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],dataset:{},
+let node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],dataset:{},
   classList:{toggle(){},add(){},remove(){}},append(...children){this.children.push(...children)},
   after(){},scrollIntoView(){},attributes:{},setAttribute(k,v){this.attributes[k]=String(v)},removeAttribute(k){delete this[k]},
   replaceChildren(...children){this.children=children;this.textContent=''}});
@@ -59,6 +59,30 @@ const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
 class TrackerSyncTests(TrackerBrowserFixture, unittest.TestCase):
+    def test_finish_warning_uses_the_receipt_even_if_the_preflight_was_clear(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        opening = source[source.index("function openTransition("):source.index("const expandedTaskRuns=")]
+        self.run_page(opening + r"""
+if(!global.crypto)global.crypto=require('crypto').webcrypto;
+global.message=text=>{$('feedback').textContent=text};
+global.assignmentKey=()=> 'claim';
+$('transition-form').reset=()=>{};
+$('transition').showModal=()=>{$('transition').open=true};
+const intent={action:'finish',project,task_id:'a',claim_id:'x',revision:2};
+replies.push(respond(card),unavailable,respond({experiments:[]}));
+await load();openTransition(intent,{title:'A'});await new Promise(setImmediate);
+assert.equal($('transition-warning').textContent,'checkpointCheckUnknown');
+replies.push(respond({...card,card:{project_ids:['demo','other']},checkpoints:{resumable_count:0}}),respond({experiments:[]}));
+openTransition({...intent},{title:'A'});await new Promise(setImmediate);
+assert.equal($('transition-warning').textContent,'checkpointShared');
+replies.push(respond({...intent,id:'a',checkpoint_scope_warning:'other_projects_not_checked',
+  checkpoint_readiness:{ready_to_close:false,unfinished_topics:['late'],needs_recheck_topics:['stale']}}),respond(card));
+await submitIntent({...intent,result:'Done'});
+const feedback=$('feedback').children.map(el=>el.textContent).join(' ');
+for(const expected of ['checkpointFinishedWarning','late','stale','checkpointShared'])assert.ok(feedback.includes(expected),feedback);
+assert.equal(pending,null);
+""")
+
     def test_diagram_preserves_forks_and_packs_only_disjoint_lanes(self):
         diagram = (serve.BASE / "map_assets" / "checkpoint_diagram.js").read_text(encoding="utf-8")
         self.run_page(diagram + r"""
@@ -94,6 +118,90 @@ const deep=checkpointLanes(Array.from({length:1000},(_,i)=>({
 assert.equal(checkpointLayout(deep.main,new Set(deep.byId.keys())).rows.length,1000);
 const long=checkpointLanes(Array.from({length:10001},(_,i)=>({id:String(i)})));
 assert.equal(checkpointLayout(long.main,new Set()).rows.length,1);
+""")
+
+    def test_full_tree_loads_second_page_retries_navigates_and_refreshes_selected_evidence(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        render = source[source.index("function checkpointEntry("):source.index("function renderDetail(")]
+        assets = serve.BASE / "map_assets"
+        scripts = "".join((assets / name).read_text(encoding="utf-8") for name in (
+            "checkpoint_diagram.js", "checkpoint_timeline.js"))
+        self.run_page(scripts + render + r"""
+const language='en',readingText=text=>node('p',text);
+const turn=()=>new Promise(setImmediate),frames=[];
+global.requestAnimationFrame=callback=>frames.push(callback);
+global.ResizeObserver=class{observe(){}};
+global.getComputedStyle=()=>({getPropertyValue(){return 'black'}});
+global.innerHeight=800;
+const baseNode=node;
+const text=el=>typeof el==='string'?el:el.textContent+' '+el.children.map(text).join(' ');
+const matches=(el,selector)=>selector.startsWith('.')?el.className===selector.slice(1):el.tagName===selector.toUpperCase();
+node=(tag,value,cls)=>({...baseNode(tag,value),className:cls,style:{setProperty(){}},isConnected:true,
+  clientWidth:460,clientHeight:320,scrollLeft:0,scrollTop:0,scrollWidth:460,
+  getBoundingClientRect(){return {left:0,top:0,width:460,right:460}},
+  focus(){document.activeElement=this},
+  contains(el){return this===el||this.children.some(child=>child.contains?.(el))},
+  remove(){this.parentElement.children=this.parentElement.children.filter(n=>n!==this)},
+  append(...children){for(const c of children)if(typeof c==='object')c.parentElement=this;this.children.push(...children)},
+  querySelector(selector){return this.querySelectorAll(selector)[0]},
+  querySelectorAll(selector){return this.children.flatMap(c=>typeof c==='string'?[]:
+    [...(matches(c,selector)?[c]:[]),...c.querySelectorAll(selector)])},
+  getContext(){return new Proxy({},{get:(target,key)=>target[key]||(()=>{})})}
+});
+const rows=Array.from({length:251},(_,i)=>({id:'p'+i,topic:i?'trial':'origin',number:i+1,
+  branch_from:i?'p0':null,current:i===0||i===250,needs_recheck:false,status:'done',summary:'Trial '+i,stage:'test'}));
+const page={tree:true,project,task:'a',total:1,offset:0,revision_count:251,branch_count:1,
+  items:[{...rows[0],branches:[rows[250]]}]};
+const response={...card,checkpoints:page};
+const batch=items=>respond({...card,checkpoints:{project,diagram:true,items}});
+location.href='http://localhost/tracker?project=demo&ref=entry%3Aa&checkpoints=tree';
+replies.push(respond(response));await load();
+const section=checkpointSection({native_id:'a'},page);
+document.querySelector=selector=>section.querySelector(selector);
+const find=id=>section.querySelectorAll('button').find(btn=>btn.dataset.checkpoint===id);
+const first=rows.slice(0,250);
+replies.push(batch(first),unavailable);
+find('branch:p0').click({detail:0});
+while(frames.length)frames.shift()();
+await turn();
+const host=section.querySelector('.tree-host');
+assert.ok(text(host).includes('failed'));
+replies.push(batch(first),batch(rows.slice(250)));
+await host.querySelectorAll('button').find(b=>b.textContent==='retry').click();
+const offsets=requests.slice(1).map(r=>new URL(r.url,location.href).searchParams.get('checkpoint_offset'));
+assert.deepEqual(offsets,['0','250','0','250']);
+const viewport=host.querySelector('.tree-viewport');
+assert.equal(viewport.dataset.count,'251');
+assert.equal(document.activeElement.dataset.checkpoint,'tree:p1');
+assert.ok(text(find('tree:p1')).includes('checkpointPrevious'));
+assert.ok(!find('tree:p250'),'offscreen nodes are virtualized');
+host.querySelector('input').valueAsNumber=251;
+host.querySelector('form').onsubmit({preventDefault(){}});
+assert.equal(document.activeElement.dataset.checkpoint,'tree:p250');
+find('tree:p250').onkeydown({key:'ArrowLeft',preventDefault(){}});
+assert.equal(document.activeElement.dataset.checkpoint,'tree:p249');
+document.activeElement.onkeydown({key:'End',preventDefault(){}});
+assert.equal(document.activeElement.dataset.checkpoint,'tree:p250');
+function detail(stale){
+  const point={...rows[250],by:'agent',why:'Measured',created_at:'2026-01-02T03:04:05Z',sources:[],
+    needs_recheck:stale,recheck_reasons:stale?['entry_changed:proof']:[]};
+  return respond({...card,checkpoints:{tree:true,project,items:[point],
+    impact:{target:point,affected_checkpoints:[],related_records:[]}}});
+}
+replies.push(detail(false));find('tree:p250').click({detail:0});await turn();
+const inspect=host.querySelector('.tree-inspector');
+assert.ok(text(inspect).includes('Measured'));
+assert.ok(!text(inspect).includes('checkpointRecheck'));
+const left=viewport.scrollLeft;assert.ok(left>10000);
+replies.push(respond(response),detail(true));
+await refreshBoard();
+assert.ok(text(inspect).includes('entry_changed · proof'));
+assert.ok(text(find('tree:p250')).includes('checkpointRecheck'));
+assert.equal(viewport.scrollLeft,left);
+assert.equal(find('tree:p250').attributes['aria-expanded'],'true');
+inspect.onkeydown({key:'Escape',stopPropagation(){},preventDefault(){}});
+assert.equal(document.activeElement.dataset.checkpoint,'tree:p250');
+assert.equal(find('tree:p250').attributes['aria-expanded'],'false');
 """)
 
     def test_task_summary_and_lane_keep_experiments_separate_from_dependencies(self):
@@ -274,7 +382,7 @@ const richPage={
     related_records:[{ref:'entry:note:1',title:'Consumer note',relation:'cites_experiment'}]
   },
   report:{
-    ready_to_close:false,
+    ready_to_close:false,publication_scope:'1111',publication_revision:'aaaa',
     task:{title:"Task 'quote' $HOME"},
     markdown:'# Report\n<b>literal</b>'
   }
@@ -296,6 +404,20 @@ const dottedReport=checkpointSection(record,{project:'svc.api:prod',history:fals
 const dottedText=parts(dottedReport).join(' ');
 assert.ok(dottedText.includes('--id svc-api-prod-a-report'),'slugified artifact id');
 assert.ok(dottedText.includes('checkpointCopyTemplate'),'cold-start CLI template CTA');
+const command=parts(dottedReport).find(v=>v.startsWith('richi checkpoint report '));
+assert.ok(command.includes('--output ./svc-api-prod-a-report-1111-aaaa.md -- a &&\nrichi artifact put ./svc-api-prod-a-report-1111-aaaa.md'));
+assert.ok(command.endsWith('--request-id svc-api-prod-a-report-1111-aaaa'));
+const shell=require('node:child_process');
+// A pre-existing file makes report fail. Even if the file is readable, publication must not run.
+const run=shell.spawnSync('/bin/sh',['-c','richi() { echo "$1"; return 1; }\n'+command],{encoding:'utf8'});
+assert.equal(run.status,1);assert.equal(run.stdout,'checkpoint\n');
+const changed=renderCheckpointDiffPanel({before:{id:'a'},after:{id:'b'},identical:true,validity_changes:{
+  current:{before:false,after:true},needs_recheck:{before:true,after:false},
+  recheck_reasons:{added:[],removed:['entry_changed:trial']}}},label=>node('a',label),node('a'));
+const changedText=parts(changed).join(' ');
+for(const expected of ['checkpointDiffSame','checkpointPrevious','checkpointLatest','checkpointRechecked','entry_changed:trial']){
+  assert.ok(changedText.includes(expected),expected);
+}
 location.href='http://localhost/tracker?project=demo&view=backlog&ref=entry%3Aa&checkpoint_resume=1&checkpoint_resume_topic=cache&checkpoint_before=p1&checkpoint_after=p2&checkpoint_impact=p1&checkpoint_report=1';
 setUrl();
 const preserved=new URL(location.href).searchParams;

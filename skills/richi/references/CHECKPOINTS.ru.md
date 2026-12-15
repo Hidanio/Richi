@@ -153,13 +153,15 @@ Richi сохраняет весь массив в одной транзакци�
 Для новой версии передай точку целиком с новым ID. Сохрани значимые условия,
 источники и зависимости.
 Опусти поля, доступные только при чтении, — `current`, `created_at`, `task_updated_at`,
-`evidence_revisions`, `confirmation`, `needs_recheck` и `recheck_reasons`.
+`evidence_revisions`, `confirmation_review`, `confirmation`, `needs_recheck` и `recheck_reasons`.
 
 Если связанная запись или контрольная точка родительской темы обновилась без
 влияния на вывод, подтверди текущую точку без повторной отправки всего JSON:
 
+Сначала прочитай `confirmation_review` в `checkpoint list`. Сверь ID зависимостей и версии записей с проверенными данными. Замени TOKEN значением `confirmation_review.token`. Если за время проверки основания изменились, перечитай их. Для повтора после потери ответа передай те же аргументы вместе с токеном.
+
 ```sh
-richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason "Правка оформления карточки эксперимента"
+richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason "Правка оформления карточки эксперимента"
 ```
 
 Команда `checkpoint confirm` проверяет, что `batch-1` остаётся текущей вершиной
@@ -323,3 +325,9 @@ richi --project-path . checkpoint report task:EXAMPLE-17 --project demo --langua
 `needs_recheck`. Флаг `--output` сохраняет Markdown в новый файл без перезаписи
 существующих путей; готовый отчёт можно опубликовать в хранилище workspace через
 [`artifact put`](ARTIFACTS.ru.md) с `--type report` и `--task task:EXAMPLE-17`.
+
+## Что меняет следующую проверку
+
+В `brief` и `recall` смотри `condition_match`. Значение `exact` означает, что все запрошенные пары совпали в одной текущей точке. Значение `approximate` требует сверки. Команда `checkpoint check` сравнивает текущую версию. При смене условий сначала разбери отличия. В `past_attempts` попадают до трёх прежних неудачных попыток с теми же условиями из последних 100 версий темы. Если `past_attempts_truncated` истинно, дочитай историю.
+
+В `checkpoint resume` сначала смотри основания активных тем. В подсказку попадает до восьми завершённых решений. Полный JSON содержит остальные. Эта команда сверяет файлы артефактов и снимки с диском. Внешняя ссылка получает статус `external`, её нужно проверить отдельно. Пропажа или недоступность файла требует перепроверки. Для общей карточки `checkpoint_scope_warning` при завершении напоминает, что проверяли только выбранный проект.

@@ -301,30 +301,16 @@ On the reference macOS run, the 12 versions totaled 372 file references (7,227,0
 
 ## Task checkpoint handoff comparison
 
-Compare three multi-session task handoff strategies across six paired synthetic stories (13 verification checks per arm) in isolated disposable SQLite stores:
+Six synthetic stories test which facts can be recovered using known IDs in three separate SQLite stores. Each uses task prose, tagged notes or checkpoints. All strategies may read history and attempt a stale write guarded by `expected_updated_at` or `base`.
 
 ```sh
 python benchmarks/checkpoints/evaluate_checkpoints.py
 python benchmarks/checkpoints/evaluate_checkpoints.py --output /tmp/richi-checkpoints.json --markdown-output /tmp/richi-checkpoints.md
 ```
 
-Each story runs the same sequence of stage updates through three arms via real `richi --compact-json` subprocesses with user environment variables cleared:
+Seven shared checks cover an earlier rejection, the v1 digest, a corrected observation, parallel conclusions, stale writes, a settled constraint and an invalid premise. Separate `capabilities` probes cover automatic alerts, version comparison, recovery and dependency tracking. Their calls and bytes count towards cost. Their results are excluded from the shared score. Passing does not require beating another strategy.
 
-- `task_prose_only` updates the task entry's `summary` and `decision_card` as work moves across subsystems.
-- `notes_and_tags` records a separate `note` or `experiment` entry per topic with shared project and task tags.
-- `checkpoints` appends topic checkpoints with `checkpoint put` and inspects handoff questions with `checkpoint check`, `checkpoint list`, `checkpoint resume`, `checkpoint diff`, `checkpoint impact` and `checkpoint report`.
-
-The six stories test duplicate retry prevention after later topics overwrite the short task summary, version-to-version conclusion and measurement diffs while recovering a pinned `v1` artifact SHA-256 after `v2` is published, post-decision mutation of a cited `experiment` entry, parallel writers under shared tags with a stale `base` write attempt, recovery of interrupted trials with intact versus cleaned `cleanup start` scratch directories, and two-hop downstream blast-radius tracing of an invalidated foundation decision without flagging an independent topic.
-
-On the reference run across all 6 stories (13 checks per arm), `checkpoints` passed 13/13 checks (100.0%) in 28 write calls, 8 authoring reads and 9 handoff reads, whereas `notes_and_tags` passed 2/13 checks (15.4%) in 34 write calls and `task_prose_only` passed 1/13 checks (7.7%) in 19 write calls:
-
-| Arm | Checks passed | Handoff read calls | Handoff read bytes | Author read calls | Write CLI calls | Write input bytes | SQLite delta bytes | Read-only store intact |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| `task_prose_only` | 1/13 (7.7%) | 7 | 7,210 | 10 | 19 | 8,308 | 8,192 | yes |
-| `notes_and_tags` | 2/13 (15.4%) | 7 | 8,347 | 9 | 34 | 14,243 | 8,192 | yes |
-| `checkpoints` | 13/13 (100.0%) | 9 | 24,368 | 8 | 28 | 13,874 | 16,384 | yes |
-
-These deterministic CLI checks measure stored provenance, invalidation precision, and read/write byte overhead; they do not measure live model adherence or human reading speed, which require separate blind trials.
+For a separate behavior check, give fresh readers unlabeled `scenario next --claim` packets. Compare whether they recover the rejection, differentiate changed inputs and respect approval. The script measures data availability. It does not measure agent choices or time savings.
 
 ## Other experiments
 

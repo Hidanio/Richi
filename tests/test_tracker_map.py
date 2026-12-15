@@ -196,7 +196,17 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(cp["resume"]["items"][0]["checkpoint"]["id"], "6")
         self.assertEqual(cp["diff"]["lineage"], "ancestor")
         self.assertEqual(cp["impact"]["target"]["id"], "0")
-        self.assertIn("markdown", cp["report"])
+        report = cp["report"]
+        self.assertIn("markdown", report)
+        def publication():
+            return self.fetch("GET", url + "&project=alpha&checkpoint_report=1")[1]["checkpoints"]["report"]
+
+        self.assertEqual(publication()["publication_revision"], report["publication_revision"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            checkpoints.put(conn, "shared", "alpha", dict(point, id="7", base="6"), memory)
+        newer = publication()
+        self.assertEqual(newer["publication_scope"], report["publication_scope"])
+        self.assertNotEqual(newer["publication_revision"], report["publication_revision"])
         self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=beta")[0], 404)
 
     def test_checkpoint_tree_lists_one_lane_and_jumps_across_projects_and_pages_safely(self):
@@ -250,7 +260,7 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual([p["number"] for p in diagram["items"]], list(range(1, 131)))
         self.assertEqual(diagram["items"][5], dict(
             id="t2", number=6, topic="cache", stage="test", status="in_progress",
-            summary="x" * 179 + "…", branch_from="b", current=True))
+            summary="x" * 179 + "…", branch_from="b", current=True, needs_recheck=True))
         self.assertEqual(diagram["items"][6]["branch_from"], "t1")
         self.assertFalse(diagram["items"][2]["current"])
         self.assertNotIn("branch_from", diagram["items"][7])

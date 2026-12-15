@@ -230,7 +230,7 @@ def _inspect(conn, args, api, *, full_group_refs=False):
     from . import checkpoints
     checkpoint_integrity_ok = True
     try:
-        checkpoints.validate_store(conn)
+        checkpoints.validate_store(conn, api)
     except api.MemoryError as exc:
         checkpoint_integrity_ok = False
         add("corrupt_checkpoint_metadata", "error", _short(exc, 300))

@@ -149,14 +149,16 @@ content fails. On a base conflict, reread the current checkpoint and reconcile
 the evidence. For a new revision, supply the whole checkpoint with its new ID,
 preserving relevant conditions, sources and dependencies.
 Omit the read-only fields `current`, `created_at`, `task_updated_at`,
-`evidence_revisions`, `confirmation`, `needs_recheck` and `recheck_reasons`.
+`evidence_revisions`, `confirmation_review`, `confirmation`, `needs_recheck` and `recheck_reasons`.
 
 When a cited entry or an upstream topic checkpoint changes without affecting a
 current topic's conclusion, re-pin the current checkpoint without resending its
 full JSON payload:
 
+Read `confirmation_review` in `checkpoint list`. Check the listed dependency IDs and entry revisions against the evidence you verified. Replace TOKEN with `confirmation_review.token`. Review again if inputs changed during verification. For a lost reply, retry with identical arguments including the token.
+
 ```sh
-richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --reason "Formatting edit on experiment card only"
+richi --project-path . checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason "Formatting edit on experiment card only"
 ```
 
 `checkpoint confirm` verifies that `batch-1` is still the topic's current head,
@@ -316,3 +318,9 @@ topic is unfinished or flagged with `needs_recheck`. When `--output` writes a
 new Markdown file (existing files are never overwritten), publish it to the
 workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
 `--task task:EXAMPLE-17`.
+
+## What changes the next action
+
+Inspect `condition_match` in `brief` and `recall`. An `exact` match places every requested pair on one current checkpoint. Verify an `approximate` match. The `checkpoint check` action compares the current revision. Inspect changed inputs first. Its `past_attempts` include up to three prior failed attempts with identical conditions among the last 100 topic revisions. Read history if `past_attempts_truncated` is true.
+
+When using `checkpoint resume`, check the basis of active topics first. The prompt lists up to eight settled topics. The complete JSON includes the rest. Resume verifies local artifact and snapshot bytes. Check `external` references separately. Missing or unchecked local files require review. For a shared task, `checkpoint_scope_warning` at finish reminds you that readiness covers only the selected project.

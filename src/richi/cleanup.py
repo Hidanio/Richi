@@ -217,6 +217,7 @@ def _inspect(receipt, path, kind, shared, cache=None, deadline=None, hardlinks=N
     if path.name.startswith(cleanup_temp.HOLD_PREFIX) and path.parent == Path(receipt["scratch_dir"]):
         reason = "An interrupted cleanup left recovery data for manual review"
     elif entry and (item["path"] != str(path) or _identity(path) != entry["identity"]):
+        item["identity_changed"] = True
         reason = "The registered external path was replaced"
     elif str(path) in shared:
         reason = "Another experiment in this workspace also tracks this path"
@@ -385,7 +386,7 @@ def recovery_state(settings, experiment, *, checked_project=None, timeout=5, cla
         status = "cleaned"
     elif incomplete:
         status = "incomplete"
-    elif missing or (not report["scratch_present"] and live):
+    elif missing or any(item.get("identity_changed") for item in live) or (not report["scratch_present"] and live):
         status = "partial"
     else:
         status = "intact"

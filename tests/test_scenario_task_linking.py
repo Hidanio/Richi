@@ -149,6 +149,43 @@ class ScenarioTaskLinkingCLITests(unittest.TestCase):
             self.assertNotIn("checkpoint_hint", rendered)
             self.assertNotIn("checkpoint_guidance", rendered)
 
+    def test_linked_research_refreshes_rejections_across_chats_claims_and_gate(self):
+        scope = ("--project", "svc")
+        task = self.cli("tracker", "add", "Latency", *scope, "--outcome", "Pick worker count",
+                        "--request-id", "work")["task_id"]
+        trial = dict(id="reject-2", topic="batch", stage="trial", base=None, status="rejected", by="owner",
+                     conditions={"workers": "2"}, summary="Reject two workers.", why="230 ms exceeds 200 ms",
+                     revisit_when="Change worker count", sources=[{"reference": "trace.log", "locator": "line 17"}])
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(trial))
+        start = ("scenario", "run", "engineering-research", *scope, "--input", "question=Queue latency")
+        other = self.cli(*start)["run_id"]
+        self.assertNotIn("checkpoint_context", self.cli("scenario", "next", other)["step"])
+        chat = "antigravity:new-chat"
+        run = self.cli(*start, "--task", task, chat=chat)["run_id"]
+        def step(*args):
+            return self.cli("scenario", *args, chat=chat)["step"]
+        first = step("next", run)
+        ctx = first["checkpoint_context"]
+        self.assertEqual(ctx["task_state"], "hypothesis")
+        self.assertEqual(ctx["items"][0]["why"], trial["why"])
+        self.assertIn("avoid repeating", first["checkpoint_guidance"])
+        self.assertEqual(first["artifact_task_id"], "task:scenario-" + run)
+        next_trial = dict(trial, id="accept-4", base="reject-2", conditions={"workers": "4"},
+                          status="accepted", summary="Use four workers", why="145 ms")
+        self.cli("checkpoint", "put", task, *scope, "--json", "-", stdin_text=json.dumps(next_trial))
+        fresh = step("claim", run, first["key"])["checkpoint_context"]
+        self.assertEqual(fresh["items"][0]["id"], "accept-4")
+        self.assertFalse(fresh["past_attempts"][0]["current"])
+        self.assertEqual(fresh["past_attempts"][0]["source"]["locator"], "line 17")
+        result = dict(status="done", summary="Check worker count",
+                      data=dict(hypotheses=["improved latency"], kill_criteria=["p95 over 200 ms"]))
+        self.cli("scenario", "report", run, first["key"], "--json", "-", stdin_text=json.dumps(result), chat=chat)
+        gate = step("next", run)
+        self.assertEqual(gate["checkpoint_context"], fresh)
+        self.assertEqual(gate["id"], "approve_experiment")
+        self.assertNotIn("report_command", gate)
+        self.assertNotIn("artifact_task_id", gate)
+
     def test_backlog_excludes_synthetic_scenario_run_entries_and_blocks_todo_promotion_to_them(self):
         self._add_review_and_record_scenario()
         added = self.cli("tracker", "add", "Real backlog task", "--project", "svc", "--outcome", "Clean UI", "--request-id", "req-add-1")

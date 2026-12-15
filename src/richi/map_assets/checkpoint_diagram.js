@@ -82,8 +82,9 @@ async function checkpointDiagram(host,state,page,panelRoute,collapse,keyboard){
   }
   async function loadTree(){
     try{
-      const points=state.points||[];
-      // The history is append-only. A later write belongs to the next tracker refresh.
+      // Appending can supersede an earlier point. Editing evidence can flag an offscreen topic.
+      const cached=state.points?.length===page.revision_count&&state.validity===page.diagram_validity;
+      const points=cached?state.points:[];
       while(points.length<page.revision_count){
         count.textContent=t('loading')+' '+points.length+' / '+page.revision_count;
         const batch=await request({checkpoints:'diagram',checkpoint_offset:points.length});
@@ -92,13 +93,14 @@ async function checkpointDiagram(host,state,page,panelRoute,collapse,keyboard){
         points.push(...batch.items.slice(0,page.revision_count-points.length));
       }
       state.points=points;
+      state.validity=page.diagram_validity;
       const model=checkpointLanes(points);
       if(!state.open){
         state.open=new Set();
         for(let entry=model.byId.get(state.anchor);entry;entry=entry.parent)state.open.add(entry.point.id);
       }
       if(state.all)for(const entry of model.byId.values())if(entry.children.length)state.open.add(entry.point.id);
-      drawCheckpointDiagram({content,count,state,model,page,panelRoute,request,keyboard});
+      drawCheckpointDiagram({host,content,count,state,model,page,panelRoute,request,keyboard});
       if(host.dataset.restoreFocus&&document.activeElement===document.body){
         const same=Array.from(host.querySelectorAll('[data-checkpoint]')).find(el=>el.dataset.checkpoint===host.dataset.restoreFocus);
         (same||close).focus({preventScroll:true});
@@ -112,7 +114,7 @@ async function checkpointDiagram(host,state,page,panelRoute,collapse,keyboard){
   await loadTree();
 }
 
-function drawCheckpointDiagram({content,count,state,model,page,panelRoute,request,keyboard}){
+function drawCheckpointDiagram({host,content,count,state,model,page,panelRoute,request,keyboard}){
   const viewport=node('div',undefined,'tree-viewport'),surface=node('div',undefined,'tree-surface');
   const tools=node('div',undefined,'tree-tools'),inspect=node('div',undefined,'tree-inspector');
   const overview=node('canvas',undefined,'tree-overview');
@@ -196,7 +198,7 @@ function drawCheckpointDiagram({content,count,state,model,page,panelRoute,reques
   }
   function clearDetails(){
     mounted.get(state.selected)?.querySelector('.path-point').setAttribute('aria-expanded','false');
-    state.selected=null;inspect.replaceChildren();
+    state.selected=null;host.refreshSelected=null;inspect.replaceChildren();
   }
   async function details(entry,focus=false){
     const p=entry.point,id=p.id;
@@ -215,18 +217,46 @@ function drawCheckpointDiagram({content,count,state,model,page,panelRoute,reques
       if(e.key==='Escape'){e.stopPropagation();e.preventDefault();back();}
     };
     if(focus)close.focus();
-    try{
-      const result=await request({checkpoints:'tree',checkpoint_impact:id});
-      if(!body.isConnected)return;
-      const point=result.items.find(row=>row.id===id);
-      body.replaceChildren(checkpointEntry(point,page.task,result,(label,opts)=>panelRoute(label,opts,result)));
-      if(focus!==null){
-        const top=inspect.getBoundingClientRect().top;
-        if(top>innerHeight-200)window.scrollBy(0,top-innerHeight+200);
+    let previous;
+    async function refresh(){
+      try{
+        const result=await request({checkpoints:'tree',checkpoint_impact:id});
+        if(!body.isConnected)return;
+        const point=result.items.find(row=>row.id===id);
+        const snapshot=JSON.stringify([point,result.impact]);
+        if(previous===snapshot)return;
+        const initial=previous===undefined;
+        previous=snapshot;
+        if(point.current!==p.current||point.needs_recheck!==p.needs_recheck){
+          Object.assign(p,{current:point.current,needs_recheck:point.needs_recheck});
+          const target=mounted.get(id)?.querySelector('.path-point');
+          if(target)labelPoint(target,p);
+        }
+        const updated=checkpointEntry(point,page.task,result,(label,opts)=>panelRoute(label,opts,result));
+        const expanded=Array.from(body.querySelectorAll('details'),el=>el.open);
+        body.replaceChildren(updated);
+        body.querySelectorAll('details').forEach((el,i)=>{if(expanded[i])el.open=true;});
+        if(initial&&focus!==null){
+          const top=inspect.getBoundingClientRect().top;
+          if(top>innerHeight-200)window.scrollBy(0,top-innerHeight+200);
+        }
+      }catch{
+        if(!body.isConnected)return;
+        host.refreshSelected=null;
+        body.replaceChildren(node('span',t('failed'),'warning'),button(t('retry'),()=>details(entry,true)));
       }
-    }catch{
-      body.replaceChildren(node('span',t('failed'),'warning'),button(t('retry'),()=>details(entry,true)));
     }
+    await refresh();
+    if(body.isConnected&&previous!==undefined)host.refreshSelected=refresh;
+  }
+  function labelPoint(point,p){
+    const previous=p.current===false?t('checkpointPrevious'):'';
+    const warning=p.needs_recheck?t('checkpointRecheck'):'';
+    point.title=[p.topic,p.stage,previous,warning,p.summary].filter(Boolean).join('\n');
+    const meta=node('span',undefined,'path-point-meta');
+    meta.append(node('span','#'+p.number),node('span',checkpointStatus(p.status),'path-status'));
+    point.replaceChildren(meta,node('strong',p.topic),node('span',previous||p.stage,'path-stage'),
+      node('span',warning||p.summary,warning?'path-excerpt warning':'path-excerpt'));
   }
   function makeCard(entry){
     const p=entry.point,box=node('div',undefined,'tree-node mark-'+p.status);
@@ -236,10 +266,7 @@ function drawCheckpointDiagram({content,count,state,model,page,panelRoute,reques
     });
     point.className='path-point';point.dataset.checkpoint='tree:'+p.id;
     point.setAttribute('aria-expanded',String(state.selected===p.id));
-    point.title=p.topic+' · '+p.stage+'\n'+p.summary;
-    const meta=node('span',undefined,'path-point-meta');
-    meta.append(node('span','#'+p.number),node('span',checkpointStatus(p.status),'path-status'));
-    point.append(meta,node('strong',p.topic),node('span',p.stage,'path-stage'),node('span',p.summary,'path-excerpt'));
+    labelPoint(point,p);
     point.onkeydown=e=>{
       const {lane,index:i}=entry;
       const dir={ArrowUp:-1,ArrowDown:1}[e.key];

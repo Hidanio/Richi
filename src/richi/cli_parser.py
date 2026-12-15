@@ -285,6 +285,8 @@ def add_checkpoint_commands(commands, bounded):
     confirm.add_argument("--id", required=True, metavar="NEW_ID", help="New checkpoint ID for the confirmed revision")
     confirm.add_argument("--by", help="Author identifier for the confirmation (default: previous checkpoint author)")
     confirm.add_argument("--reason", help="Optional note explaining why the conclusion still holds")
+    confirm.add_argument("--review-token", metavar="TOKEN",
+                         help="Token from checkpoint list confirmation_review, required to pin changed inputs")
     resume.add_argument("--topic", help="Inspect and prepare continuation for one exact topic")
     diff.add_argument("before", metavar="BEFORE", help="Baseline checkpoint ID within this task and project")
     diff.add_argument("after", metavar="AFTER", help="Target checkpoint ID within this task and project")

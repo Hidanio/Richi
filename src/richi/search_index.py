@@ -9,7 +9,8 @@ History snapshots and evidence bodies are never copied into this index.
 import json
 import re
 
-from . import checkpoint_index, checkpoints, decision_cards, measurements, source_anchors
+from . import checkpoints, decision_cards, measurements, source_anchors
+from .checkpoint_data import index as checkpoint_index
 
 
 VERSION = "2"

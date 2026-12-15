@@ -200,8 +200,12 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
         if action == "finish":
             from . import checkpoints
             cp_ready = checkpoints.readiness(conn, values["task_id"], project)
-            if cp_ready is not None and not cp_ready["ready_to_close"]:
+            if cp_ready is not None:
                 result["checkpoint_readiness"] = cp_ready
+            # The board is global to this task. Do not query another project's decisions.
+            if conn.execute("SELECT 1 FROM entry_projects WHERE entry_id=? AND project_id<>? LIMIT 1",
+                            (values["task_id"], project)).fetchone():
+                result["checkpoint_scope_warning"] = "other_projects_not_checked"
     elif action == "capture":
         source = values.get("source")
         local_source = _graph_source(conn, source) if source else False

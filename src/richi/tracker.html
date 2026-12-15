@@ -75,7 +75,8 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
 .checkpoint.st-in_progress,.checkpoint.st-proposed,.checkpoint.st-inconclusive{border-inline-start-color:#c99752}
 .checkpoint.previous{border-inline-start-color:var(--line-strong)}
 .checkpoint h4{margin:0;font-size:15px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px}.checkpoint details{margin:0}.checkpoint details>*+*{margin-top:5px}
-.checkpoint .warning{font-size:13px;color:var(--error);white-space:pre-wrap}
+.checkpoint .warning{font-size:13px;white-space:pre-wrap}
+.warning,#transition-warning{color:var(--error);overflow-wrap:anywhere}
 .checkpoint-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px}
 .checkpoint-panel{display:grid;gap:10px;padding:13px 15px;min-width:0;background:var(--panel);border:1px solid var(--line-strong);border-radius:9px}
 .checkpoint-panel h4{margin:0;font-size:14.5px}
@@ -196,7 +197,7 @@ nav{border-bottom:1px solid var(--line);gap:4px;align-items:stretch}nav button{d
   <p id="form-error" role="alert"></p><div class="actions"><button type="button" id="cancel" data-t="cancel">Отмена</button><button class="primary" id="submit" data-t="save">Сохранить</button></div>
 </form></dialog>
 <dialog id="transition" aria-labelledby="transition-title"><form id="transition-form">
-  <h2 id="transition-title"></h2><p id="transition-task"></p><p id="transition-warning"></p>
+  <h2 id="transition-title"></h2><p id="transition-task"></p><p id="transition-warning" role="status"></p>
   <label class="field" id="experiment-field" hidden><span data-t="experimentFiles">Эксперимент с файлами задачи (необязательно)</span>
     <input id="finish-experiment" list="finish-experiments" pattern="[a-f0-9]{32}" maxlength="32" autocomplete="off">
     <datalist id="finish-experiments"></datalist><small id="experiment-hint" role="status"></small></label>
@@ -284,6 +285,11 @@ const words={
   checkpointImpact:['Последствия решения','Decision impact'],checkpointImpactTitle:['Анализ последствий решения','Decision impact analysis'],
   checkpointImpactNone:['Зависимых выводов и связанных записей проекта не найдено.','No dependent conclusions or related project records found.'],
   checkpointFinishWarning:['Открытых тем или решений для перепроверки — {n}. Проверьте их перед завершением задачи.','Review the {n} open or stale decision topics before finishing this task.'],
+  checkpointCheckUnknown:['Пока неизвестно, есть ли открытые темы. Проверьте решения задачи.','Open topics have not been checked. Review the task decisions.'],
+  checkpointShared:['Завершение относится ко всей задаче. Чекпоинты других проектов не проверялись.','Finishing applies to the whole task. Checkpoints in other projects were not checked.'],
+  checkpointFinishedWarning:['На момент завершения требовали внимания темы','Topics requiring attention at completion'],
+  checkpointRechecked:['Проверка больше не требуется','Recheck no longer required'],
+  checkpointCycle:['Цикл зависимостей мешает определить порядок пересмотра','A dependency cycle prevents ordering the review'],
   checkpointRepairOrder:['Порядок пересмотра тем','Upstream-first topic repair order'],
   checkpointChain:['Цепочка зависимости','Dependency chain'],checkpointActiveRisk:['Действующий вывод опирается на это решение','Active conclusion relies on this decision'],
   checkpointTopicMigrated:['Тема уже перешла на новую версию без этой зависимости','Topic already moved to a newer revision without this dependency'],
@@ -299,7 +305,7 @@ const words={
   checkpointReportReady:['Готово к закрытию: открытых и устаревших тем нет','Ready to close: no unfinished or invalidated topics'],
   checkpointReportOpen:['Есть незавершённые или требующие перепроверки темы','Contains unfinished or invalidated topics'],
   checkpointPublishCmd:['CLI для сохранения и публикации в Хранилище','CLI to save and publish to Storage'],
-  checkpointPublishUpdateHint:['Для новой ревизии уже опубликованного отчёта замените --base 0 на UUID последней версии из artifact show (без --type и --title).','For a new revision of an existing report artifact, replace --base 0 with the latest version UUID from artifact show (omit --type and --title).'],
+  checkpointPublishUpdateHint:['Для новой версии обновите отчёт и скопируйте команду с новым --request-id. Вместо --base 0 укажите UUID последней версии из artifact show и уберите --type и --title. При повторе того же запроса сохраните --request-id.','For a new version, refresh the report and copy the command with a new --request-id. Replace --base 0 with the latest UUID from artifact show and remove --type and --title. Keep the same --request-id when retrying the same request.'],
   checkpointEmptyHint:['Фиксируйте проверенные гипотезы, отклонённые варианты и условия применимости по отдельным темам задачи.','Record tested hypotheses, rejected alternatives and operating conditions per task topic.'],
   checkpointCopyTemplate:['Скопировать CLI-шаблон первой точки','Copy first checkpoint CLI template'],
   checkpointModifiedSource:['Изменён источник','Modified source'],
@@ -807,11 +813,15 @@ function openTransition(intent,item){
   if(finish){
     $('experiment-hint').textContent=t('experimentHint');
     const cpCheckParams=new URLSearchParams({ref:'entry:'+intent.task_id,project:intent.project,checkpoints:'current'});
-    jsonRequest('/api/tracker/card?'+cpCheckParams).then(cardPayload=>{
+    const warning=$('transition-warning');
+    warning.textContent=t('checkpointCheckUnknown');
+    jsonRequest('/api/tracker/card?'+cpCheckParams,{headers:headers()}).then(cardPayload=>{
       if(transitionIntent!==intent)return;
       const count=cardPayload?.checkpoints?.resumable_count;
-      if(count>0)$('transition-warning').textContent=t('checkpointFinishWarning').replace('{n}',String(count));
-    }).catch(()=>{});
+      const local=!Number.isInteger(count)?t('checkpointCheckUnknown'):
+        count>0?t('checkpointFinishWarning').replace('{n}',String(count)):'';
+      warning.textContent=[local,cardPayload?.card?.project_ids?.length>1?t('checkpointShared'):''].filter(Boolean).join(' ');
+    }).catch(()=>{if(transitionIntent===intent)warning.textContent=t('checkpointCheckUnknown');});
     jsonRequest('/api/sanitizer/experiments?project='+encodeURIComponent(intent.project)).then(payload=>{
       if(transitionIntent!==intent)return;
       for(const experiment of payload.experiments){
@@ -1140,9 +1150,14 @@ function renderCheckpointDiffPanel(diff,panelLink,closeLink){
     closeLink
   );
   panel.append(head);
-  if(diff.identical){
-    panel.append(node('p',t('checkpointDiffSame'),'meta'));
-    return panel;
+  if(diff.identical)panel.append(node('p',t('checkpointDiffSame'),'meta'));
+  const current=diff.validity_changes?.current,recheck=diff.validity_changes?.needs_recheck;
+  if(current&&current.before!==current.after){
+    const label=isCurrent=>t(isCurrent?'checkpointLatest':'checkpointPrevious');
+    panel.append(node('p',label(current.before)+' → '+label(current.after),'meta'));
+  }
+  if(recheck&&recheck.before!==recheck.after){
+    panel.append(node('p',t(recheck.after?'checkpointRecheck':'checkpointRechecked'),recheck.after?'warning':'meta'));
   }
   for(const [field,pair] of Object.entries(diff.field_changes||{})){
     const box=node('div',undefined,'checkpoint');
@@ -1164,8 +1179,8 @@ function renderCheckpointDiffPanel(diff,panelLink,closeLink){
     for(const h of [t('measurementMetric'),t('checkpointBefore'),t('checkpointAfter'),t('checkpointDelta')]){const th=node('th',h);th.scope='col';trHead.append(th);}
     thead.append(trHead);
     for(const m of diff.measurement_changes){
-      const bTxt=m.before?m.before.value+' '+m.unit+' ('+m.before.sample+')':'—';
-      const aTxt=m.after?m.after.value+' '+m.unit+' ('+m.after.sample+')':'—';
+      const reading=row=>row?[row.value+' '+m.unit+' ('+row.sample+')',row.reference,row.locator].filter(Boolean).join(' · '):'—';
+      const bTxt=reading(m.before),aTxt=reading(m.after);
       const dTxt=m.delta?m.delta+' '+m.unit:m.change;
       const tr=node('tr');tr.append(node('td',m.metric),node('td',bTxt),node('td',aTxt),node('td',dTxt));tbody.append(tr);
     }
@@ -1195,6 +1210,9 @@ function renderCheckpointImpactPanel(impact,task,scope,closeLink,panelLink){
   panel.append(head);
   if(impact.task_decision_card?.needs_review){
     panel.append(node('p',t('checkpointCardReview')+' · '+impact.task_decision_card.question,'warning'));
+  }
+  if(impact.remediation_blocked_by_cycle?.length){
+    panel.append(node('p',t('checkpointCycle')+' · '+impact.remediation_blocked_by_cycle.join(', '),'warning'));
   }
   if(impact.remediation_order?.length){
     const orderText=impact.remediation_order.map(r=>r.topic+' ('+r.checkpoint_id+')').join(' → ');
@@ -1237,13 +1255,13 @@ function renderCheckpointReportPanel(report,task,scope,closeLink){
   );
   panel.append(head);
   const mdPre=node('pre',report.markdown,'checkpoint-code');
-  const safeScope=(slugifyArtifactId(scope,'project').slice(0,48).replace(/-+$/g,''))||'project';
-  const safeSlug=(slugifyArtifactId(task,'task').slice(0,56).replace(/-+$/g,''))||'task';
-  const artId=(safeScope+'-'+safeSlug+'-report').slice(0,120);
-  const reqId=(safeScope+'-'+safeSlug+'-report-v1').slice(0,200);
+  const safeScope=slugifyArtifactId(scope,'project').slice(0,44);
+  const safeSlug=slugifyArtifactId(task,'task').slice(0,48);
+  const artId=safeScope+'-'+safeSlug+'-report-'+report.publication_scope;
+  const reqId=artId+'-'+report.publication_revision;
   const safeTitle=Array.from(String(report.task.title||task).replace(/\s+/g,' ').trim()||'Report').slice(0,512).join('');
-  const filePath='./'+safeSlug+'-report.md';
-  const publishCmd='richi checkpoint report '+shQuote(task)+' '+shOpt('--project',scope)+' '+shOpt('--output',filePath)+'\n'
+  const filePath='./'+reqId+'.md';
+  const publishCmd='richi checkpoint report '+shOpt('--project',scope)+' '+shOpt('--output',filePath)+' -- '+shQuote(task)+' &&\n'
     +'richi artifact put '+shQuote(filePath)+' --id '+artId+' --base 0 --type report '+shOpt('--title',safeTitle)+' '+shOpt('--project',scope)+' '+shOpt('--task',task)+' --request-id '+reqId;
   const cmdPre=node('pre',publishCmd,'checkpoint-code');
   const actions=node('div',undefined,'checkpoint-actions');
@@ -1804,7 +1822,11 @@ async function load(quiet=false){
     const result=await jsonRequest(endpoint,{headers:headers()});if(obsolete())return;
     if(!Array.isArray(result?.projects)||(cardRef?!result.card:view==='board'?!stages.every(s=>Array.isArray(result.columns?.[s]?.items)):!Array.isArray(result.items)))throw Error(t('failed'));
     pollRead=cardRef?result.card.kind==='task':view==='board';lastReadAt=new Date();readError=null;
-    if(quiet&&!staleRead&&JSON.stringify(result)===JSON.stringify(data))return;
+    if(quiet&&!staleRead&&JSON.stringify(result)===JSON.stringify(data)){
+      // The inspector can show evidence from a different lane than this card.
+      if(cardRef)await document.querySelector?.('.tree-host')?.refreshSelected?.();
+      return;
+    }
     staleRead=false;
     data=result;editing=result.editing===true;
     const key='richi-tracker-pending:'+result.store_id;
@@ -1871,6 +1893,14 @@ async function submitIntent(values,replay=false){
       if(cmd.outcome)$('feedback').append(node('span',' · '+t('draft')+' · '+cmd.outcome,'preserve'));
     }else{
       message(t(replay?'staleAck':'saved')+' · '+cmd.project+' · '+result.id);
+      if(action==='finish'){
+        const readiness=result.checkpoint_readiness;
+        if(readiness?.ready_to_close===false){
+          const topics=new Set([...(readiness.unfinished_topics||[]),...(readiness.needs_recheck_topics||[])]);
+          $('feedback').append(' · ',node('span',[t('checkpointFinishedWarning'),...topics].join(' · '),'warning'));
+        }
+        if(result.checkpoint_scope_warning)$('feedback').append(' · ',node('span',t('checkpointShared'),'warning'));
+      }
       if(action==='plan')$('feedback').append(' · ',link(t('taskLink'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)));
     }
   }catch(error){

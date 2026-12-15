@@ -346,17 +346,15 @@ def _checkpoint_diagram(journal, offset):
     total = _checkpoint_count(journal)
     journal.load_heads()
     rows = journal.conn.execute("""
-        SELECT (SELECT value FROM metadata WHERE key = ? || h.value)
-        FROM metadata h WHERE h.key >= ? AND h.key < ?
-        ORDER BY h.key LIMIT ? OFFSET ?
-    """, (journal.data, prefix, prefix[:-1] + ";", limit, offset))
+        SELECT value FROM metadata WHERE key >= ? AND key < ?
+        ORDER BY key LIMIT ? OFFSET ?
+    """, (prefix, prefix[:-1] + ";", limit, offset))
     items = []
-    for number, (raw,) in enumerate(rows, offset + 1):
-        if raw is None:
-            raise memory.MemoryError("Missing checkpoint in task history")
-        point = json.loads(raw)
+    for number, (identity,) in enumerate(rows, offset + 1):
+        point = journal.view(identity)
         item = _checkpoint_preview(point)
-        item.update(number=number, stage=point["stage"], current=journal.head(point["topic"]) == point["id"])
+        item.update(number=number, stage=point["stage"], current=point["current"],
+                    needs_recheck=point["needs_recheck"])
         if "branch_from" in point:
             item["branch_from"] = point["branch_from"]
         items.append(item)
@@ -437,7 +435,10 @@ def _checkpoint_tree(journal, offset, limit, selected, lane_id):
         point.update(number=number(cid), branches=_checkpoint_branches(journal, branches.get(cid, ()), child_counts))
         items.append(point)
     more = offset + limit < total
+    # Hidden branches can change validity without changing the open count or this lane.
+    stale = [head["id"] for head in heads if journal.view(head["id"])["needs_recheck"]]
     return dict(tree=True, project=journal.project, task=journal.task_id, lane=lane,
+                diagram_validity=hashlib.sha256(memory.dumps(stale).encode()).hexdigest(),
                 latest_id=latest_id, items=items, total=total, offset=offset, revision_count=revisions,
                 branch_count=sum(map(len, branches.values())), has_more=more,
                 next_offset=offset + limit if more else None)
@@ -500,7 +501,13 @@ def _checkpoint_page(conn, record, params, *, schema=0):
             conn, task_id, scope, params["checkpoint_impact"], journal=journal
         )
     if params.get("checkpoint_report") == "1":
-        result["report"] = checkpoints.report(conn, task_id, scope, journal=journal)
+        report = checkpoints.report(conn, task_id, scope, journal=journal)
+        # Slugs can collide. Bind publication to the exact project, task and report revision.
+        identity = hashlib.sha256(memory.dumps([scope, task_id]).encode())
+        report["publication_scope"] = identity.hexdigest()[:16]
+        identity.update(report["markdown"].encode())
+        report["publication_revision"] = identity.hexdigest()[:24]
+        result["report"] = report
     return result
 
 
