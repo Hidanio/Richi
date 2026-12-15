@@ -242,6 +242,61 @@
     return { prose: text };
   }
 
+  // Exported recaps fold newlines to spaces. Pair only standalone runs.
+  // A quoted delimiter in SQL cannot end an example.
+  function recapFences(line) {
+    const spans = [];
+    let open;
+    for (const match of line.matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
+      const marker = match[1], start = match.index + 1, end = start + marker.length;
+      const quote = line[start - 2];
+      if ((quote === "'" || quote === '"') && line[end + match[2].length + 1] === quote) continue;
+      if (!open) {
+        // A bare restart could be another delimiter inside the example.
+        const previous = !match[2] && spans.length ? spans.pop() : null;
+        open = { marker, start: previous ? previous[0] : start };
+      } else if (marker.startsWith(open.marker) && !match[2]) {
+        spans.push([open.start, end]);
+        open = null;
+      }
+    }
+    // The export cannot distinguish an unfinished block from an extra
+    // delimiter. Keep the ambiguous part literal, including apparent links.
+    if (open) spans.splice(0, spans.length, [spans[0]?.[0] ?? open.start, line.length]);
+    return spans;
+  }
+
+  // Only the prose between examples can contain a field separator or
+  // the indentation of another code block. Skip paired inline code too.
+  function recapBoundaries(line, spans) {
+    const separators = [];
+    let last = 0, indent, quote;
+    for (const [start, end] of [...spans, [line.length, line.length]]) {
+      const prose = line.slice(last, start);
+      const tokens = /\\[\\`]|`+|['"]| —(?= )|(?<indent> (?: {4}| {0,3}\t))/g;
+      let match, pairs;
+      while ((match = tokens.exec(prose))) {
+        // A quoted value in indented SQL can contain the trigger label.
+        // A real trigger after the closing quote is still a separate field.
+        if (quote) {
+          if (match[0] === quote) quote = null;
+        } else if (indent != null && (match[0] === "'" || match[0] === '"')) {
+          quote = match[0];
+        } else if (match[0][0] === '`') {
+          pairs ||= codeClosers(prose);
+          const close = pairs.get(match.index);
+          if (close != null) tokens.lastIndex = close + match[0].length;
+        } else if (match.groups.indent) {
+          indent ??= last + match.index;
+        } else if (match[0] === ' —') {
+          separators.push(last + match.index);
+        }
+      }
+      last = end;
+    }
+    return { separators, indent };
+  }
+
   function prepareReportItem(item, depth, references) {
     const line = item[0];
     if (depth === 1) {
@@ -270,11 +325,17 @@
     // Reason IDs can include both the Markdown delimiters and the separators
     // used in the recap. Protect the whole suffix before splitting fields.
     let reasons = '';
-    const suffix = !by && / — (\*(?:причины|reasons): |(?:перепроверить|recheck): )((?:\w+:|dependency_check_incomplete|task_superseded).*)$/.exec(tail);
-    if (suffix) {
-      const wrapper = suffix[1].startsWith('*') && tail.endsWith('*') ? '*' : '';
-      reasons = ' — ' + suffix[1] + reportLiteral(suffix[2].slice(0, suffix[2].length - wrapper.length)) + wrapper;
-      tail = tail.slice(0, suffix.index);
+    if (!by && / — (?:\*(?:причины|reasons)|перепроверить|recheck): /.test(tail)) {
+      const reason = / — (\*(?:причины|reasons): |(?:перепроверить|recheck): )(?=(?:entry_(?:changed|unavailable)|checkpoint_replaced|dependency_invalid):|dependency_check_incomplete|task_superseded)/y;
+      for (const pos of recapBoundaries(tail, recapFences(tail)).separators) {
+        reason.lastIndex = pos;
+        const suffix = reason.exec(tail);
+        if (!suffix) continue;
+        const wrapper = suffix[1].startsWith('*') && tail.endsWith('*') ? '*' : '';
+        reasons = suffix[0] + reportLiteral(tail.slice(reason.lastIndex, tail.length - wrapper.length)) + wrapper;
+        tail = tail.slice(0, pos);
+        break;
+      }
     }
     const prefix = '**' + reportLiteral(recap[1]) + '** ' + recap[2] + by + ')';
     return { prefix, reasons, ...recapFields(tail, !!by, references) };
@@ -516,54 +577,6 @@
       return { end, node: table(header, rows, { align, h, format: markdownInline }) };
     }
 
-    // Exported recaps fold newlines to spaces. Pair only standalone runs.
-    // A quoted delimiter in SQL cannot end an example.
-    function recapFences(line) {
-      const spans = [];
-      let open;
-      for (const match of line.matchAll(/[ \t](`{3,}|~{3,})([^`~\s]*)(?=\s|$)/g)) {
-        const marker = match[1], start = match.index + 1, end = start + marker.length;
-        const quote = line[start - 2];
-        if ((quote === "'" || quote === '"') && line[end + match[2].length + 1] === quote) continue;
-        if (!open) {
-          // A bare restart could be another delimiter inside the example.
-          const previous = !match[2] && spans.length ? spans.pop() : null;
-          open = { marker, start: previous ? previous[0] : start };
-        } else if (marker.startsWith(open.marker) && !match[2]) {
-          spans.push([open.start, end]);
-          open = null;
-        }
-      }
-      // The export cannot distinguish an unfinished block from an extra
-      // delimiter. Keep the ambiguous part literal, including apparent links.
-      if (open) spans.splice(0, spans.length, [spans[0]?.[0] ?? open.start, line.length]);
-      return spans;
-    }
-
-    // Only the prose between examples can contain a field separator or
-    // the indentation of another code block. Skip paired inline code too.
-    function recapBoundaries(line, spans, label) {
-      let last = 0, trigger, indent;
-      for (const [start, end] of [...spans, [line.length, line.length]]) {
-        const prose = line.slice(last, start);
-        const tokens = /\\[\\`]|`+| —(?= )|(?<indent> (?: {4}| {0,3}\t))/g;
-        let match, pairs;
-        while ((match = tokens.exec(prose))) {
-          if (match[0][0] === '`') {
-            pairs ||= codeClosers(prose);
-            const close = pairs.get(match.index);
-            if (close != null) tokens.lastIndex = close + match[0].length;
-          } else if (match.groups.indent) {
-            indent ??= last + match.index;
-          } else if (label && prose.startsWith(label, match.index)) {
-            trigger = last + match.index;
-          }
-        }
-        last = end;
-      }
-      return { trigger, indent };
-    }
-
     function recapContent(line) {
       const label = line.startsWith(' — next step: ') ? ' — reconsider when: ' :
         line.startsWith(' — следующий шаг: ') ? ' — пересмотреть при: ' : null;
@@ -572,7 +585,8 @@
 
     function recapField(line, label) {
       const spans = recapFences(line);
-      const { trigger, indent } = recapBoundaries(line, spans, label);
+      const { separators, indent } = recapBoundaries(line, spans);
+      const trigger = label && separators.reverse().find(pos => line.startsWith(label, pos));
       if (trigger > 0) return [recapField(line.slice(0, trigger)), recapField(line.slice(trigger))];
       if (indent != null) {
         // The end of an indented block is unknown after export.
@@ -749,6 +763,27 @@
     return markdownBlocks(lines);
   }
 
+  function replyStart(text) {
+    // A report may quote a previous gate reply in a fenced example. Only
+    // ignore its label when the example actually closes.
+    const label = /^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected|Approved mitigation):/;
+    let closing, fallback = -1;
+    for (const match of text.matchAll(/^[^\r\n]+/gm)) {
+      const line = match[0];
+      if (closing) {
+        if (closing.test(line)) {
+          closing = null;
+          fallback = -1;
+        } else if (fallback < 0 && label.test(line)) fallback = match.index;
+      } else {
+        if (label.test(line)) return match.index;
+        const fence = markdownFence.exec(line);
+        if (fence) closing = closingFence(fence[1]);
+      }
+    }
+    return fallback;
+  }
+
   function recordedBlocks(source, options) {
     // memory.record stores prose and the gate reply in one string. A reply can
     // itself contain labels, newlines and Markdown-looking file names.
@@ -785,7 +820,7 @@
     let showSource = runs.length > 1;
     for (let i = 0; i < parts.length; i += 2) {
       if (i) body.push(element('p', null, parts[i - 1].trim()));
-      const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected|Approved mitigation):/m);
+      const start = replyStart(parts[i]);
       if (start < 0) {
         body.push(blocks(parts[i], element, options));
         showSource = true;

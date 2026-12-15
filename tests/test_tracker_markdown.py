@@ -144,6 +144,25 @@ assert.deepEqual(find(body,'STRONG').map(text),['Cause']);
 assert.equal(find(body,'A').length,0);
 """)
 
+    def test_recorded_gate_labels_in_examples_do_not_mask_following_prose(self):
+        self.run_reader(r"""
+const reply='Reviewer comment: keep [raw](ra:other)\r\nReviewer comment: **raw**';
+for(const options of [{recordedSummary:true},{recordTags:['scenario:engineering-research']}]){
+  for(const fence of ['~~~','````']){
+    const code='Reviewer comment: keep [ignore](ra:sample)\r\n```';
+    const intro='## Details\r\n'+fence+'text\r\n'+code+'\r\n';
+    const report=intro+fence+'\r\n\r\n**Verified** [Proof](ra:sample)\r\n\r\n'+reply;
+    const body=RichiMarkdown.render(report,options);
+    assert.deepEqual(find(body,'STRONG').map(text),['Verified']);
+    assert.deepEqual(find(body,'A').map(text),['Proof']);
+    assert.ok(text(body).endsWith(reply));
+    const unfinished=RichiMarkdown.render(intro+reply,options);
+    assert.equal(find(unfinished,'A').length,0);
+    assert.ok(text(unfinished).endsWith(reply));
+  }
+}
+""")
+
     def test_recorded_reports_keep_gate_paths_literal_even_in_the_full_legacy_summary(self):
         self.run_reader(r"""
 const comment='delete /tmp/__scratch__ only\r\nReviewer comment: **raw** [raw](ra:other)';

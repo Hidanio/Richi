@@ -551,8 +551,9 @@ class StorageReportTests(unittest.TestCase):
             fixture.setUp()
             query = f"SELECT ' — {label}: test' FROM [sample](https://example.test/)"
             rows = []
-            for i, marker in enumerate(("~~~", "```")):
-                block = f"{marker}sql\n{query}\n{marker}"
+            examples = [f"{marker}sql\n{query}\n{marker}" for marker in ("~~~", "```")]
+            examples.extend(["Plan\n\n    " + query, "Plan\n\n\t" + query.replace("'", '"')])
+            for i, block in enumerate(examples):
                 step = points.point(f"solo{i}", status="in_progress", topic=f"solo{i}", next_step=block)
                 del step["revisit_when"]
                 rows.extend([step, points.point(f"both{i}", status="in_progress", topic=f"both{i}",
@@ -566,8 +567,33 @@ class StorageReportTests(unittest.TestCase):
                 storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
                   text=report.markdown;
                   await RichiStorage.activate(route);
-                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),['Details','Details']);
-                  assert.equal(all(doc(),'code').filter(n=>n.textContent.includes('[sample](https://example.test/)')).length,6);
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),Array(4).fill('Details'));
+                  assert.equal(all(doc(),'code').filter(n=>n.textContent.includes('[sample](https://example.test/)')).length,10);
+                """)
+
+    def test_recheck_labels_in_code_do_not_hide_prose_or_a_real_recheck(self):
+        for language, label in (("ru", "перепроверить"), ("en", "recheck")):
+            fixture = points.CheckpointTests()
+            self.addCleanup(fixture.doCleanups)
+            fixture.setUp()
+            old_id = "lib/__old__.py"
+            rows = [points.point(old_id, topic="dep", status="accepted")]
+            for i, value in enumerate(("https://example.test/", "entry_changed:x")):
+                query = f"SELECT ' — {label}: {value}';"
+                for block, tag in ((f"~~~sql\n{query}\n~~~", "block"), (f"`{query}`", "inline")):
+                    key = f"{tag}{i}"
+                    rows.append(points.point(key, topic=key, status="in_progress", depends_on=[old_id] if i else [],
+                                             next_step=block + "\n[Plan](https://example.test/plan)",
+                                             revisit_when="[Details](https://example.test/details)"))
+            fixture.put(rows + [points.point("new", base=old_id, topic="dep", status="accepted")])
+            with self.subTest(language=language):
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                storage.StorageMarkdownTests().run_markdown_viewer("const report=" + json.dumps(report) + ";" + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),Array(4).fill(['Plan','Details']).flat());
+                  const reason='checkpoint_replaced:lib/__old__.py';
+                  assert.equal(doc().textContent.split(reason).length,text.split(reason).length);
                 """)
 
     def test_indents_inside_closed_sql_fences_do_not_hide_following_links(self):
