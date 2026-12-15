@@ -618,19 +618,25 @@
     return cells.map(value => value.trim());
   }
 
-  function markdownTableStart(lines, start) {
+  function markdownTableColumns(lines, start) {
     const separator = lines[start + 1];
-    return lines[start].includes('|') && separator?.includes('|') && /^[\s|:-]+$/.test(separator);
+    if (!lines[start].includes('|') || !separator?.includes('|') || !/^[\s|:-]+$/.test(separator)) return null;
+    const columns = markdownCells(separator);
+    return columns.length && columns.every(cell => /^:?-+:?$/.test(cell)) ? columns : null;
+  }
+
+  function markdownBlockContinues(lines, i) {
+    return lines[i]?.trim() && !markdownBlockStart.test(lines[i]) && !markdownTableColumns(lines, i);
   }
 
   function markdownTable(lines, start) {
-    if (!markdownTableStart(lines, start)) return null;
-    const columns = markdownCells(lines[start + 1]);
-    if (!columns.length || !columns.every(cell => /^:?-+:?$/.test(cell))) return null;
+    const columns = markdownTableColumns(lines, start);
+    if (!columns) return null;
     const header = markdownCells(lines[start]);
     const rows = [];
     let end = start + 2;
-    while (lines[end]?.includes('|') && !markdownBlockStart.test(lines[end])) {
+    // A row without pipes still has one cell and must pass the same width check.
+    while (markdownBlockContinues(lines, end)) {
       rows.push(markdownCells(lines[end++]));
     }
     // Padding or discarding cells can silently move a measurement to another column.
@@ -711,8 +717,7 @@
           continue;
         }
         const para = [lines[i++]];
-        while (i < lines.length && lines[i].trim() && !markdownBlockStart.test(lines[i]) &&
-               !markdownTableStart(lines, i)) {
+        while (markdownBlockContinues(lines, i)) {
           para.push(lines[i++]);
         }
         blocks.push(h('p', null, markdownInline(para.join(' '))));

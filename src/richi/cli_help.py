@@ -636,26 +636,38 @@ DETAILS = {
         examples=(("", "richi tracker plan task:EXAMPLE-17 --project demo --request-id plan-17"),)),
     "tracker claim": dict(about="""
         Claim the planned task for the current bound chat or local operator.
-        Keep the returned claim_id for finishing or releasing this assignment.
+        Use the returned revision and private claim_id with rules show --task
+        before work and on resume. Apply task_rules.rules only to this
+        assignment. Keep the claim_id for finishing or releasing it.
         Read the current board state after a lost reply or ownership conflict.""",
-        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
+        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),),
+        see=("rules show", "rules task-add", "tracker finish", "tracker release")),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
-        Describe the actual result. For an experiment, pass --experiment to inspect
-        its files before marking the task done and return cleanup_report with the
-        result. File removal requires a separate approval and cleanup apply.""",
+        Describe the actual result. Finishing disables all task rules.
+        task_rules_disabled reports retained rules in this project only.
+        other_task_rules_disabled appears only on finish when another project
+        tracking the task retains rules. It omits project names and rule text.
+        Offer a separate rules task-review for each selected project. Delete
+        only after the user explicitly approves the full set and version shown.
+        For an experiment, pass --experiment to inspect its files before
+        marking the task done and return cleanup_report with the result.
+        File removal requires a separate approval and cleanup apply.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
                   '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
-                  '--experiment EXPERIMENT'),), see=("cleanup report",)),
+                  '--experiment EXPERIMENT'),), see=("rules task-review", "rules task-delete", "cleanup report")),
     "tracker release": dict(about="""
-        Give up this assignment. Its task returns to Planned and can be taken
-        again with a new claim.""",
+        Give up this assignment. The task returns to Planned. Stop applying
+        its rules immediately. Richi keeps them for the next claim.
+        task_rules_disabled refers only to the selected project.""",
         examples=(("", "richi tracker release task:EXAMPLE-17 --project demo --revision 2 "
                   "--claim-id CLAIM_ID --request-id release-17"),)),
     "tracker requeue": dict(about="""
         A person can recover an occupied task from the local terminal or an
         editable map when its owner is unavailable. Supply the revision you
-        observed. The task returns to Planned and the previous claim expires.""",
+        observed. The task returns to Planned and the previous claim expires.
+        Its rules stop applying but remain available for the next claim.
+        task_rules_disabled refers only to the selected project.""",
         examples=(("", "richi tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-17"),)),
     "tools": dict(about="""
         A tool is an entity with recorded applications: the projects it is used in,
@@ -891,8 +903,9 @@ DETAILS = {
     "rules show": dict(about="""
         Prints every rule that applies in full: global rules, then the project's
         with --project-path or --project. To load one task's text instructions
-        in task_rules, pass --task, --revision and --claim-id together. Richi
-        checks the current assignment in this project for the calling chat.
+        in task_rules, pass --task, --revision and --claim-id together. Select
+        a registered project tracking the task. Richi checks the calling chat's
+        current assignment in that project.
         Repeat this check on resume and stop applying the set when switching
         tasks or losing the assignment. When the agent running the command is
         known (detected from its shell, or given with --agent), each rule's
@@ -902,9 +915,9 @@ DETAILS = {
         active_scenarios summarizes claimed steps, pending gates, ready steps and
         unclaimed_runs. A shell that
         carries the signs of two agents names neither: pass --agent. An ID that no
-        agent and no rule has is answered with agent_problem. In a repository the
-        workspace does not know, the global rules still come back, with
-        project_path_problem saying why the project's rules do not. invalid_rules
+        agent and no rule has is answered with agent_problem. For an unknown
+        repository, plain rules show returns global rules and project_path_problem.
+        With --task, an unknown repository is an error. invalid_rules
         names stored rules that cannot be read, and unsupported_rules those that
         need a newer Richi; agents get neither. agent_settings_problem says that
         Richi cannot use the agent settings, all or some own agents' (code:
@@ -913,7 +926,8 @@ DETAILS = {
         cannot be named in new rules, and next says what to tell the user.""",
         examples=(("", "richi rules show"), ("", "richi --project-path /path/to/service rules show"),
                   ("As a particular agent", "richi rules show --agent codex"),
-                  ("Selected task", "richi rules show --project demo --task task:EX-1 --revision 2 --claim-id CLAIM_ID"))),
+                  ("Selected task", "richi rules show --project demo --task task:EX-1 --revision 2 --claim-id CLAIM_ID")),
+        see=("tracker claim", "rules task-add")),
     "rules task-add": dict(about="""
         Append one text instruction at the observed board revision and set version.
         The local operator can add it to a planned or active task. A chat must
@@ -929,9 +943,11 @@ DETAILS = {
         examples=(("", "richi rules task-review task:EX-1 --project demo"),),
         see=("rules task-delete", "tracker finish")),
     "rules task-delete": dict(about="""
-        Use the board revision, set version and review token from the same
-        task-review after explicit user approval. On conflict, review again
-        and ask again. Existing backups and chat transcripts remain intact.""",
+        After the task is done, ask for explicit user approval to delete the
+        full set shown for this task, project and version. After approval, use
+        the board revision, set version and review token from the same task-review.
+        On conflict, review again and ask again. Existing backups and chat
+        transcripts remain intact.""",
         examples=(("", "richi rules task-delete task:EX-1 --project demo --revision 3 "
                        "--expected-version 1 --review-token TOKEN --confirm"),),
         see=("rules task-review",)),

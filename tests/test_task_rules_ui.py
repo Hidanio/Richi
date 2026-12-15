@@ -17,7 +17,8 @@ class TaskRulesUiTests(TrackerBrowserFixture, unittest.TestCase):
         words = source[source.index("const words={"):source.index("const $=id=>")]
         detail = source[source.index("function taskRuleList("):source.index("function measurementTable(")]
         setup = """
-const language='en',verificationDate=value=>value;
+let language='en';
+const verificationDate=value=>value;
 const boardFacts=()=>{},boardActions=()=>{},appendCaveat=()=>{},renderTaskScenarioRuns=()=>null;
 const message=(text)=>{$('feedback').textContent=text};
 const modal=$('task-rules-dialog');
@@ -69,7 +70,6 @@ for(const stage of ['planned','in_progress']){
   assert.ok(!buttonFor(before,'taskRulesRemove'));
   buttonFor(before,'taskRuleAdd').click();
   const input=nodes(modal).find(n=>n.tagName==='TEXTAREA');
-  assert.equal(input.maxLength,2000);
   input.value='  ';input.focus=()=>{};
   await dialogButton('taskRuleAdd').click();assert.ok(parts(modal).includes('taskRuleRequired'));
   const text='New instruction for this task';
@@ -83,6 +83,32 @@ for(const stage of ['planned','in_progress']){
   assert.equal(storage.size,0);
 }
 assert.equal(requests.length,2);
+""")
+
+    def test_rule_length_counts_code_points_and_preserves_input_in_both_languages(self):
+        source = (serve.BASE / "tracker.html").read_text(encoding="utf-8")
+        translate = source[source.index("const t=key=>"):source.index("const viewNames=")]
+        self.run_rules(translate + """
+for(language of ['ru','en']){
+  data=taskPage(active);
+  buttonFor(section(),t('taskRuleAdd')).click();
+  const input=nodes(modal).find(n=>n.tagName==='TEXTAREA');
+  assert.equal(input.maxLength,undefined);
+  const text=' 🧭'.repeat(999)+'\\n🧭';
+  input.value=text+'!';input.focus=()=>{};
+  const before=requests.length;
+  await dialogButton(t('taskRuleAdd')).click();
+  assert.equal(requests.length,before);
+  assert.equal(modal.open,true);
+  assert.equal(input.value,text+'!');
+  assert.ok(parts(modal).includes(words.taskRuleTooLong[language==='en'?1:0]));
+  input.value=text;
+  replies.push(respond({...active,version:3,rules:[...rules,{text}]}));
+  await dialogButton(t('taskRuleAdd')).click();
+  assert.equal(requests.length,before+1);
+  assert.equal(JSON.parse(requests.at(-1).body).text,text);
+  assert.equal(modal.open,false);
+}
 """)
 
     def test_deletion_requires_the_visible_disabled_set_and_fresh_consent(self):
@@ -158,17 +184,53 @@ assert.equal(modal.open,false);assert.equal(pending,null);
 assert.deepEqual(requests.map(r=>r.method),['GET','GET','POST','POST','GET']);
 """)
 
-    def test_finish_links_to_review_without_deleting_the_rules(self):
+    def test_finish_links_to_the_affected_scopes_without_deleting_rules(self):
         self.run_rules("""
 if(!global.crypto)global.crypto=require('crypto').webcrypto;
+global.assignmentKey=()=> 'assignment';
+global.message=text=>{$('feedback').replaceChildren();message(text)};
+pendingKey='richi-tracker-pending:demo';
+const local={task_rules_disabled:true},others={other_task_rules_disabled:true};
+const finish={action:'finish',project,task_id:'a',revision:2,claim_id:'c',result:'Done'};
+for(const [flags,notice,scopes] of [
+  [{},'',[]],
+  [local,'taskRulesFinishedHere',['demo']],
+  [others,'taskRulesFinishedElsewhere',[null]],
+  [{...local,...others},'taskRulesFinishedBoth',['demo',null]],
+]){
+  view=flags===others?'backlog':'board';
+  cardRef=view==='board'?'':'entry:a';
+  const before=requests.length;
+  replies.push(respond({action:'finish',project,id:'a',task_id:'a',...flags}),respond(cardRef?taskPage(done):board));
+  await submitIntent(finish);
+  assert.deepEqual(requests.slice(before).map(r=>r.method),['POST','GET']);
+  const feedback=$('feedback');
+  assert.equal((feedback.children[0]||'').trim(),notice?'· '+notice:'');
+  const links=nodes(feedback).filter(n=>n.tagName==='A');
+  assert.deepEqual(links.map(a=>a.textContent),scopes.map(s=>s?'taskRulesReview':'taskRulesReviewOthers'));
+  assert.deepEqual(links.map(a=>{
+    const url=new URL(a.href,location.href);
+    assert.equal(url.hash,'#task-rules');
+    assert.equal(url.searchParams.get('ref'),'entry:a');
+    return url.searchParams.get('project');
+  }),scopes);
+  assert.equal(modal.open,false);
+}
+""")
+
+    def test_finish_retry_links_to_the_original_task_from_another_project(self):
+        self.run_rules("""
 global.assignmentKey=()=> 'assignment';global.message=message;
-view='board';cardRef='';pendingKey='richi-tracker-pending:demo';
-replies.push(respond({action:'finish',project,id:'a',task_id:'a',task_rules_disabled:true}),respond(board));
-await submitIntent({action:'finish',project,task_id:'a',revision:2,claim_id:'c',result:'Done'});
+pending={action:'finish',project,task_id:'a',revision:2,claim_id:'c',result:'Done',request_id:'retry'};
+project='other';cardRef='entry:b';view='all';sourceFilter='entry:source';
+replies.push(respond({action:'finish',project:'demo',id:'a',task_id:'a',task_rules_disabled:true,other_task_rules_disabled:true}),respond(card));
+await submitIntent(pending,true);
+assert.ok($('feedback').textContent.startsWith('staleAck'));
+const links=nodes($('feedback')).filter(n=>n.tagName==='A');
+assert.deepEqual(links.map(a=>new URL(a.href,location.href).searchParams.get('project')),['demo',null]);
+const chooser=new URL(links[1].href,location.href);
+assert.equal(chooser.searchParams.get('ref'),'entry:a');
+assert.equal(chooser.searchParams.has('source_ref'),false);
+assert.equal(chooser.hash,'#task-rules');
 assert.deepEqual(requests.map(r=>r.method),['POST','GET']);
-const review=$('feedback').children.at(-1);
-assert.equal(review.textContent,'taskRulesReview');
-const route=new URL(review.href,location.href);
-assert.equal(route.searchParams.get('project'),project);assert.equal(route.searchParams.get('ref'),'entry:a');
-assert.equal(route.hash,'#task-rules');
 """)

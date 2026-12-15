@@ -86,14 +86,34 @@ class StorageMarkdownTests(unittest.TestCase):
             '| name | score |\n| --- | --- |\n| a | 7 | 7.42 |',
             '| name | score |\n| --- | --- | --- |\n| a | 7.42 |',
             '| name | score |\n| --- | --- |\n| 7.42 |',
+            'alg | p95\n---|---\nA | 7.42\nB\nC | 6.5',
+            'alg | p95\n---|---\nA | 7.42\nB',
           ]) {
             text = '# Result\n\n' + table + '\n\nNext paragraph';
             await RichiStorage.activate(route);
             assert.equal(all(doc(), 'table').length, 0);
             assert.equal(all(doc(), 'pre')[0].textContent, table);
             assert.match(doc().textContent, /разное число ячеек/);
-            assert.match(doc().textContent, /Next paragraph$/);
+            assert.deepEqual(all(doc(), 'p').map(p => p.textContent), ['Next paragraph']);
           }
+        """)
+
+    def test_markdown_table_stops_at_the_next_block(self):
+        self.run_markdown_viewer(r"""
+          const table = 'alg | p95\n---|---\nA | 7.42\n|||';
+          for (const [block, tag] of [
+            ['  \nNext paragraph', 'p'], ['## Next', 'h2'], ['> Next', 'blockquote'],
+            ['- Next', 'ul'], ['1. Next', 'ol'], ['---', 'hr'], ['~~~\nNext\n~~~', 'pre'],
+          ]) {
+            text = table + '\n' + block;
+            await RichiStorage.activate(route);
+            assert.deepEqual(all(doc(), 'td').map(td => td.textContent), ['A', '7.42', '', '']);
+            assert.equal(doc().childNodes[1].tag, tag);
+          }
+          text = table + '\n| note |\n| --- |\nNext';
+          await RichiStorage.activate(route);
+          assert.equal(all(doc(), 'table').length, 2);
+          assert.deepEqual(all(doc(), 'td').map(td => td.textContent), ['A', '7.42', '', '', 'Next']);
         """)
 
     def test_markdown_cut_inside_number_offers_raw_prefix_and_verified_download(self):

@@ -211,6 +211,8 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
             result["task_rules_disabled"] = True
         if action == "finish":
             from . import checkpoints
+            if task_rules.retained_elsewhere(conn, project, values["task_id"]):
+                result["other_task_rules_disabled"] = True
             cp_ready = checkpoints.readiness(conn, values["task_id"], project)
             if cp_ready is not None and not cp_ready["ready_to_close"]:
                 result["checkpoint_readiness"] = cp_ready

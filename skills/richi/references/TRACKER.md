@@ -41,10 +41,15 @@ richi --project-path . tracker claim TASK_ID --project demo --revision 1 --reque
 richi --project-path . tracker list --view in_progress --project demo
 ```
 
-For the task you are working on, [load its local rules](RULES.md#instructions-for-one-task)
-with the current revision and private claim ID. Recheck on resume or switch.
-Completion disables the instructions immediately. If `task_rules_disabled` is
-true, offer to review the retained text with the user before any deletion.
+[Load the task's local rules](RULES.md#instructions-for-one-task) in the
+registered project tracking it. Recheck on resume or switch. Apply only
+`task_rules.rules` from this check to the selected assignment alongside
+standing rules. Stop dependent actions if the check fails or the field is
+missing. Ask about conflicts.
+
+```sh
+richi --project-path . rules show --task TASK_ID --revision 2 --claim-id CLAIM_ID
+```
 
 If the work included an experiment, add `--experiment EXPERIMENT` to the finish command below. Substitute the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)
 
@@ -55,6 +60,19 @@ richi --project-path . tracker capture "Compare memory across runs" --project de
 richi --project-path . tracker finish TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --result "Opened the saved report from a second chat" --request-id finish-demo-1
 richi --project-path . tracker list --project demo --view done
 ```
+
+**Review rules after completion.** Finishing disables all sets. On `finish`,
+`release` and `requeue`, `task_rules_disabled: true` covers only the selected
+project. Only `finish` can report `other_task_rules_disabled: true` when other
+projects tracking the task retain rules. The flag omits their names and text.
+Tell the user about each flag.
+
+Once the task reaches **Done**, the finishing chat or local operator can
+[review rules for deletion](RULES.md#instructions-for-one-task). Choose a
+project on the editable task card with the project filter cleared or pass its
+ID or path to `rules task-review`. Show the project, task ID, board revision,
+set version and all rules without applying them. Keep the text unless the user
+separately approves deleting that exact set and version.
 
 ## Reconstruct the work
 
@@ -100,7 +118,7 @@ richi --project-path . tracker add "Measure index memory" --project demo --outco
 richi --project-path . tracker promote OPEN_TODO_ID --project demo --task-id DESTINATION_ID --request-id link-demo-1
 ```
 
-**Release an active claim.** If the owner needs to stop before finishing, use `release` in the claiming chat. Substitute the ID, private claim ID and current revision of an **in-progress** assignment. This returns it to Planned.
+**Release an active claim.** If the owner needs to stop before finishing, use `release` in the claiming chat. Substitute the ID, private claim ID and current revision of an **in-progress** assignment. This returns it to Planned. Both `release` and `requeue` end the assignment and keep the rules for the next claim. Stop applying them immediately.
 
 ```sh
 richi --project-path . tracker release TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --request-id release-demo-1

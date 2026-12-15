@@ -29,12 +29,23 @@ def retained(conn, project, task_id):
     return conn.execute("SELECT 1 FROM metadata WHERE key=?", (_key(project, task_id),)).fetchone() is not None
 
 
+def retained_elsewhere(conn, project, task_id):
+    """The board is shared. Only disclose whether another enrolled project needs review."""
+    others = conn.execute(
+        "SELECT project_id FROM tracker_items WHERE entry_id = ? AND role = 'task' AND project_id <> ?",
+        (task_id, project))
+    return any(retained(conn, row[0], task_id) for row in others)
+
+
 def _read(conn, key, api):
-    row = conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
+    # Decode inside the validation boundary so a damaged TEXT value affects only this set.
+    row = conn.execute("SELECT typeof(value), CAST(value AS BLOB) FROM metadata WHERE key=?", (key,)).fetchone()
     if row is None:
         return {"format": 1, "version": 0, "rules": []}
     try:
-        record = json.loads(row[0])
+        if row[0] != "text":
+            raise ValueError
+        record = json.loads(row[1].decode(rules._database_encoding(conn)))
         if (not isinstance(record, dict) or set(record) != {"format", "version", "rules", "uid"}
                 or type(record["format"]) is not int or record["format"] != 1
                 or type(record["version"]) is not int or not isinstance(record["rules"], list)

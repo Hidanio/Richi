@@ -94,6 +94,8 @@ class AgentSetupTests(AgentSetupFixture, unittest.TestCase):
         self.assertIn(b"chat current --with-rules PATH", path.read_bytes())
         self.assertIn(b"chat bind NAME --with-rules PATH", path.read_bytes())
         self.assertIn(b"richi --project-path PATH rules check branch-name NAME", path.read_bytes())
+        self.assertIn(b"rules show --task TASK --revision N --claim-id CLAIM_ID", path.read_bytes())
+        self.assertIn(b"Only after finish", path.read_bytes())
         self.assertIn(b"richi artifact put", path.read_bytes())
         self.assertIn(b"writing_skill", path.read_bytes())
         self.assertIn(b"richi cleanup start", path.read_bytes())

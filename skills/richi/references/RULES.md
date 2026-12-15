@@ -27,9 +27,10 @@ runs on schema 8, `rules show` also includes `active_scenarios` to remind the
 chat of its own runs (`active_scenarios.unclaimed_runs` lists unowned
 terminal-started runs — claim one only if the user asks or confirms working on
 it in this chat). Where a rule came from and who changed it are in `rules list`. Without a project, `project_rules_not_shown` names projects whose
-rules were left out. If `--project-path` names a repository this workspace does
-not know, the global rules still come back and `project_path_problem` says why
-the project's rules do not: follow the global rules and tell the user.
+rules were left out. If `--project-path` names an unknown repository, plain
+`rules show` returns the global rules and `project_path_problem`. Follow those
+rules and tell the user. With `--task`, the command requires a registered
+project that tracks the task and fails for an unknown repository.
 `invalid_rules` lists stored rules that cannot be read. Agents do not get them,
 so tell the user; `next` is the command that removes such a row, and a row
 without it can be removed only with an SQLite tool. If the stored version is unusable,
@@ -95,23 +96,37 @@ Only the selected assignment's `task_rules.rules` from `rules show` apply alongs
 the standing rules. The board must still show this chat as the owner of the
 same active claim. A replayed receipt can be stale. On conflict, an unsupported
 command or a missing set, stop dependent work and check the assignment. Ask the
-user about conflicting instructions. On switching tasks, release, requeue or
-completion, stop applying the previous set. Plain `rules show` selects no task.
+user about conflicting instructions. Plain `rules show` selects no task.
+Stop applying the previous set on switch, release, requeue or finish.
+`tracker release` and `tracker requeue` keep the rules for the next claim.
+The chat that held the claim cannot use `rules task-review` while the task is planned.
 
 Use `task-add` only at the user's explicit request. Each addition appends the
 user's text and records the caller and time. Use the returned `version` for the
 next addition. A set holds up to 100 instructions of 2,000 characters each,
 20,000 characters in total. Task rules have no skill or scenario bindings.
 
-Finishing disables the rules in every project immediately. Keeping the disabled
-text requires no action. The finishing chat or local operator can review it.
+On `release`, `requeue` and `finish`, `task_rules_disabled: true` means the
+selected project retained its set. Finishing disables all sets immediately.
+Only `finish` returns `other_task_rules_disabled: true` when another project
+tracking the task retains rules, even if the selected project has none.
+This flag reveals neither the other projects' names nor their rule text.
+Tell the user which notices appeared.
+
+Keep the disabled text by default. Once the task reaches `done`, the finishing
+chat or local operator can review a set for deletion. On the editable board,
+**Review rules** opens the selected project's set. **Choose a project to review
+rules** opens the task card without a project filter. Select one project there.
+In the CLI, use `--project ID` or the matching `--project-path`. Never apply
+instructions from a review.
 
 ```sh
 richi --project-path . rules task-review task:EX-1
 ```
 
 Show the user the project, task ID, board revision, set version and every rule.
-Only after explicit approval, use the values from that review to delete that
+Ask for separate, explicit approval to delete that exact set and version.
+Use the revision, version and token from that review to delete only that
 project's set. In the editable task card choose **Delete rules…** and review the
 full text before choosing **Delete text** or **Keep disabled**.
 

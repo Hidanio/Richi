@@ -508,6 +508,26 @@ class TrackerMapTests(unittest.TestCase):
         self.assertEqual(self.fetch("POST", "/api/tracker", delete, self.key)[0], 409)
         self.assertNotIn(add["text"], json.dumps(self.fetch("GET", scoped, key=self.key)[1]))
 
+    def test_invalid_task_rule_bytes_leave_the_card_readable_and_block_mutations(self):
+        task = self.write("add", "add", text="Review", outcome="Record findings")["id"]
+        params = dict(project="alpha", task_id=task)
+        self.write("plan", "plan", **params)
+        path = "/api/tracker/card?" + urlencode({"ref": "entry:" + task, "project": "alpha"})
+        add = dict(params, action="task-rule-add", text="Only synthetic results", revision=1, expected_version=0)
+        self.assertEqual(self.fetch("POST", "/api/tracker", add, self.key)[0], 200)
+        with closing(memory.connect(self.database)) as conn:
+            for value in ("CAST(value AS BLOB)", "CAST(x'ff' AS TEXT)"):
+                with self.subTest(value=value):
+                    with memory.transaction(conn):
+                        conn.execute("UPDATE metadata SET value=" + value + " WHERE key LIKE 'task-rules:%'")
+                    status, card = self.fetch("GET", path, key=self.key)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(card["board"]["board_stage"], "planned")
+                    self.assertIn("complete task rule set", card["task_rules_problem"])
+                    self.assertNotIn("task_rules", card)
+                    self.assertNotIn("task_rules_problem", self.fetch("GET", path)[1])
+                    self.assertEqual(self.fetch("POST", "/api/tracker", dict(add, expected_version=1), self.key)[0], 400)
+
     def test_human_recovery_fences_a_claim_and_history_is_public(self):
         task_id = self.write("add", "add-board", text="Measure vector recall", outcome="One report")["id"]
         params = {"project": "alpha", "task_id": task_id}

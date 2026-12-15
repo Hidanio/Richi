@@ -319,6 +319,11 @@ const words={
   taskRulesEmpty:['Сохранённых правил нет.','No saved rules.'],
   taskRuleAdd:['Добавить правило','Add rule'],taskRuleText:['Текст правила (до 2000 символов)','Rule text (up to 2,000 characters)'],
   taskRuleRequired:['Введите текст правила.','Enter the rule text.'],
+  taskRuleTooLong:['Сократите правило до 2000 символов.','Shorten the rule to 2,000 characters or fewer.'],
+  taskRulesFinishedHere:['Richi отключил правила задачи в проекте «{project}».','Richi disabled task rules in “{project}”.'],
+  taskRulesFinishedElsewhere:['Richi отключил правила задачи в других проектах.','Richi disabled task rules in other projects.'],
+  taskRulesFinishedBoth:['Richi отключил правила задачи в проекте «{project}» и других проектах.','Richi disabled task rules in “{project}” and other projects.'],
+  taskRulesReviewOthers:['Выбрать проект для просмотра правил','Choose a project to review rules'],
   taskRulesReview:['Просмотреть правила','Review rules'],taskRulesRemove:['Удалить правила…','Delete rules…'],
   taskRulesConfirm:['Удалить текст всех правил этой задачи в проекте?','Delete all rule text for this task in this project?'],
   taskRulesWarning:['Удаление не затронет резервные копии и историю чатов.','Deleting these rules leaves backups and chat histories unchanged.'],
@@ -1363,7 +1368,7 @@ function openTaskRules(set){
     panel.append(taskRuleList(set),node('p',t('taskRulesWarning'),'muted'));
   }else{
     const label=node('label',undefined,'field');
-    input.autocomplete='off';input.maxLength=2000;input.autofocus=true;
+    input.autocomplete='off';input.autofocus=true;
     label.append(node('span',t('taskRuleText')),input);panel.append(label);
   }
   const error=node('p'),actions=node('div',undefined,'actions');
@@ -1371,6 +1376,8 @@ function openTaskRules(set){
   const confirm=button(t(removing?'taskRulesDelete':'taskRuleAdd'),async()=>{
     if(!current()||!dialog.open||dialog.firstElementChild!==panel)return;
     if(!removing&&!input.value.trim()){error.textContent=t('taskRuleRequired');input.focus();return;}
+    // Textareas normalize line endings to LF. Count code points as rules.rule_text does.
+    if(!removing&&Array.from(input.value).length>2000){error.textContent=t('taskRuleTooLong');input.focus();return;}
     // Keep rule text and the consent token out of the tracker's persisted retry queue.
     const change=removing?{action:'task-rules-delete',review_token:set.review_token}:{action:'task-rule-add',text:input.value};
     const body=JSON.stringify({...change,project:set.project,task_id:set.task_id,revision:set.revision,expected_version:set.version});
@@ -1914,8 +1921,13 @@ async function submitIntent(values,replay=false){
     }else{
       message(t(replay?'staleAck':'saved')+' · '+cmd.project+' · '+result.id);
       if(action==='plan')$('feedback').append(' · ',link(t('taskLink'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)));
-      if(action==='finish'&&result.task_rules_disabled){
-        $('feedback').append(' · '+t('taskRulesDisabled')+' ',link(t('taskRulesReview'),pageUrl('board',{ref:'entry:'+result.task_id},result.project)+'#task-rules'));
+      if(action==='finish'&&(result.task_rules_disabled||result.other_task_rules_disabled)){
+        const local=result.task_rules_disabled,others=result.other_task_rules_disabled;
+        const notice=local&&others?'taskRulesFinishedBoth':local?'taskRulesFinishedHere':'taskRulesFinishedElsewhere';
+        const reviewUrl=scope=>pageUrl('board',{ref:'entry:'+result.task_id},scope)+'#task-rules';
+        $('feedback').append(' · '+t(notice).replace('{project}',()=>cmd.project));
+        if(local)$('feedback').append(' ',link(t('taskRulesReview'),reviewUrl(result.project)));
+        if(others)$('feedback').append(local?' · ':' ',link(t('taskRulesReviewOthers'),reviewUrl('')));
       }
     }
   }catch(error){

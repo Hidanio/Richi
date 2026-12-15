@@ -139,15 +139,21 @@ class TrackerCliTests(unittest.TestCase):
                      ("tracker", "history", a), ("entry", "get", a)):
             self.assertNotIn("synthetic instruction", json.dumps(self.invoke(*first, *args)))
 
-        self.invoke(*first, "tracker", "release", a, "--project", "a", "--revision", "2",
-                    "--claim-id", old, "--request-id", "release")
+        released = self.invoke(*first, "tracker", "release", a, "--project", "a", "--revision", "2",
+                               "--claim-id", old, "--request-id", "release")
+        self.assertTrue(released["task_rules_disabled"])
+        self.assertEqual(released["board_stage"], "planned")
+        self.assertEqual(self.invoke(*first, "rules", "task-review", a, ok=False)["code"], "conflict")
         select(a, old, ok=False)
         second = claim(a, first, 3, "again")
         self.assertEqual(claim(a, first, 1, "claim-red"), old)
         select(a, old, 4, ok=False)
         select(a, second, 2, ok=False)
         self.assertEqual(select(a, second, 4), ["synthetic instruction red"])
-        self.invoke("tracker", "requeue", a, "--project", "a", "--revision", "4", "--request-id", "reset")
+        reset = self.invoke("tracker", "requeue", a, "--project", "a", "--revision", "4", "--request-id", "reset")
+        self.assertTrue(reset["task_rules_disabled"])
+        self.assertNotIn("review_token", self.invoke("rules", "task-review", a, "--project", "a"))
+        self.assertEqual(self.invoke(*first, "rules", "task-review", a, ok=False)["code"], "conflict")
         third = claim(a, other, 5, "handoff")
         select(a, third, 6, ok=False)
         self.assertEqual(select(a, third, 6, other), ["synthetic instruction red"])

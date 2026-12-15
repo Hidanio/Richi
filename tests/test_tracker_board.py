@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 
-from richi import graph, memory, project_page, tracker
+from richi import graph, memory, project_page, task_rules, tracker
 
 
 class TrackerBoardTests(unittest.TestCase):
@@ -143,7 +143,9 @@ class TrackerBoardTests(unittest.TestCase):
                 for project in ("a", "b"):
                     response = rules("show", project=project, **active)
                     self.assertEqual([r["text"] for r in response["rules"]], ["Rule for " + project])
-            self.write("finish", "finish-" + item, task_id=item, result="OK", **active)
+            finished = self.write("finish", "finish-" + item, task_id=item, result="OK", **active)
+            self.assertTrue(finished["task_rules_disabled"])
+            self.assertEqual(finished.get("other_task_rules_disabled", False), item == task)
             with self.assertRaises(memory.MemoryError):
                 rules("show", item, revision=3, actor="chat:a", claim_id=claim["claim_id"])
         view = rules("task-review")
@@ -164,6 +166,45 @@ class TrackerBoardTests(unittest.TestCase):
         self.assertEqual(rules("task-review", project="b")["rules"][0]["text"], "Rule for b")
         self.assertEqual(rules("task-review", other)["rules"][0]["text"], "Rule for a")
         self.assertNotIn("Rule for ", json.dumps(tracker.history(self.conn, task)))
+
+    def test_task_rule_text_round_trips_in_the_database_encoding(self):
+        for encoding in ("UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA encoding = '%s'" % encoding)
+                conn.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                board = {"stage": "planned", "revision": 1, "task_id": "sample", "title": "Review"}
+                params = (conn, memory, "test", "a", board, "human:local", False)
+                with memory.transaction(conn):
+                    saved = task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Проверка 😀")
+                    self.assertEqual(task_rules.run(*params, "task-review"), saved)
+
+    def test_finish_signals_other_projects_without_disclosing_their_rules(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        actor = "chat:a"
+        with memory.transaction(self.conn):
+            tracker.board_rules(self.conn, "test", "b", task, "human:local", "task-add",
+                                revision=1, expected_version=0, text="Only for the second project")
+        for action, rev in (("release", 1), ("finish", 3)):
+            claim = self.write("claim", "claim-" + action, task_id=task, actor=actor, revision=rev)
+            params = dict(task_id=task, actor=actor, revision=rev + 1, claim_id=claim["claim_id"])
+            if action == "finish":
+                params["result"] = "Checked"
+            receipt = self.write(action, action, **params)
+            self.assertNotIn("task_rules_disabled", receipt)
+            self.assertEqual(receipt.get("other_task_rules_disabled", False), action == "finish")
+            self.assertNotIn("Only for the second project", json.dumps(receipt))
+            self.assertNotIn("review_token", receipt)
+            self.assertNotIn('"b"', json.dumps(receipt))
+        with memory.transaction(self.conn):
+            local = tracker.board_rules(self.conn, "test", "a", task, actor, "task-review")
+            other = tracker.board_rules(self.conn, "test", "b", task, actor, "task-review")
+            self.assertEqual(local["rules"], [])
+            self.assertFalse(other["applies"])
+            self.assertEqual(other["rules"][0]["text"], "Only for the second project")
+            tracker.board_rules(self.conn, "test", "b", task, actor, "task-delete", revision=5,
+                                expected_version=1, review_token=other["review_token"])
+        self.assertEqual(self.write("finish", "finish", **params), receipt)
 
     def test_changed_task_rule_text_at_the_same_version_invalidates_consent(self):
         task = self.direct()

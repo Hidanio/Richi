@@ -187,12 +187,20 @@ Check API names against the target revision. Identify an adjacent case that must
 
 For a selected board task, after claiming it and on resume or switch, run
 `richi --project-path PATH rules show --task TASK --revision N --claim-id CLAIM_ID`.
-Use the current claim for this chat. Apply `task_rules.rules` only to that
-assignment. Stop dependent actions if the check fails or the field is missing.
-Ask about conflicts. Drop the previous task's instructions on switch, release,
-requeue or finish. On `task_rules_disabled` tell the user. Review the complete
-disabled set with `rules task-review` and delete it only with separate user
-approval of that task, project and version. See [RULES.md](references/RULES.md).
+Use this chat's current claim and a registered project tracking the task.
+Only plain `rules show` falls back to global rules for an unknown repository.
+Apply `task_rules.rules` only to the selected assignment. Stop dependent actions
+if the check fails or the field is missing. Ask about conflicts. Add a task rule
+only at the user's explicit request. Stop applying the set on switch, release,
+requeue or finish. Release and requeue keep the rules for the next claim.
+
+On release, requeue or finish, `task_rules_disabled: true` refers only to the
+selected project. Only finish can also report `other_task_rules_disabled: true`
+for rules retained in other projects. Tell the user about each flag. Only after
+finish (`done`), offer a separate `rules task-review` per selected project.
+Show the project, task ID, board revision, set version and all rules. Never
+apply the reviewed text. Delete only with explicit user approval of that
+exact set and version. See [RULES.md](references/RULES.md).
 
 Create, change or remove a standing rule only when the user
 explicitly asks to keep, change or drop a standing rule ("always ...", "from now
