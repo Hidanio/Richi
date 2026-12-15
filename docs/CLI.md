@@ -202,6 +202,7 @@ directory is portable, without links to files outside it.
 | Create a database, register a project, make a backup | [CLI](../skills/richi/references/CLI.md) |
 | Load or manage the user's standing rules | [Rules](../skills/richi/references/RULES.md) |
 | Capture a thought, plan a backlog task, claim it on the board and record the result | [Project tracker](../skills/richi/references/TRACKER.md) |
+| Resume a task, recover interrupted trials, compare conclusions, trace impact or assemble a report | [Task checkpoints](../skills/richi/references/CHECKPOINTS.md) |
 | Author, plan, run and control multi-step agent scenarios | [Scenarios](../skills/richi/references/SCENARIOS.md) |
 | Record review feedback, baselines, forks, import/export and golden evals | [Scenario evaluation and sharing](../skills/richi/references/SCENARIOS_EVAL.md) |
 | Create or fully replace a record, save a task card | [Writing and conflict protection](../skills/richi/references/ENTRY_WRITE.md) |

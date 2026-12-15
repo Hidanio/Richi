@@ -58,6 +58,11 @@ HEADER = "X-Richi-Map-Secret"
 _TOKEN = re.compile(r"[0-9a-f]{64}\Z")
 
 
+def store_id(database):
+    """Match map responses to the same database across requests."""
+    return hashlib.sha256(os.fsencode(database)).hexdigest()[:24]
+
+
 def view_query(query):
     """Return valid map navigation parameters, repairing Markdown-escaped separators."""
     if not query:

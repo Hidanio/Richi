@@ -165,6 +165,21 @@ An empty budget-limited result is not necessarily `no_match`. Cite sources;
 check changing code, PR/release and deployment state against authoritative evidence.
 `verified_at` is a check date, not a release date; absence of `needs_recheck`
 does not prove freshness.
+
+Before resuming or planning a known project task, read its full entry and
+[`checkpoint list TASK --project ID`](references/CHECKPOINTS.md) (use
+`checkpoint resume` to inspect interrupted trials and surviving scratch state,
+`checkpoint diff` to compare revisions, and `checkpoint impact` to trace
+dependents of a flawed decision). Review prior decisions, failed attempts,
+pauses and any `needs_recheck` reasons. Before a retry, run
+`checkpoint check TASK --project ID --topic TOPIC --condition KEY=VALUE`
+with each proposed condition. Compare the evidence and explain what warrants a
+repeat. The suggested action alone never authorizes one.
+When a step carries `checkpoint_context`, cite the ID, conditions and effect
+on your next action. Skip an unchanged rejected trial. Verify stored evidence
+with `checkpoint resume --topic TOPIC` before reuse. Name changed inputs and
+recheck conclusions when their sources changed.
+
 For an engineering plan, use [`brief --for-planning`](references/BRIEF.md).
 Treat `planning_leads` as ideas for checks only. Read a relevant record in full
 and verify the conditions and sources against the target before using its findings.
@@ -217,6 +232,26 @@ results, decisions, unsuccessful experiments and unresolved follow-up after a
 meaningful stage. Otherwise respect the requested read/write scope. Local memory
 authorization does not authorize external messages or changes. Search for an
 existing matching record; avoid routine activity logs and speculative aliases.
+
+For multi-stage tasks, work that spans chats or decisions that depend on
+conditions, read [CHECKPOINTS.md](references/CHECKPOINTS.md). Before changing
+course, retrying, pausing, handing off or finishing, ask what the next agent
+would repeat or get wrong without this result. With write permission, record
+decisions, changed assumptions and failed or inconclusive attempts as they
+happen. Skip routine edits. Use `checkpoint put` with the actor, reason,
+conditions, sources, next step and when to reconsider. Include
+`cleanup_experiment` for a trial using `cleanup start`. Attribute approval or
+rejection to the user only when explicit. Never write on read-only requests.
+
+On linked scenario steps, read `step.checkpoint_capture` before reporting.
+When required, include the point, its current ID or a concrete reason to skip
+in the top-level `checkpoint` of `scenario report`. Check the returned status.
+Fix a rejected report without repeating the work.
+
+Use the current checkpoint ID as `base` on revision. To branch from a
+checkpoint, start a new topic with its ID in `branch_from`. Declare
+dependencies separately in `depends_on`. Use `checkpoint report` to assemble
+a sourced task summary when needed.
 
 For a pending or consequential task decision, maintain its `decision_card`
 with sourced observations, an attributed recommendation and the decision
@@ -277,6 +312,7 @@ only when its specific operation or contract is needed.
 |---|---|
 | Load, add, change or remove the user's standing rules | [RULES.md](references/RULES.md) |
 | Capture a to-do, plan a backlog task, claim it on the board or read its history | [TRACKER.md](references/TRACKER.md) |
+| Resume a task, recover interrupted trials, compare conclusions, trace impact or assemble a report | [CHECKPOINTS.md](references/CHECKPOINTS.md) |
 | Create, edit, plan, run, resume or manage multi-step agent scenarios | [SCENARIOS.md](references/SCENARIOS.md); review feedback, sharing and golden eval: [SCENARIOS_EVAL.md](references/SCENARIOS_EVAL.md) |
 | Find candidates, then read several exact records | [RETRIEVAL_TOOLS.md](references/RETRIEVAL_TOOLS.md) |
 | Neighbors/links of a known node | [NEIGHBORS.md](references/NEIGHBORS.md) |

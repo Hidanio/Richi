@@ -29,7 +29,7 @@ if getattr(style, "API", None) != API or not all(hasattr(style, name) for name i
 GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
-    ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
+    ("read and write records", ("entry", "entity", "edge", "relation", "checkpoint", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "scenario", "skill-sources")),
@@ -366,7 +366,7 @@ DETAILS = {
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),
-        see=("discover", "fetch", "brief", "filters", "search-index lexize")),
+        see=("discover", "fetch", "brief", "checkpoint list", "filters", "search-index lexize")),
     "brief": dict(about="""
         Starts from recall and, when asked, adds knowledge attached to files changed
         between --base and --target (or the working tree), plus one hop of stored
@@ -383,7 +383,7 @@ DETAILS = {
                    'richi brief "cache review" --project service-example --base main'),
                   ("Uncommitted changes, with source checks",
                    'richi brief "cache" --project service-example --base HEAD --worktree --check-sources')),
-        see=("recall", "sources impact")),
+        see=("recall", "checkpoint list", "sources impact")),
     "discover": dict(about="""
         Ranks like recall but returns compact cards (at most 300 characters of
         excerpt, no sources), so many candidates fit a small budget. Cards are
@@ -518,6 +518,88 @@ DETAILS = {
         Large graphs are capped at 2000 nodes and 10000 edges and report
         truncation; prefer graph neighbors for a local question.""",
         examples=(("", "richi graph export"), ("", "richi graph export --project service-example"))),
+    "checkpoint": dict(about="""
+        Before planning, list the current decisions and attempts on a project task.
+        Each topic keeps its own history. Check the proposed conditions before
+        repeating work, recover interrupted trials with resume, compare two
+        revisions with diff, inspect downstream consequences with impact, or
+        assemble a final report. Append a checkpoint when the stage or conclusion
+        changes. The task can be on or off the tracker board.""",
+        examples=(("Resume a task", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Check an earlier trial", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50"),
+                  ("Inspect interrupted work", "richi checkpoint resume task:EXAMPLE-17 --project demo")),
+        see=("brief", "entry get", "tracker history", "cleanup report"), guide="CHECKPOINTS.md"),
+    "checkpoint list": dict(about="""
+        Read items for the exact task in one project. Use --history to trace
+        changes. If has_more is true, pass next_offset to --offset. Check the
+        sources and any recheck_reasons before relying on a conclusion.""",
+        examples=(("", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Trace one topic", "richi checkpoint list task:EXAMPLE-17 --project demo --history --topic batch-size --limit 10")),
+        see=("checkpoint check", "checkpoint resume", "checkpoint diff", "checkpoint put")),
+    "checkpoint check": dict(about="""
+        Supply the full set of proposed conditions. Richi compares exact keys
+        and string values, including missing keys. Read the checkpoint and
+        changes before acting. The suggested action never starts a run.""",
+        examples=(("", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50 --condition workers=2"),),
+        see=("checkpoint list", "checkpoint diff", "checkpoint put")),
+    "checkpoint put": dict(about="""
+        Supply id, base, topic, stage, status, summary, why, by and sources.
+        Set status to one of {checkpoint_statuses}.
+        Optional fields are conditions, experiment, cleanup_experiment,
+        branch_from, depends_on, next_step, revisit_when and reopen_reason.
+        Each checkpoint can contain up to 6000 compact JSON characters.
+
+        Set base to null for a new topic or to its current checkpoint ID.
+        A new topic can branch from an earlier checkpoint in this task and
+        project. Set branch_from to its exact ID. Later revisions inherit
+        the same branch point. List logical dependencies in depends_on.
+        Use a new ID for each change. After a lost reply, retry the same ID
+        and payload. On a conflict, read the topic again before reconciling.""",
+        examples=(("", "richi checkpoint put task:EXAMPLE-17 --project demo --json checkpoint.json"),),
+        see=("checkpoint list", "checkpoint check", "checkpoint confirm", "checkpoint resume")),
+    "checkpoint confirm": dict(about="""
+        Append a confirmed checkpoint revision for a current topic head after
+        verifying that updated entries or replaced upstream topic checkpoints do
+        not change its conclusion. Preserves existing conditions, sources and
+        measurements while re-pinning current evidence revisions and upstream
+        dependency heads. Review confirmation_review from checkpoint list and
+        pass its token with --review-token when inputs changed. A concurrent
+        change requires a new review. Retry with identical arguments after a lost reply.""",
+        examples=(("", "richi checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason 'Formatting update only'"),),
+        see=("checkpoint list", "checkpoint resume", "checkpoint impact", "checkpoint put")),
+    "checkpoint resume": dict(about="""
+        Find unfinished, invalid or invalidated topics on the task, verify
+        their cited artifacts, entries and any cleanup_experiment scratch files
+        on disk, and return plain-text continuation commands alongside settled
+        constraints from other topics. With --topic, inspect that single topic
+        for continuation or reconsideration. Stored commands are evidence only
+        and are never executed.""",
+        examples=(("", "richi checkpoint resume task:EXAMPLE-17 --project demo"),
+                  ("One topic", "richi checkpoint resume task:EXAMPLE-17 --project demo --topic batch-size")),
+        see=("checkpoint list", "checkpoint check", "cleanup report")),
+    "checkpoint diff": dict(about="""
+        Compare two checkpoints of the same project task: lineage, conclusion
+        fields, added or changed conditions, numerical measurement deltas,
+        sources, dependencies and recheck flags.""",
+        examples=(("", "richi checkpoint diff task:EXAMPLE-17 batch-1 batch-2 --project demo"),),
+        see=("checkpoint list", "checkpoint check", "artifact diff")),
+    "checkpoint impact": dict(about="""
+        Trace direct and transitive dependents across all topics of the task,
+        check whether the task's decision card or other project records share
+        the affected experiment or artifacts, and list affected current topics
+        in upstream-first repair order.""",
+        examples=(("", "richi checkpoint impact task:EXAMPLE-17 batch-1 --project demo"),),
+        see=("checkpoint list", "checkpoint diff", "checkpoint report")),
+    "checkpoint report": dict(about="""
+        Compile current topic decisions, conclusions requiring recheck,
+        rejected options and failed attempts, consolidated measurements and
+        deduplicated sources into structured JSON and Markdown. Pass --output
+        to write the Markdown report to a new file ready for artifact put.
+        To publish a reviewed preview, pass its --expected-sha256 digest.
+        A change in the Markdown stops the command before file creation.""",
+        examples=(("", "richi checkpoint report task:EXAMPLE-17 --project demo"),
+                  ("Save Markdown to a new file", "richi checkpoint report task:EXAMPLE-17 --project demo --language en --output ./task-report.md")),
+        see=("checkpoint list", "checkpoint impact", "artifact put")),
     "tracker": dict(about="""
         Capture a project thought with an optional source. Review it later, set
         it aside, or turn it into a task with an expected outcome. A task that
@@ -562,16 +644,25 @@ DETAILS = {
     "tracker claim": dict(about="""
         Claim the planned task for the current bound chat or local operator.
         Keep the returned claim_id for finishing or releasing this assignment.
-        Read the current board state after a lost reply or ownership conflict.""",
+        Read the current board state after a lost reply or ownership conflict.
+        In a chat, use checkpoint_hint to read earlier attempts before starting.""",
         examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
         Describe the actual result. For an experiment, pass --experiment to inspect
         its files before marking the task done and return cleanup_report with the
-        result. File removal requires a separate approval and cleanup apply.""",
+        result. File removal requires a separate approval and cleanup apply.
+        For a chat assignment with --experiment, save the outcome first with
+        checkpoint put. Set cleanup_experiment to the same experiment ID.
+        If there is no useful outcome, explain why with --checkpoint-skip.
+        Retrying a successful request requires the same reason.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
                   '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
-                  '--experiment EXPERIMENT'),), see=("cleanup report",)),
+                  '--experiment EXPERIMENT'),
+                  ("No trial took place", 'richi tracker finish task:EXAMPLE-18 --project demo --revision 2 '
+                   '--claim-id CLAIM_ID --result "Prepared the fixture" --request-id finish-18 '
+                   '--experiment EXPERIMENT --checkpoint-skip "Only generated disposable test files"')),
+        see=("checkpoint put", "cleanup report")),
     "tracker release": dict(about="""
         Give up this assignment. Its task returns to Planned and can be taken
         again with a new claim.""",
@@ -1040,8 +1131,12 @@ DETAILS = {
     "scenario release": dict(
         examples=(("", "richi --project-path /path/to/service scenario release run-review-20261127-0001 angle.0"),)),
     "scenario report": dict(about="""
-        Validates declared outputs and checks (see richi scenario catalog). All
-        project-bound checks (file_exists, evidence_git, no_dirty_git,
+        Validates declared outputs and checks (see richi scenario catalog).
+        On linked production tasks, follow checkpoint_capture for failures,
+        measurements, findings and decisions. Supply checkpoint.task and one
+        of point, id or a reason in skip. Fix and resubmit a rejected report
+        without rerunning the experiment. Project-bound checks
+        (file_exists, evidence_git, no_dirty_git,
         findings_grounded) require --project-path. By default a rejected report
         returns reasons on stdout (exit 0) and leaves the step claimed; pass
         --fail-on-reject in shell pipelines to exit 1 after committing rejection
@@ -1405,8 +1500,9 @@ def _members(values, order=()):
 
 def _lists():
     """Enumerations that help text names, read from the code that checks them."""
-    from . import graph, memory, query_filters, query_tools
+    from . import checkpoints, graph, memory, query_filters, query_tools
     return {"entry_kinds": _members(memory.KINDS), "work_states": _members(memory.STATES, WORK_STATE_ORDER),
+            "checkpoint_statuses": _members(checkpoints.STATUSES),
             "entity_kinds": _members(graph.ENTITY_KINDS), "filter_fields": _members(query_filters.FIELDS),
             "select_fields": ", ".join(query_tools.SCALARS)}
 

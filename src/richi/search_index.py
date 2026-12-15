@@ -9,7 +9,8 @@ History snapshots and evidence bodies are never copied into this index.
 import json
 import re
 
-from . import decision_cards, measurements, source_anchors
+from . import checkpoints, decision_cards, measurements, source_anchors
+from .checkpoint_data import index as checkpoint_index
 
 
 VERSION = "2"
@@ -44,6 +45,8 @@ ANNOTATION_TRIGGERS = (ANNOTATIONS + "_insert", ANNOTATIONS + "_update", ANNOTAT
 ANNOTATION_PREFIX_CHARS = 12
 # Longer than every stored prefix, including a user-supplied unit.
 ANNOTATION_COMPLETE = "complete-with-units:v2"
+LEGACY_ANNOTATION_FAMILIES = (decision_cards.KEY_PREFIX + "*", measurements.KEY_PREFIX + "*")
+ANNOTATION_FAMILIES = (*LEGACY_ANNOTATION_FAMILIES, checkpoints.POINTS + "*")
 ARTIFACT_BLOB_DIRTY = source_anchors.BLOB_DIRTY
 _WORD_START = re.compile(r"(?<![^\W_])(?=([^\W_][\w./:-]{0,%d}))" % (ANNOTATION_PREFIX_CHARS - 1))
 
@@ -57,9 +60,17 @@ def owned_objects():
 def _annotation_terms(key, payload):
     from . import recall
 
+    is_checkpoint = key.startswith(checkpoints.POINTS)
     decision = key.startswith(decision_cards.KEY_PREFIX)
     if decision:
         texts = decision_cards.search_fields(payload["card"])
+    elif is_checkpoint:
+        for src in payload.get("sources") or ():
+            if isinstance(src, dict):
+                for row in src.get("measurements") or ():
+                    if isinstance(row, dict) and isinstance(row.get("unit"), str):
+                        yield recall.normalize(row["unit"].strip())
+        texts = list(checkpoints.search_fields(payload))
     else:
         for rows in payload["rows"].values():
             for row in rows:
@@ -84,6 +95,15 @@ def _annotation_prefixes(key, raw):
     return prefixes
 
 
+def _annotation_rows(conn):
+    yield from conn.execute("SELECT key, value FROM metadata WHERE key GLOB ? OR key GLOB ?",
+                            LEGACY_ANNOTATION_FAMILIES)
+    # A long research history can contain thousands of superseded trials.
+    # Only the current revision of each topic can contribute to live retrieval.
+    for _, _, key, raw in checkpoint_index.current_rows(conn):
+        yield key, raw
+
+
 def _build_annotation_index(conn, objects, api):
     version = conn.execute("SELECT value FROM metadata WHERE key = ?", (ANNOTATION_VERSION,)).fetchone()
     owned = {ANNOTATIONS, *ANNOTATION_TRIGGERS}
@@ -96,8 +116,11 @@ def _build_annotation_index(conn, objects, api):
     conn.execute("DROP TABLE IF EXISTS " + ANNOTATIONS)
     conn.execute("CREATE TABLE " + ANNOTATIONS + " (sidecar TEXT, prefix TEXT, "
                  "PRIMARY KEY (sidecar, prefix)) WITHOUT ROWID")
-    families = (decision_cards.KEY_PREFIX + "*", measurements.KEY_PREFIX + "*")
-    for key, raw in conn.execute("SELECT key, value FROM metadata WHERE key GLOB ? OR key GLOB ?", families):
+    # Preserve the original triggers on stores that have never indexed checkpoints.
+    families = LEGACY_ANNOTATION_FAMILIES
+    for key, raw in _annotation_rows(conn):
+        if key.startswith(checkpoints.POINTS):
+            families = ANNOTATION_FAMILIES
         try:
             prefixes = _annotation_prefixes(key, raw)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):

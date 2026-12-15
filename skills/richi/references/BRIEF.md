@@ -44,6 +44,14 @@ the Git working copy remains mutable during the read.
 
 ## Planning a change
 
+If the task ID is unknown, search for a condition, a measurement or the reason
+an approach failed. The matching current checkpoint comes first in the preview.
+For a known task, first look up the exact task ID or issue key in its
+project. The task's `checkpoints` preview can show up to three current topics
+with their reasons. Follow `checkpoints.read_more` to read the full evidence
+and [check conditions before a retry](CHECKPOINTS.md). A tight budget can
+leave only a pointer. Check `checkpoint_read_more` if the task itself did not fit.
+
 Use `--for-planning` to look for earlier tasks, investigations or experiments
 that suggest a test. Read `results` first. The `planning_leads` list can hold one link
 even when `no_match` is true. It points to a confirmed record that fell below

@@ -43,6 +43,8 @@ def size_digest(path):
 
 
 def sources(conn):
+    from . import checkpoints
+    yield from checkpoints.sources(conn)
     for table in ("entries", "entities", "graph_edges"):
         for (value,) in conn.execute("SELECT sources FROM " + table):
             yield from json.loads(value)
@@ -220,6 +222,11 @@ def _validate_db(conn, store, api, expected_schema, layout_error, check_contents
         from . import artifact_shortlinks
 
         artifact_shortlinks.validate_links(conn, store)
+    from . import checkpoints
+    try:
+        checkpoints.validate_store(conn, api)
+    except api.MemoryError as exc:
+        raise ArtifactError(layout_error, str(exc)) from exc
 
 
 def backup(settings, conn, record, destination, api, max_chars):
@@ -529,12 +536,14 @@ def restore_database_error(exc):
 def restore(settings, args, api):
     try:
         return _restore(settings, args, api)
-    except (api.MemoryError, ValueError, sqlite3.DatabaseError, OSError) as exc:
+    except (api.MemoryError, ValueError, LookupError, TypeError, RecursionError,
+            sqlite3.DatabaseError, OSError) as exc:
         if isinstance(exc, ArtifactError):
             error = exc
         elif isinstance(exc, sqlite3.DatabaseError):
             error = restore_database_error(exc)
-        elif isinstance(exc, (api.MemoryError, ValueError, FileNotFoundError)):
+        elif isinstance(exc, (api.MemoryError, ValueError, LookupError, TypeError,
+                              RecursionError, FileNotFoundError)):
             error = ArtifactError("invalid_bundle", "A restore file is missing or malformed")
         else:
             error = ArtifactError("io_error", str(exc))

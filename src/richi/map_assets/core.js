@@ -310,7 +310,51 @@
     $('detail-label').textContent='Как читать карту';const d=$('detail');d.replaceChildren();d.append(make('div','intro-symbol','◉'),make('h2','','Контекст связан между собой'),make('p','','Начните с проекта или найдите задачу, решение и другой объект в строке поиска.'));
     const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы открыть его материалы, понятия и инструменты.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
   }
+  async function taskDecisionPreview(panel,ref,project){
+    const store=state.graphStoreId;
+    if(!store)return;
+    const query=new URLSearchParams({ref});
+    if(project)query.set('project',project);
+    let en=false;
+    try{en=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('tracker-lang')==='en';}catch{}
+    try{
+      const response=await fetch('/api/tracker/card?'+query,{cache:'no-store'});
+      if(!response.ok)throw Error();
+      const {checkpoints:page,store_id}=await response.json();
+      if(store_id!==store||state.graphStoreId!==store||!panel.isConnected||!page)return;
+      if(project&&page.project!==project)return;
+      if(page.project&&('entry:'+page.task!==ref||!page.items.length))return;
+      addSection(panel,en?'Task decisions':'Решения по задаче');
+      query.set('view','tasks');
+      const open=make('a','small');
+      if(page.project){
+        const status=en
+          ?{proposed:'Proposed',accepted:'Accepted',rejected:'Rejected',in_progress:'In progress',
+            done:'Done',inconclusive:'Inconclusive',invalid:'Invalid'}
+          :{proposed:'Предложено',accepted:'Принято',rejected:'Отклонено',in_progress:'В работе',
+            done:'Завершено',inconclusive:'Нет однозначного вывода',invalid:'Недействительно'};
+        const latest=page.items.find(p=>p.needs_recheck||['in_progress','invalid','inconclusive','proposed'].includes(p.status))||page.items[0];
+        panel.append(make('strong','summary',latest.topic+' · '+status[latest.status]));
+        panel.append(make('p','source-meta',[page.project,dateText(latest.created_at),latest.by,latest.stage].join(' · ')));
+        if(latest.needs_recheck)panel.append(make('p','',en?'Needs rechecking':'Нужно перепроверить'));
+        panel.append(make('p','summary',latest.summary),make('p','summary',(en?'Why · ':'Почему · ')+latest.why));
+        const resumeQuery=new URLSearchParams(query);
+        resumeQuery.set('checkpoint_resume','1');
+        if(page.resumable_count===0)resumeQuery.set('checkpoint_resume_topic',latest.topic);
+        const resumeLink=make('a','small primary',en?'Continue research →':'Продолжить исследование →');
+        resumeLink.href='/tracker?'+resumeQuery+'#checkpoints';
+        panel.append(resumeLink);
+        open.textContent=en?'All topics and decision history →':'Все темы и история решений →';
+      }else open.textContent=en?'Choose a project to view decisions →':'Выбрать проект для просмотра решений →';
+      open.href='/tracker?'+query+'#checkpoints';
+      panel.append(open);
+    }catch{
+      if(panel.isConnected)panel.append(make('p','detail-note',en?'Could not load task decisions.':'Не удалось загрузить решения по задаче.'));
+    }
+  }
   function renderNodeDetail(node){
+    const task=groupFor(node)==='record'&&kindFor(node)==='task';
+    const taskProject=task?nodeProjectScope(node,storageProject()):'';
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
     const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')},'small',node));d.append(actions);
     if(groupFor(node)==='project'){
@@ -323,14 +367,19 @@
       const params=new URLSearchParams({view:'todos',source:node.id});
       const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);
       if(projects.length===1)params.set('project',projects[0].to_ref.slice(8));
-      if(kindFor(node)==='task'){
+      if(task){
         const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
-        if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
+        if(taskProject)q.set('project',taskProject);
+        detail.href='/tracker?'+q;actions.append(detail);
         actions.append(storageLink('Артефакты задачи',{task:node.id.slice(6)},'small',node));
       }
       const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
     }
     if(kindFor(node)==='concept'){d.append(make('div','scope-list',scopeLabel(node)));}
+    if(task){
+      const panel=make('section','');d.append(panel);
+      taskDecisionPreview(panel,node.id,taskProject);
+    }
     if(node.summary)d.append(make('div','summary',node.summary));else d.append(make('p','','Описание пока не добавлено.'));
     addMeta(d,'Идентификатор',node.id);if(node.verified_at)addMeta(d,'Последняя проверка',dateText(node.verified_at));
     const tags=list(node.tags);if(tags.length){addSection(d,'Теги');const box=make('div','tag-list');tags.forEach(tag=>box.append(make('span','tag',tag)));d.append(box);}
@@ -729,6 +778,7 @@
     const request=++state.request;state.loading=true;$('refresh').disabled=true;$('refresh').textContent='Обновляем…';$('error-banner').hidden=true;if(!state.loaded)showMessage('Загружаем карту','Читаем актуальные знания из локальной памяти.');
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),20000);
     try{const params=new URLSearchParams({include_hypotheses:$('hypotheses').checked?'1':'0',include_superseded:$('superseded').checked?'1':'0'});const response=await fetch('/api/graph?'+params,{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Сервер вернул HTTP '+response.status);const data=await response.json();if(!data||!Array.isArray(data.nodes)||!Array.isArray(data.edges))throw new Error('Неожиданный формат ответа сервера');if(request!==state.request)return;
+      state.graphStoreId=response.headers?.get?.('X-Richi-Store-Id')||null;
       state.nodes=data.nodes.filter(n=>n&&typeof n.id==='string');state.nodeMap=new Map(state.nodes.map(n=>[n.id,n]));state.edges=data.edges.filter(e=>e&&typeof e.id==='string'&&state.nodeMap.has(e.from_ref)&&state.nodeMap.has(e.to_ref));state.edgeMap=new Map(state.edges.map(e=>[e.id,e]));state.adjacency=new Map(state.nodes.map(n=>[n.id,[]]));for(const edge of state.edges){state.adjacency.get(edge.from_ref).push(edge);if(edge.to_ref!==edge.from_ref)state.adjacency.get(edge.to_ref).push(edge);}state.kinds=new Set(state.nodes.map(kindFor));state.loaded=true;state.loading=false;state.truncated=Boolean(data.truncated);state.lastError='';if(state.conceptProject&&!state.nodeMap.has(state.conceptProject))state.conceptProject='';
       if(location.hash.startsWith('#map?')&&!state.focus){
         const id=new URLSearchParams(location.hash.slice(5)).get('project');

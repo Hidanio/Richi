@@ -62,7 +62,7 @@ def run_tracker(conn, args, checked_project=None, *, task_files=None, review_err
                                   query=args.query, limit=args.limit, offset=args.offset, task_id=args.task_id,
                                   source_ref=args.source)
     keys = ("project", "text", "request_id", "source", "todo_id", "outcome", "task_id",
-            "revision", "claim_id", "result")
+            "revision", "claim_id", "result", "checkpoint_skip")
     params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
     if args.action in {"claim", "finish", "release", "requeue"}:
         # The installed launcher resolves the effective chat, including --chat.

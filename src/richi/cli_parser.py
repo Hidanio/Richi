@@ -258,6 +258,47 @@ def add_cleanup_commands(commands):
                        help="Exact path approved for removal from this report (repeat for each selection)")
 
 
+def add_checkpoint_commands(commands, bounded):
+    actions = commands.add_parser("checkpoint", help="Record task decisions and check earlier attempts").add_subparsers(
+        dest="action", required=True)
+    listing = actions.add_parser("list", help="Read the current checkpoint for each topic, newest first")
+    check = actions.add_parser("check", help="Compare proposed conditions with the latest checkpoint for a topic")
+    put = actions.add_parser("put", help="Append a task checkpoint with its reason and evidence")
+    confirm = actions.add_parser("confirm", help="Re-confirm a current checkpoint against updated entries or dependencies")
+    resume = actions.add_parser("resume", help="Inspect interrupted topics, surviving scratch files and continuation steps")
+    diff = actions.add_parser("diff", help="Compare two checkpoint versions, conditions, measurements and sources")
+    impact = actions.add_parser("impact", help="Trace dependent conclusions and project records affected by a checkpoint")
+    report = actions.add_parser("report", help="Assemble a sourced task decision and measurement report")
+    for action in (listing, check, put, confirm, resume, diff, impact, report):
+        action.add_argument("task", metavar="TASK", help="Exact task entry ID, for example task:EXAMPLE-17")
+        action.add_argument("--project", help="Registered project ID (required unless --project-path selects it)")
+    listing.add_argument("--history", action="store_true", help="Include earlier checkpoints for each topic")
+    listing.add_argument("--topic", help="Return only this exact topic")
+    listing.add_argument("--limit", type=bounded(1, 100, "limit"), default=20)
+    listing.add_argument("--offset", type=bounded(0, 2**63 - 1, "offset"), default=0,
+                         help="Zero-based position from next_offset, {range} (default: %(default)s)")
+    check.add_argument("--topic", required=True, help="Stable topic key from checkpoint list")
+    check.add_argument("--condition", metavar="KEY=VALUE", action="append", default=[],
+                       help="Proposed condition, repeated once per key for the complete comparison")
+    put.add_argument("--json", required=True, metavar="FILE")
+    confirm.add_argument("checkpoint", metavar="CHECKPOINT", help="Exact current checkpoint ID to confirm")
+    confirm.add_argument("--id", required=True, metavar="NEW_ID", help="New checkpoint ID for the confirmed revision")
+    confirm.add_argument("--by", help="Reviewer identifier recorded separately from the original author")
+    confirm.add_argument("--reason", help="Optional note explaining why the conclusion still holds")
+    confirm.add_argument("--review-token", metavar="TOKEN",
+                         help="Token from checkpoint list confirmation_review, required to pin changed inputs")
+    resume.add_argument("--topic", help="Inspect and prepare continuation for one exact topic")
+    diff.add_argument("before", metavar="BEFORE", help="Baseline checkpoint ID within this task and project")
+    diff.add_argument("after", metavar="AFTER", help="Target checkpoint ID within this task and project")
+    impact.add_argument("checkpoint", metavar="CHECKPOINT", help="Checkpoint ID to trace downstream dependents from")
+    report.add_argument("--language", choices=("en", "ru"),
+                        help="Report language; inferred from task and checkpoint text when omitted")
+    report.add_argument("--expected-sha256", metavar="DIGEST",
+                        help="Require the SHA-256 of the reviewed Markdown before returning or writing the report")
+    report.add_argument("--output", metavar="FILE",
+                        help="Write the assembled Markdown report to a new UTF-8 file")
+
+
 def add_tracker_commands(commands, limit, positive_int):
     actions = commands.add_parser("tracker", help="Capture project to-dos and organize backlog tasks").add_subparsers(
         dest="action", required=True)
@@ -304,6 +345,8 @@ def add_tracker_commands(commands, limit, positive_int):
     finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
     finish.add_argument("--experiment", metavar="EXPERIMENT",
                         help="Include the read-only cleanup report for this experiment before completing the task")
+    finish.add_argument("--checkpoint-skip", metavar="REASON",
+                        help="With --experiment, explain why no checkpoint applies (one line, 1–300 characters)")
     for action in (capture, add, promote, defer, restore, plan, claim, finish, release, requeue):
         action.add_argument("--project", required=True, help="Registered project ID")
         action.add_argument("--request-id", required=True, metavar="KEY",
@@ -554,6 +597,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     from . import artifact_commands
     artifact_commands.add_commands(commands, limit, bounded)
     graph.add_commands(commands, limit)
+    add_checkpoint_commands(commands, bounded)
     add_tracker_commands(commands, limit, positive_int)
     add_cleanup_commands(commands)
     add_sanitizer_commands(commands)

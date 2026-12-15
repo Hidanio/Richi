@@ -121,4 +121,38 @@ function checkBlockSelection() {
   builtin.events.click();
   assert.equal(vm.runInContext('selectedStep.params.scope', context), 'builtin');
 }
-checkUnpack().then(checkBlockSelection).catch(err => {console.error(err); process.exitCode = 1;});
+async function checkTaskDecisionPreview() {
+  const task = {id:'entry:task:shared', kind:'task', project_ids:['alpha','beta']};
+  context.task = task;
+  const panel = context.decisionPanel = {...element(), isConnected:true};
+  context.fetch = async url => {
+    const query = new URL(url, context.location).searchParams;
+    assert.equal(query.get('ref'), task.id);
+    assert.equal(query.get('project'), 'beta');
+    const item = {topic:'cache', status:'rejected', summary:'<b>Keep current version</b>', why:'RSS grew',
+      needs_recheck:true, by:'Reviewer', stage:'trial', created_at:'2026-01-02T03:04:05Z'};
+    return {ok:true, json:async () => ({store_id:'alpha-store',checkpoints:{task:'task:shared',project:'beta',items:[item]}})};
+  };
+  vm.runInContext("state.graphStoreId=null", context);
+  await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
+  assert.equal(panel.children.length, 0);
+  vm.runInContext("state.graphStoreId='different-store'", context);
+  await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
+  assert.equal(panel.children.length, 0);
+  vm.runInContext("state.graphStoreId='alpha-store'", context);
+  await vm.runInContext("taskDecisionPreview(decisionPanel,task.id,nodeProjectScope(task,'beta'))", context);
+  const labels = panel.children.map(el => el.textContent);
+  assert.ok(labels.includes('cache · Отклонено'));
+  assert.ok(labels.some(label => label.includes('Reviewer · trial')));
+  assert.ok(labels.includes('Нужно перепроверить'));
+  assert.ok(labels.includes('<b>Keep current version</b>'));
+  const resumeTarget = new URL(panel.children.at(-2).href, context.location);
+  assert.equal(panel.children.at(-2).textContent, 'Продолжить исследование →');
+  assert.equal(resumeTarget.searchParams.get('project'), 'beta');
+  assert.equal(resumeTarget.searchParams.get('checkpoint_resume'), '1');
+  assert.equal(resumeTarget.hash, '#checkpoints');
+  const target = new URL(panel.children.at(-1).href, context.location);
+  assert.equal(target.searchParams.get('project'), 'beta');
+  assert.equal(target.hash, '#checkpoints');
+}
+checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).catch(err => {console.error(err); process.exitCode = 1;});

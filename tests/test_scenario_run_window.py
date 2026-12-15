@@ -261,6 +261,7 @@ class RunWindowAPITests(unittest.TestCase):
                     {
                         "status": "done",
                         "summary": "Found 1 issue in auth.py",
+                        "checkpoint": {"task": task_id, "skip": "Unverified finding pending review."},
                         "data": {
                             "findings": [
                                 {

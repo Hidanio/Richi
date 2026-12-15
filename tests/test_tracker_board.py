@@ -7,8 +7,9 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
-from richi import graph, memory, project_page, tracker
+from richi import checkpoints, graph, memory, project_page, tracker
 
 
 class TrackerBoardTests(unittest.TestCase):
@@ -67,6 +68,77 @@ class TrackerBoardTests(unittest.TestCase):
                 for table in ("t", "metadata"):
                     self.assertTrue(any(step.startswith("SEARCH " + table + " ") for step in measurement_plan),
                                     measurement_plan)
+
+    def test_finishing_a_shared_task_checks_only_the_selected_project(self):
+        task = self.shared()
+        with memory.transaction(self.conn):
+            checkpoints.put(self.conn, task, "b", dict(
+                id="child", topic="private topic", base=None, stage="test", status="in_progress",
+                by="agent", summary="Hidden experiment", why="Measure", sources=[{"reference": "trial.log"}]), memory)
+        self.write("plan", "plan", task_id=task)
+        claim = self.write("claim", "claim", task_id=task, actor="chat:a", revision=1)
+        fields = dict(task_id=task, actor="chat:a", revision=2, claim_id=claim["claim_id"], result="Done")
+        receipt = self.write("finish", "finish", **fields)
+        self.assertEqual(receipt["board_stage"], "done")
+        self.assertEqual(receipt["checkpoint_scope_warning"], "other_projects_not_checked")
+        self.assertNotIn("checkpoint_readiness", receipt)
+        self.assertNotIn("private topic", str(receipt))
+        self.assertEqual(self.write("finish", "finish", **fields), receipt)
+
+    def test_experiment_finish_checks_the_current_outcome_inside_the_assignment(self):
+        task = self.shared()
+        other = self.direct()
+        experiment = "a" * 32
+        self.write("plan", "plan", task_id=task)
+        claim = self.write("claim", "claim", task_id=task, actor="chat:owner", revision=1)
+        fields = dict(task_id=task, project="a", request_id="finish", actor="chat:owner", revision=2,
+                      claim_id=claim["claim_id"], result="Measured")
+
+        def point(identity, status="done", project="a", target=task, topic="test", base=None, **extra):
+            data = dict(id=identity, topic=topic, base=base, stage="trial", status=status,
+                        by="agent", summary="Trial finished", why="Measured", sources=[{"reference": "trace.csv"}])
+            data.update(extra)
+            with memory.transaction(self.conn), patch("richi.cleanup.verify_experiment"):
+                checkpoints.put(self.conn, target, project, data, memory)
+
+        def finish(**overrides):
+            return tracker.command(self.conn, "finish", dict(fields, **overrides), experiment=experiment)
+
+        def blocked():
+            with memory.transaction(self.conn):
+                with self.assertRaises(memory.MemoryError) as error:
+                    finish()
+                self.assertEqual(error.exception.code, "checkpoint_required")
+                self.assertEqual(error.exception.details["checkpoint_hint"], claim["checkpoint_hint"])
+                self.assertEqual(tracker.board_card(self.conn, task)["board_stage"], "in_progress")
+
+        with memory.transaction(self.conn):
+            for bad in (dict(revision=1), dict(actor="chat:other"), dict(claim_id="expired")):
+                with self.assertRaises(tracker.TrackerConflict):
+                    finish(**bad)
+        blocked()
+        point("other-project", project="b", cleanup_experiment=experiment)
+        point("other-task", target=other, cleanup_experiment=experiment)
+        point("other-run", cleanup_experiment="b" * 32)
+        blocked()
+        point("old", base="other-run", cleanup_experiment=experiment)
+        point("retry", "in_progress", base="old", cleanup_experiment=experiment)
+        point("plan", "proposed", topic="alternative", cleanup_experiment=experiment)
+        blocked()
+        point("source", topic="evidence")
+        point("stale", base="retry", depends_on=["source"], cleanup_experiment=experiment)
+        point("changed", topic="evidence", base="source")
+        blocked()
+        point("rejected", "rejected", base="stale", depends_on=["changed"], cleanup_experiment=experiment)
+        with memory.transaction(self.conn):
+            receipt = finish()
+        self.assertEqual(receipt["checkpoint_id"], "rejected")
+        self.assertEqual(receipt["board_stage"], "done")
+        point("updated", "in_progress", base="rejected", cleanup_experiment=experiment)
+        with memory.transaction(self.conn):
+            self.assertEqual(finish(), receipt)
+        event = tracker.history(self.conn, task, project="b")["items"][0]
+        self.assertFalse({"checkpoint_id", "checkpoint_guidance", "checkpoint_hint"}.intersection(event))
 
     def test_plan_preserves_the_entry_and_legacy_status(self):
         task = self.shared(work_state="planned")

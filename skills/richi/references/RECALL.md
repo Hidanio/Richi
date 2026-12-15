@@ -76,6 +76,14 @@ A word with a digit that is not a key matches as a whole token: `sha256` does no
 
 ## What the output means
 
+Search for a rejected approach by topic, condition, rationale or measurement.
+A `checkpoint` match puts the best matching current topic first. Historical
+queries exclude live checkpoints. An exact task or issue ID also opens the preview on the task
+card. For tasks shared across projects, select one with `--project` or
+`--project-path`. The preview is limited to that project and up to three current
+topics. `has_more` signals omitted topics. Follow `checkpoints.read_more` to
+review the [full checkpoints](CHECKPOINTS.md) before acting.
+
 `results` contains the original `id`, full `ref` (`entry:...` or `entity:...`), type, title, text excerpt, states, verification date, several sources, `match_reasons` and `read_more`. In `read_more`, command and ID are structurally separated: `{"command":"entry get","id":"task:ABC-123"}`. When launching from a shell, quote the ID correctly.
 
 `summary_excerpt` consists of complete sentences from the original text. Under a limited budget, the beginning, sentences with caveats and the conclusion receive priority. This is a heuristic excerpt, not an automatically written new conclusion. `[…]` marks an omission. If a sentence itself exceeds the budget, it may be omitted entirely.

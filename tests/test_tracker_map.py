@@ -1,6 +1,7 @@
 """Tracker HTTP contract on a disposable workspace, including the map's edit boundary."""
 
 from contextlib import closing
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from artifact_legacy_fixture import previous_artifact_layout
-from richi import map_access, memory, project_page, serve, tracker
+from richi import checkpoints, map_access, memory, project_page, serve, tracker
 
 
 class ReadingPreviewTests(unittest.TestCase):
@@ -126,6 +127,290 @@ class TrackerMapTests(unittest.TestCase):
         status, result = self.fetch("GET", "/api/tracker?" + urlencode(dict(filters, view=view)))
         self.assertEqual(status, 200, result)
         return result["items"]
+
+    def test_checkpoint_terminal_commands_pin_the_store_even_when_the_cli_uses_another(self):
+        for store in (["--workspace", "sandbox"],
+                      ["--config", "/path with spaces/it's here", "--db", "/tmp/example $db"]):
+            self.start_server(store=store, workspace="sandbox")
+            status, card = self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=alpha&checkpoint_resume=1")
+            self.assertEqual(status, 200)
+            self.assertEqual(shlex.split(card["checkpoint_cli"]), ["richi", *store])
+            continuation = card["checkpoints"]["resume"]["continuation"]
+            self.assertTrue(continuation["commands"])
+            for cmd in continuation["commands"]:
+                self.assertEqual(shlex.split(cmd)[:1 + len(store)], ["richi", *store])
+            self.assertNotIn(store[0], continuation["prompt"])
+
+    def test_decisions_are_read_only_scoped_and_paginated_separately_from_board_history(self):
+        point = dict(topic="cache", stage="trial", status="rejected", by="agent", summary="Skip cache",
+                     why="Peak RSS grew", sources=[{"reference": "run.log", "locator": "line 3"}])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {"id": "shared", "kind": "task", "title": "Shared task",
+                                    "summary": "Check both options", "project_ids": ["alpha", "beta"]})
+            for index in range(7):
+                item = dict(point, id=str(index), base=str(index - 1) if index else None)
+                checkpoints.put(conn, "shared", "alpha", item, memory)
+            for index in range(5):
+                item = dict(point, topic="test" + str(index), id="t" + str(index), base=None)
+                checkpoints.put(conn, "shared", "alpha", item, memory)
+            checkpoints.put(conn, "shared", "beta", dict(point, id="0", base=None, summary="Beta only"), memory)
+            checkpoints.put(conn, "task:source", "alpha", dict(point, id="only", base=None), memory)
+        for project, expected in (("alpha", []), ("beta", ["entry:shared"])):
+            status, lookup = self.fetch("GET", "/api/project?" + urlencode(dict(project=project, query="Beta only")))
+            self.assertEqual(status, 200, lookup)
+            self.assertEqual([item["ref"] for item in lookup["items"]], expected)
+        url = "/api/tracker/card?ref=entry:shared"
+        status, card = self.fetch("GET", url)
+        self.assertEqual(status, 200, card)
+        self.assertFalse(card["editing"])
+        self.assertEqual(card["checkpoints"], {"project": None, "history": False, "topic": None})
+        _, chooser = self.fetch("GET", url + "&checkpoints=history&checkpoint_topic=cache")
+        self.assertEqual(chooser["checkpoints"], {"project": None, "history": True, "topic": "cache"})
+        _, single = self.fetch("GET", "/api/tracker/card?ref=entry:task:source")
+        self.assertEqual(single["checkpoints"]["items"][0]["id"], "only")
+        _, beta = self.fetch("GET", url + "&project=beta")
+        self.assertEqual([p["summary"] for p in beta["checkpoints"]["items"]], ["Beta only"])
+        for mode, ids in (("current", ["6"]), ("history", [str(i) for i in reversed(range(7))])):
+            path = url + "&project=alpha&checkpoints=" + mode
+            seen = []
+            for offset in range(0, len(ids) + 5, 5):
+                status, card = self.fetch("GET", path + "&checkpoint_offset=" + str(offset))
+                self.assertEqual(status, 200, card)
+                self.assertFalse(card["history"]["items"])
+                page = card["checkpoints"]
+                self.assertEqual(page["history"], mode == "history")
+                self.assertEqual(page["previous_offset"], offset - 5 if offset else None)
+                self.assertEqual(page["has_more"], offset + 5 < len(ids) + 5)
+                self.assertEqual(page["next_offset"], offset + 5 if page["has_more"] else None)
+                self.assertLessEqual(len(page["items"]), 5)
+                seen.extend(p["id"] for p in page["items"])
+            self.assertEqual(seen, ["t4", "t3", "t2", "t1", "t0"] + ids)
+        path = url + "&project=alpha&checkpoints=history&checkpoint_topic=cache"
+        _, page1 = self.fetch("GET", path)
+        _, page2 = self.fetch("GET", path + "&checkpoint_offset=5")
+        self.assertEqual(page1["checkpoints"]["topic"], "cache")
+        self.assertEqual([p["id"] for p in page1["checkpoints"]["items"]], ["6", "5", "4", "3", "2"])
+        self.assertEqual([p["id"] for p in page2["checkpoints"]["items"]], ["1", "0"])
+        self.assertFalse(page2["checkpoints"]["has_more"])
+        for invalid in ("checkpoint_offset=-1", "checkpoint_offset=0&checkpoint_offset=2", "checkpoint_topic=x",
+                        "checkpoints=history&checkpoint_topic=",
+                        "checkpoint_offset=9999999999999999999999", "checkpoints=write",
+                        "checkpoint_before=0", "checkpoint_after=1",
+                        "checkpoint_resume=2", "checkpoint_resume_topic=cache",
+                        "checkpoint_report=yes"):
+            self.assertEqual(self.fetch("GET", url + "&" + invalid)[0], 400)
+        status, enriched = self.fetch(
+            "GET",
+            url + "&project=alpha&checkpoint_resume=1&checkpoint_resume_topic=cache"
+            "&checkpoint_before=0&checkpoint_after=6&checkpoint_impact=0&checkpoint_report=1",
+        )
+        self.assertEqual(status, 200)
+        cp = enriched["checkpoints"]
+        self.assertEqual(cp["resume"]["topic"], "cache")
+        self.assertEqual(cp["resume"]["items"][0]["checkpoint"]["id"], "6")
+        self.assertEqual(cp["diff"]["lineage"], "ancestor")
+        self.assertEqual(cp["impact"]["target"]["id"], "0")
+        report = cp["report"]
+        self.assertEqual(report["markdown_sha256"], hashlib.sha256(report["markdown"].encode()).hexdigest())
+
+        def publication():
+            return self.fetch("GET", url + "&project=alpha&checkpoint_report=1")[1]["checkpoints"]["report"]
+
+        self.assertEqual(publication()["publication_revision"], report["publication_revision"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            checkpoints.put(conn, "shared", "alpha", dict(point, id="7", base="6"), memory)
+        newer = publication()
+        self.assertEqual(newer["publication_scope"], report["publication_scope"])
+        self.assertNotEqual(newer["publication_revision"], report["publication_revision"])
+        self.assertNotEqual(newer["markdown_sha256"], report["markdown_sha256"])
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=entry:task:source&project=beta")[0], 404)
+
+    def test_checkpoint_tree_lists_one_lane_and_jumps_across_projects_and_pages_safely(self):
+        task = "task:timeline"
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, {"id": task, "kind": "task", "title": "Trial",
+                                    "summary": "Test two paths", "project_ids": ["alpha", "beta"]})
+
+            def put(cid, topic, *, base=None, project="alpha", status="done", summary=None, **extra):
+                checkpoints.put(conn, task, project, dict(
+                    id=cid, topic=topic, base=base, stage="test", status=status, by="tester",
+                    summary=summary or topic, why="Measure", sources=[{"reference": "trial.log"}], **extra), memory)
+
+            put("a", "initial")
+            put("a", "unrelated", project="beta")
+            put("b", "plan", depends_on=["a"])
+            put("t1", "cache", branch_from="b", depends_on=["b"])
+            put("c", "next")
+            put("s", "sibling", branch_from="b", status="in_progress")
+            put("t2", "cache", base="t1", status="in_progress", summary="x" * 500, depends_on=["b"])
+            put("nested", "nested", branch_from="t1")
+            put("replacement", "plan", base="b")
+            for i in range(101):
+                put("r" + str(i), "long", base="r" + str(i - 1) if i else None, branch_from="s",
+                    status="in_progress" if not i else "done")
+            for i in range(21):
+                put("m" + str(i), "main trial", base="m" + str(i - 1) if i else None)
+
+        url = "/api/tracker/card?ref=entry:" + task
+
+        def page(**params):
+            query = urlencode({"project": "alpha", "checkpoints": "tree", **params})
+            status, card = self.fetch("GET", url + "&" + query)
+            self.assertEqual(status, 200, card)
+            return card["checkpoints"]
+
+        for mode in ("tree", "summary", "diagram"):
+            status, chooser = self.fetch("GET", url + "&checkpoints=" + mode)
+            self.assertEqual(status, 200)
+            self.assertIsNone(chooser["checkpoints"]["project"])
+            self.assertTrue(chooser["checkpoints"][mode])
+            for key in ("items", "latest", "total", "lane"):
+                self.assertNotIn(key, chooser["checkpoints"])
+        self.assertEqual(page(checkpoints="summary"), dict(
+            project="alpha", summary=True, total=130, branch_count=4, active_count=2, attention_count=1,
+            latest=dict(id="t2", topic="cache", stage="test", status="in_progress", summary="x" * 179 + "…")))
+        beta = page(project="beta", checkpoints="summary")
+        self.assertEqual((beta["total"], beta["active_count"], beta["latest"]["topic"]), (1, 0, "unrelated"))
+        diagram = page(checkpoints="diagram")
+        self.assertEqual((diagram["total"], diagram["next_offset"]), (130, None))
+        self.assertEqual([p["number"] for p in diagram["items"]], list(range(1, 131)))
+        self.assertEqual(diagram["items"][5], dict(
+            id="t2", number=6, topic="cache", stage="test", status="in_progress",
+            summary="x" * 179 + "…", branch_from="b", current=True, needs_recheck=True))
+        self.assertEqual(diagram["items"][6]["branch_from"], "t1")
+        self.assertFalse(diagram["items"][2]["current"])
+        self.assertNotIn("branch_from", diagram["items"][7])
+        self.assertEqual([p["topic"] for p in page(project="beta", checkpoints="diagram")["items"]], ["unrelated"])
+        self.assertEqual([p["topic"] for p in page(project="beta", checkpoint_lane="a")["items"]], ["unrelated"])
+        for bad in ("checkpoints=tree&checkpoint_topic=initial", "checkpoints=tree&checkpoint_lane=",
+                    "checkpoints=history&checkpoint_lane=s", "checkpoint_lane=t1", "checkpoints=tree&checkpoint_lane=z",
+                    "checkpoints=tree&checkpoint_lane=s&checkpoint_lane=b", "checkpoints=summary&checkpoint_offset=0",
+                    "checkpoints=summary&checkpoint_impact=b", "checkpoints=summary&checkpoint_report=1",
+                    "checkpoints=diagram&checkpoint_impact=b", "checkpoints=diagram&checkpoint_lane=t1",
+                    "checkpoints=diagram&checkpoint_pick=b", "checkpoints=diagram&checkpoint_report=1",
+                    "checkpoints=diagram&checkpoint_offset=-1", "checkpoints=diagram&checkpoint_offset=1&checkpoint_offset=2",
+                    "project=beta&checkpoints=tree&checkpoint_pick=b",
+                    "project=beta&checkpoints=tree&checkpoint_lane=t1", "project=beta&checkpoints=tree&checkpoint_impact=b"):
+            with self.subTest(query=bad):
+                query = bad if bad.startswith("project=") else "project=alpha&" + bad
+                status, denied = self.fetch("GET", url + "&" + query)
+                self.assertEqual(status, 400)
+                self.assertNotIn("checkpoints", denied)
+
+        main = page()
+        self.assertIsNone(main["lane"])
+        self.assertEqual(main["revision_count"], diagram["total"])
+        self.assertEqual((main["total"], main["latest_id"], main["branch_count"]), (25, "m20", 4))
+        self.assertEqual((main["offset"], main["previous_offset"], main["next_offset"]), (0, None, 20))
+        self.assertEqual([p["id"] for p in main["items"]], ["m" + str(i) for i in range(1, 21)])
+        older = page(checkpoint_lane="a", checkpoint_offset=main["next_offset"])
+        self.assertEqual((older["previous_offset"], older["has_more"], older["latest_id"]), (0, False, "m20"))
+        self.assertEqual([p["id"] for p in older["items"]], ["a", "b", "c", "replacement", "m0"])
+        self.assertEqual([p["number"] for p in older["items"]], [1, 2, 4, 8, 110])
+        # A newer preview for the first sibling cannot move its branch to a later revision or reorder it.
+        self.assertEqual(older["items"][1]["branches"], [
+            dict(id="t2", topic="cache", count=2, child_count=1, status="in_progress", summary="x" * 179 + "…", needs_recheck=True),
+            dict(id="s", topic="sibling", count=1, child_count=1, status="in_progress", summary="sibling", needs_recheck=False),
+        ])
+        self.assertFalse(older["items"][3]["branches"])
+        self.assertEqual(page(checkpoint_pick="b"), older)
+        side = page(checkpoint_lane="t1")
+        self.assertEqual(side["revision_count"], diagram["total"])
+        self.assertEqual(side["lane"], dict(id="t2", topic="cache", origin_id="b", origin_number=2))
+        self.assertEqual([p["number"] for p in side["items"]], [3, 6])
+        self.assertEqual(side["items"][0]["branches"][0]["id"], "nested")
+        self.assertEqual(page(checkpoint_lane="nested")["lane"]["origin_number"], 3)
+        latest = page(checkpoint_lane="r0")
+        self.assertEqual((latest["total"], latest["latest_id"], latest["next_offset"]), (101, "r100", 20))
+        self.assertEqual([p["id"] for p in latest["items"]], ["r" + str(i) for i in range(81, 101)])
+        jump = page(checkpoint_lane="t2", checkpoint_offset=20, checkpoint_impact="r0")
+        self.assertEqual((jump["offset"], jump["previous_offset"], jump["next_offset"]), (100, 80, None))
+        self.assertEqual(jump["lane"], dict(id="r100", topic="long", origin_id="s", origin_number=5))
+        self.assertEqual([p["id"] for p in jump["items"]], ["r0"])
+        selected = page(checkpoint_lane="nested", checkpoint_offset=0, checkpoint_impact="b")
+        self.assertIsNone(selected["lane"])
+        self.assertEqual(selected["offset"], 20)
+        self.assertEqual(selected["items"][1]["current"], False)
+        # A branch is not itself a logical dependency. The sibling never used b as evidence.
+        self.assertEqual([r["chain"] for r in selected["impact"]["affected_checkpoints"]], [["b", "t2"], ["b", "t1"]])
+
+    def test_diagram_invalidates_historical_evidence_outside_the_open_lane(self):
+        url = "/api/tracker/card?ref=entry:task:source&project=alpha&checkpoints="
+        proof = dict(id="proof", kind="note", title="Trial log", summary="Initial", project_ids=["alpha"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, proof)
+            for cid, topic, ref, fields in (
+                ("root", "main", "main.log", {}),
+                ("b1", "trial", "entry:proof", {"branch_from": "root"}),
+                ("b2", "trial", "trial.log", {"base": "b1"}),
+            ):
+                point = dict(id=cid, topic=topic, base=None, stage="test", status="done", by="tester",
+                             summary=cid, why="Measure", sources=[{"reference": ref}])
+                checkpoints.put(conn, "task:source", "alpha", dict(point, **fields), memory)
+
+        def token():
+            return self.fetch("GET", url + "tree")[1]["checkpoints"]["diagram_validity"]
+
+        def stale():
+            return [p["id"] for p in self.fetch("GET", url + "diagram")[1]["checkpoints"]["items"]
+                    if p["needs_recheck"]]
+
+        before = token()
+        self.assertEqual(stale(), [])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, id="other", project_ids=["beta"]))
+        self.assertEqual(token(), before)
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, summary="Revised"))
+        after = token()
+        self.assertNotEqual(after, before)
+        self.assertEqual(stale(), ["b1"])
+        with closing(memory.connect(self.database)) as conn, memory.transaction(conn):
+            memory.entry_put(conn, dict(proof, project_ids=["beta"]))
+        self.assertNotEqual(token(), after)
+
+    def test_checkpoint_diagram_pagination_is_stable_across_appends(self):
+        task = "task:source"
+        url = "/api/tracker/card?ref=entry:" + task + "&checkpoints=diagram"
+        self.assertEqual(self.fetch("GET", url + "&project=beta")[0], 404)
+        self.assertEqual(self.fetch("GET", "/api/tracker/card?ref=project:alpha&checkpoints=diagram")[0], 400)
+        status, empty = self.fetch("GET", url)
+        self.assertEqual(status, 200)
+        self.assertEqual(set(empty), {"checkpoints", "store_id", "workspace"})
+        self.assertEqual(empty["checkpoints"], dict(diagram=True, project="alpha", total=0, items=[], next_offset=None))
+        point = dict(stage="test", status="done", by="tester", summary="Result", why="Evidence",
+                     sources=[{"reference": "trial.log"}])
+        with closing(memory.connect(self.database)) as conn:
+            with memory.transaction(conn):
+                checkpoints.put(conn, task, "alpha", dict(point, id="root", topic="start", base=None), memory)
+                checkpoints.put(conn, task, "alpha", dict(point, id="1", topic="trial", base=None,
+                                                           branch_from="root"), memory)
+                for i in range(2, 251):
+                    checkpoints.put(conn, task, "alpha", dict(point, id=str(i), topic="trial", base=str(i - 1)), memory)
+            status, card = self.fetch("GET", url)
+            self.assertEqual(status, 200)
+            first = card["checkpoints"]
+            self.assertEqual((first["total"], first["next_offset"], len(first["items"])), (251, 250, 250))
+            self.assertEqual(first["items"][-1]["id"], "249")
+            with memory.transaction(conn):
+                checkpoints.put(conn, task, "alpha", dict(point, id="last", topic="trial", base="250"), memory)
+        status, card = self.fetch("GET", url + "&checkpoint_offset=" + str(first["next_offset"]))
+        self.assertEqual(status, 200)
+        last = card["checkpoints"]
+        self.assertEqual((last["total"], last["next_offset"]), (252, None))
+        self.assertEqual([(p["id"], p["number"], p["branch_from"], p["current"]) for p in last["items"]],
+                         [("250", 251, "root", False), ("last", 252, "root", True)])
+
+    def test_empty_checkpoint_summary_and_tree(self):
+        url = "/api/tracker/card?ref=entry:task:source&checkpoints="
+        status, card = self.fetch("GET", url + "summary")
+        self.assertEqual(status, 200)
+        self.assertEqual(card["checkpoints"], dict(project="alpha", summary=True, total=0, branch_count=0,
+                                                  active_count=0, attention_count=0, latest=None))
+        status, card = self.fetch("GET", url + "tree")
+        self.assertEqual(status, 200)
+        page = card["checkpoints"]
+        self.assertEqual((page["items"], page["total"], page["lane"], page["latest_id"]), ([], 0, None, None))
 
     def test_capture_promote_or_attach_and_restore(self):
         capture = dict(text="Investigate vector memory", source="entry:task:source")

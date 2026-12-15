@@ -13,6 +13,11 @@ richi --compact-json storage optimize
 richi --compact-json storage optimize --apply
 ```
 
+The `task_checkpoints` section counts project-task journals, current topics,
+total revisions and current trials in progress. For individual trials, use
+`punisher` with `--stale-days` to identify topics that remain in progress past
+the review interval. It also flags closed tasks with unresolved topics.
+
 `stats` is read-only. Default counts and page/file sizes are separate;
 `--deep` adds logical text bytes and optional physical page attribution
 (separating `fts`, rebuildable `derived_indexes`, `secondary_indexes`,

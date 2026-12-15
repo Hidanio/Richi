@@ -299,6 +299,19 @@ The JSON output reports total referenced bytes, deduplicated SHA-256 bytes, stor
 
 On the reference macOS run, the 12 versions totaled 372 file references (7,227,025 logical bytes) and 42 unique SHA-256 objects (1,539,310 raw bytes, 1,658,880 allocated file bytes). Fourteen text objects met the savings threshold while 28 already-compressed, random, or sub-1 KiB objects remained raw. `bzip2-9` stored 546,119 bytes (688,128 allocated file bytes), compared with 620,831 stored bytes for `zlib-6`, 613,610 for `zlib-9`, and 556,031 for `xz-6`. Publishing all 12 versions through the installed CLI produced the same 546,119 stored bytes. These totals exclude SQLite metadata, directory entries, and `artifact backup` bundles; actual savings depend on file formats and how much content changes between versions.
 
+## Task checkpoint handoff comparison
+
+Six synthetic stories test which facts can be recovered using known IDs in three separate SQLite stores. Each uses task prose, tagged notes or checkpoints. All strategies may read history and attempt a stale write guarded by `expected_updated_at` or `base`.
+
+```sh
+python benchmarks/checkpoints/evaluate_checkpoints.py
+python benchmarks/checkpoints/evaluate_checkpoints.py --output /tmp/richi-checkpoints.json --markdown-output /tmp/richi-checkpoints.md
+```
+
+Seven shared checks cover an earlier rejection, the v1 digest, a corrected observation, parallel conclusions, stale writes, a settled constraint and an invalid premise. Separate `capabilities` probes cover automatic alerts, version comparison, recovery and dependency tracking. Their calls and bytes count towards cost. Their results are excluded from the shared score. Passing does not require beating another strategy.
+
+For a separate behavior check, give fresh readers unlabeled `scenario next --claim` packets. Compare whether they recover the rejection, differentiate changed inputs and respect approval. The script measures data availability. It does not measure agent choices or time savings.
+
 ## Other experiments
 
 | Measurement | Runner | Protocol and recorded results |

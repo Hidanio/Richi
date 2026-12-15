@@ -597,6 +597,8 @@ def entry_put(conn, obj, settings=None, *, checked_project=None):
         if expected_updated_at != actual_updated_at:
             raise MemoryError("Entry update conflict for {}: expected_updated_at does not match the current record; read it again before updating".format(record["id"]))
     if status != "unchanged":
+        from . import checkpoints
+        checkpoints.retain_task(conn, old, record)
         _retain_tracker_context(conn, old, record)
         changed_at = next_updated_at(old["updated_at"] if old else None)
         record["created_at"] = old["created_at"] if old else changed_at
@@ -1279,9 +1281,10 @@ def _run_store(args, cli, settings, held_guards):
     writing_rules = rules.writes(args)
     writing_freshness = freshness.writes(args)
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
+    writing_checkpoint = args.command == "checkpoint" and args.action == "confirm"
     writing_scenarios = scenario_commands.writes(args)
     project_path = getattr(args, "project_path", None)
-    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios
+    writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios or writing_checkpoint
     # Provisioning performs its own registration check and recovers interrupted legacy migrations.
     open_store = connect if args.command in {"init", "migrate"} else connect_workspace
     conn = open_store(database, create=args.command == "init", readonly=not (writing or writing_tracker))
@@ -1357,7 +1360,10 @@ def _run_store(args, cli, settings, held_guards):
         infer_hook_scope = args.command == "scenario" and args.action == "hook" and args.project is None
         scenario_post_export = None
         scenario_post_reject = None
-        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
+        checkpoint_post_report = None
+        checkpoint_post_resume = None
+        with transaction(conn, write=writing or writing_checkpoint or source_attach or adding_project or applying_scan
+                         or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
             if project_path is not None:
                 from .projects import checkout_root, ensure_project_match
                 try:
@@ -1383,6 +1389,17 @@ def _run_store(args, cli, settings, held_guards):
                     for item in items:
                         if project["id"] not in (item.get("from_project"), item.get("to_project")):
                             raise MemoryError("Relation must include checked project " + project["id"])
+            if args.command == "checkpoint":
+                from . import checkpoints
+                checkpoint_res = checkpoints.run(
+                    conn, args, checked_project, items, settings, sys.modules[__name__], defer_post=True
+                )
+                if args.action == "report" and getattr(args, "output", None) is not None:
+                    checkpoint_post_report = checkpoint_res
+                elif args.action == "resume":
+                    checkpoint_post_resume = checkpoint_res
+                else:
+                    return checkpoint_res
             if args.command == "tracker":
                 from .cli import run_tracker
                 result = run_tracker(conn, args, checked_project, task_files=task_files, review_error=review_error)
@@ -1412,7 +1429,8 @@ def _run_store(args, cli, settings, held_guards):
                     scenario_post_reject = scenario_res
                 else:
                     return scenario_res
-            if scenario_post_export is None and scenario_post_reject is None:
+            if (scenario_post_export is None and scenario_post_reject is None
+                    and checkpoint_post_report is None and checkpoint_post_resume is None):
                 if scanning:
                     from .projects import project_scan
                     result = project_scan(conn, args.path, apply=args.apply, max_depth=args.max_depth)
@@ -1499,12 +1517,14 @@ def _run_store(args, cli, settings, held_guards):
                 if args.command == "check":
                     import time
                     from . import index_check, search_index, semantic_index, storage
+                    from .checkpoint_data import index as checkpoint_index
 
                     check_deadline = time.monotonic() + 15.0
                     try:
                         with storage.sql_deadline(conn, 15.0):
                             integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
                             foreign_keys = [list(row) for row in conn.execute("PRAGMA foreign_key_check")]
+                            checkpoint_index.validate_store(conn, sys.modules[__name__])
                             derived, index_errors = index_check.verify(
                                 conn, search_backend, sys.modules[__name__], deadline=check_deadline,
                                 search_index=search_index, semantic_index=semantic_index,
@@ -1526,6 +1546,12 @@ def _run_store(args, cli, settings, held_guards):
                     return {"status": "ok", "schema_version": schema_ver,
                             "search_backend": search_backend, "integrity": integrity,
                             "foreign_key_violations": foreign_keys, "derived_indexes": derived}
+        if checkpoint_post_resume is not None:
+            from . import checkpoints
+            return checkpoints.finish_resume(checkpoint_post_resume, settings)
+        if checkpoint_post_report is not None:
+            from . import checkpoints
+            return checkpoints.write_report(args.output, checkpoint_post_report, settings)
         if scenario_post_export is not None:
             return scenario_commands.write_export_file(args, scenario_post_export, sys.modules[__name__], database)
         if scenario_post_reject is not None:

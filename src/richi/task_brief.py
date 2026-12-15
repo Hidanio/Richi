@@ -258,6 +258,7 @@ def _bound(response, maximum, authored_leads):
             card.get("is_excerpt") or card.get("sources_omitted") or card.get("matches_omitted") or
             card.get("connections_omitted") or card.get("selection_origins_omitted") or card.get("title_truncated") or
             card.get("project_ids_omitted") or card.get("measurements_omitted") or
+            card.get("checkpoints", {}).get("has_more") or
             any(e.get("description_is_excerpt") or compact.partial_sources(e)
                 for e in card.get("connections", [])) or
             any(m.get("changed_paths_omitted") for m in card.get("matches", []))
@@ -284,6 +285,11 @@ def _bound(response, maximum, authored_leads):
 
         for card in sorted(value["results"], key=restore_priority):
             original = originals[card["ref"]]
+            # An oversized decision card or citation can have freed enough
+            # space for a complete checkpoint in the meantime.
+            if card.get("checkpoints") != original.get("checkpoints"):
+                card["checkpoints"] = copy.deepcopy(original["checkpoints"])
+                compact.trim_checkpoints(card, measure, maximum)
             # Budget reduction keeps a prefix of ranked measurements. Restore
             # every additional complete claim/citation that fits, including
             # smaller items after an unusually large source.
@@ -324,6 +330,9 @@ def _bound(response, maximum, authored_leads):
     if measure() <= maximum:
         return finish()
     value["truncated"] = True
+    for card in reversed(value["results"]):
+        if card.get("checkpoints") and compact.trim_checkpoints(card, measure, maximum, keep=1):
+            return finish()
     # Keep complete short records until the response actually needs reducing.
     # An excerpt warning can cost more space than the details it replaces.
     for card in value["results"]:
@@ -378,6 +387,9 @@ def _bound(response, maximum, authored_leads):
             card["recheck_reasons"] = [compact.short_recheck_reason(r) for r in card["recheck_reasons"]]
     if measure() <= maximum:
         return finish()
+    for card in reversed(value["results"]):
+        if card.get("checkpoints") and compact.trim_checkpoints(card, measure, maximum):
+            return finish()
     # Preserve the best matching complete observation on each card before
     # sacrificing a card. Generic source headers are available via read_more.
     for card in reversed(value["results"]):
@@ -437,8 +449,10 @@ def _bound(response, maximum, authored_leads):
             card.update(summary_excerpt="", is_excerpt=True, excerpt_note=compact.EXCERPT_NOTE)
             if measure() <= maximum:
                 return finish()
-        if len(value["results"]) == 1 and ("decision_card" in card or card.get("measurements")):
-            # Both forms carry their own evidence. Prioritize a pending decision.
+        if card.get("checkpoints") or (len(value["results"]) == 1 and
+                                      ("decision_card" in card or card.get("measurements"))):
+            # Structured evidence carries its own references. Give it space
+            # before dropping the card or cutting into a current decision.
             # finish() can still fit smaller claims after an oversized citation.
             card["sources_omitted"] += len(card["sources"])
             card["sources"] = []
@@ -460,6 +474,10 @@ def _bound(response, maximum, authored_leads):
         prune_connections()
     if not value["results"] and response["results"]:
         value["read_more"] = response["results"][0]["read_more"]
+        if response["results"][0].get("checkpoints"):
+            value["checkpoint_read_more"] = response["results"][0]["checkpoints"]["read_more"]
+            if measure() > maximum:
+                del value["checkpoint_read_more"]
     if measure() <= maximum:
         return finish()
     # Preserve the fact of ambiguity, exact endpoints and coverage at tiny budgets.
@@ -551,14 +569,14 @@ def brief(conn, args, api, database):
             rechecks.append(ev["recheck_reason"])
         return dict(needs_recheck=bool(rechecks), recheck_reasons=rechecks, freshness=freshness.compact_card_view(ev))
 
-    def ensure(ref, *, enforce_as_of=False):
+    def ensure(ref, *, enforce_as_of=False, checkpoints=None):
         if ref not in cards:
             record = recall.load_record(conn, ref, states, api, max_edge_dt=max_edge_dt)
             if record is None:
                 return None
             if enforce_as_of and max_edge_dt is not None and not recall._edge_within_as_of(record, max_edge_dt):
                 return None
-            cards[ref] = compact.card(record, ref, summary_chars=900)
+            cards[ref] = compact.card(record, ref, summary_chars=900, checkpoints=checkpoints)
             lead = compact.authored_lead(record.get("summary", ""))
             if lead and len(lead) <= 900:
                 authored_leads[ref] = lead
@@ -573,7 +591,7 @@ def brief(conn, args, api, database):
         return cards[ref]
 
     for item in query["results"]:
-        card = ensure(item["ref"], enforce_as_of=(max_edge_dt is not None))
+        card = ensure(item["ref"], enforce_as_of=(max_edge_dt is not None), checkpoints=item.get("checkpoints"))
         if card is None:
             continue
         reasons = item["match_reasons"]

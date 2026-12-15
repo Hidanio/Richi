@@ -171,6 +171,10 @@ The names and paths in these examples are illustrative; they are not knowledge a
 
 ## Experience, tasks and decisions
 
+To resume a task, inspect its [checkpoints](CHECKPOINTS.md), recover interrupted
+trials, compare conclusion revisions or conditions before retrying, trace
+downstream impact and assemble a final report.
+
 Creation, full payload replacement, CAS, history, event_id and current task cards
 are described in [ENTRY_WRITE.md](ENTRY_WRITE.md). That reference is sufficient for an ordinary edit;
 other CLI sections cover separate operations.

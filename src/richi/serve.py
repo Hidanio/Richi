@@ -53,6 +53,8 @@ from . import (
 
 BASE = Path(__file__).resolve().parent
 MAP_ASSETS = {
+    "checkpoint_timeline.css": "text/css; charset=utf-8", "checkpoint_timeline.js": "application/javascript; charset=utf-8",
+    "checkpoint_diagram.js": "application/javascript; charset=utf-8",
     "map.css": "text/css; charset=utf-8", "onboarding.css": "text/css; charset=utf-8",
     "core.js": "application/javascript; charset=utf-8", "onboarding.js": "application/javascript; charset=utf-8",
     "rules.js": "application/javascript; charset=utf-8", "scenarios.js": "application/javascript; charset=utf-8",
@@ -1253,6 +1255,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                                                         config_required, catalog=True, tool_id=tool_id)
                 else:
                     status, payload = _run_graph_request(database, flags, runtime, config_file, workspace, config_required)
+                    return self.send_data(status, payload, extra_headers=(("X-Richi-Store-Id", map_access.store_id(database)),))
                 return self.send_data(status, payload)
             finally:
                 request_lock.release()
