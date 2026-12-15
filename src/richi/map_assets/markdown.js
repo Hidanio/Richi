@@ -27,7 +27,9 @@
 
   // A backtick fence cannot contain another backtick in its info string.
   const markdownFence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
-  const markdownBlockStart = /^ {0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d{1,9}[.)])\s+|---+\s*$)/;
+  const markdownBlockStart = /^ {0,3}(?:#{1,6}(?:\s|$)|>|(?:[-*+]|\d{1,9}[.)])\s+)/;
+  const thematicBreak = /^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/;
+  const headingUnderline = /^ {0,3}(=+|-+)[ \t]*$/;
   const markdownListItem = /^( {0,3})([-*+]|\d{1,9}[.)])([ \t]+)(.*)$/;
   const indented = /^(?: {4}| {0,3}\t)/;
 
@@ -75,7 +77,7 @@
         let toClose = 0;
         if (marker) {
           // Keep multiplication in measurements such as 1920*1080*3 legible.
-          if (token === '*' && /\d/.test(before) && /\d/.test(after)) continue;
+          if (token[0] === '*' && /\d/.test(before) && /\d/.test(after)) continue;
           if (/\S/.test(before) && (token[0] !== '_' || !/[\p{L}\p{N}]/u.test(after))) {
             let rest = token;
             for (let i = stack.length - 1; i >= 0 && rest.startsWith(stack[i].token); i--) {
@@ -143,7 +145,7 @@
     }
 
     function markdownBlockContinues(line) {
-      return line?.trim() && !markdownBlockStart.test(line) && !markdownFence.test(line);
+      return line?.trim() && !markdownBlockStart.test(line) && !thematicBreak.test(line) && !markdownFence.test(line);
     }
 
     function markdownTable(lines, start) {
@@ -175,7 +177,7 @@
       let end = start;
       while (end < lines.length) {
         const match = markdownListItem.exec(lines[end]);
-        if (!match || match[1] !== indent || /^\d/.test(match[2]) !== ordered) break;
+        if (!match || match[1] !== indent || match[2].at(-1) !== marker.at(-1) || thematicBreak.test(lines[end])) break;
         const prefix = indent.length + match[2].length;
         const padding = indentColumns(match[3], prefix);
         // Five or more columns start indented code, after one separator.
@@ -187,7 +189,12 @@
           const leading = /^[ \t]*/.exec(line)[0];
           const spaces = indentColumns(leading);
           if (line.trim() && spaces <= indent.length) break;
-          item.push(' '.repeat(Math.max(0, spaces - width)) + line.slice(leading.length));
+          // Remove only the list prefix. Tabs within a literal code block are content.
+          let consumed = 0, column = 0;
+          while (consumed < leading.length && column < width) {
+            column += indentColumns(leading[consumed++], column);
+          }
+          item.push(' '.repeat(Math.max(0, column - width)) + line.slice(consumed));
           end++;
         }
         items.push(h('li', null, markdownBlocks(item, depth + 1)));
@@ -227,7 +234,7 @@
           const quote = [];
           while (i < lines.length && /^ {0,3}>/.test(lines[i])) quote.push(lines[i++].replace(/^ {0,3}> ?/, ''));
           blocks.push(h('blockquote', null, markdownBlocks(quote, depth + 1)));
-        } else if (/^ {0,3}---+\s*$/.test(line)) {
+        } else if (thematicBreak.test(line)) {
           blocks.push(h('hr'));
           i++;
         } else if (markdownListItem.test(line)) {
@@ -242,10 +249,13 @@
             continue;
           }
           const para = [lines[i++]];
-          while (markdownBlockContinues(lines[i]) && !markdownTableColumns(lines, i)) {
+          while (markdownBlockContinues(lines[i]) && !headingUnderline.test(lines[i]) && !markdownTableColumns(lines, i)) {
             para.push(lines[i++]);
           }
-          blocks.push(h('p', null, markdownInline(para.join('\n'))));
+          const underline = headingUnderline.exec(lines[i]);
+          if (underline) i++;
+          const tag = !underline ? 'p' : underline[1][0] === '=' ? 'h1' : 'h2';
+          blocks.push(h(tag, null, markdownInline(para.join('\n'))));
         }
       }
       return blocks;
@@ -292,7 +302,7 @@
     const body = [];
     let showSource = parts.length > 1;
     for (let i = 0; i < parts.length; i += 2) {
-      if (i) body.push(literal(parts[i - 1]));
+      if (i) body.push(element('p', null, parts[i - 1].trim()));
       const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected):/m);
       if (start < 0) {
         body.push(blocks(parts[i], element, options));

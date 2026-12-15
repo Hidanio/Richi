@@ -16,6 +16,19 @@ except ModuleNotFoundError:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is required for Markdown previews")
 class MarkdownReaderTests(unittest.TestCase):
+    def test_underlined_headings_thematic_breaks_and_tabs_in_nested_code(self):
+        storage.StorageMarkdownTests().run_markdown_viewer(r"""
+text=['Отчёт', '====', '', 'A **result**', '----', '', '2**10**3', '',
+      '* bullet', '* * *', '', '___', '', '- ~~~', '  \tindented', '  ~~~'].join('\n');
+await RichiStorage.activate(route);
+assert.equal(all(doc(),'h1')[0].textContent,'Отчёт');
+assert.equal(all(doc(),'h2')[0].textContent,'A result');
+assert.deepEqual(all(doc(),'strong').map(n=>n.textContent),['result']);
+assert.equal(all(doc(),'hr').length,2);
+assert.equal(all(doc(),'code')[0].textContent,'\tindented');
+assert.ok(doc().textContent.includes('2**10**3'));
+""")
+
     def test_measurements_are_literal_even_beside_an_identical_authored_table(self):
         fixture = points.CheckpointTests()
         self.addCleanup(fixture.doCleanups)

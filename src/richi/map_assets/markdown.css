@@ -89,12 +89,15 @@
 }
 
 :is(.richi-markdown, .st-md-box) code {
+  white-space: pre-wrap;
   font-family: var(--st-mono, ui-monospace, monospace);
   font-size: 12.5px;
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--st-bg, var(--bg));
 }
+
+.checkpoint-panel .st-md-table td { white-space: pre-wrap; }
 
 :is(.richi-markdown, .st-md-box) pre {
   max-width: 100%;

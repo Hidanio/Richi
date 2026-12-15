@@ -65,7 +65,9 @@ with previous** or **Select to compare** to compare the original text of two
 revisions. **Decision impact** shows downstream dependents. Expand **Sources
 and links** to see the evidence and dependencies.
 
-**Final report** opens a formatted summary of the task decisions. Expand
+**Final report** opens a formatted summary of the task decisions. The
+consolidated table displays measurement values literally, including formulas
+such as `10*20*30`. Tables in your own text can use Markdown emphasis. Expand
 **Markdown source** to inspect the original text. **Copy Markdown** copies
 that source.
 
