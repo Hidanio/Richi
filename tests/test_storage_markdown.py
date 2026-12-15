@@ -155,10 +155,12 @@ class StorageMarkdownTests(unittest.TestCase):
           const previous = fetch, source = {path:'README.md',uri:v1+'/README.md',sha256:'4'.repeat(64)};
           const target = {path:'metrics.json',uri:reportV1+'/metrics.json',sha256:'2'.repeat(64)};
           const ok = data => ({ok:true,status:200,json:async()=>data});
-          let release;
+          let release, holdReport, finishReport;
           globalThis.fetch = async (url, init) => {
             const {pathname,searchParams:q} = new URL(url,'http://localhost');
             const uri = q.get('uri');
+            if (holdReport && pathname === '/api/artifacts/show' && uri === target.uri)
+              await new Promise(resolve => { finishReport = resolve; });
             if (pathname === '/api/artifacts/show') {
               const section = q.get('section');
               if (uri === v1 && !section) {
@@ -174,8 +176,12 @@ class StorageMarkdownTests(unittest.TestCase):
               }
             }
             if (pathname === '/api/artifacts/content' && uri === source.uri)
-              return ok({binary:false,sha256:source.sha256,text:'[Metrics]('+v2+'/metrics.json) [Report]('+target.uri+')'});
-            if (pathname === '/api/artifacts/tag') await new Promise(resolve => { release = resolve; });
+              return ok({binary:false,sha256:source.sha256,text:'[Metrics]('+v2+'/metrics.json) [Report]('+target.uri+') [Readme](README.md)'});
+            if (pathname === '/api/artifacts/tag') {
+              await new Promise(resolve => { release = resolve; });
+              const saved = await (await previous(url,init)).json();
+              return ok({...saved,artifact_id:'bench',updated_at:'2026-12-05T07:00:00Z'});
+            }
             return previous(url,init);
           };
           history.replaceState = history.pushState = (s,_title,url) => {history.state=s;location.hash=url;};
@@ -215,8 +221,30 @@ class StorageMarkdownTests(unittest.TestCase):
           await click('Задачи и теги');
           assert.equal(field().value,'');
           assert.ok(RichiStorage.hasUnsavedDraft());
-          await RichiStorage.activate(location.hash=foreign);
+          // Relative links share the version's card, including a late tag receipt.
+          await type('same-card');
+          await field().parentNode.dispatchAsync('submit',{preventDefault(){}});
+          await click('Просмотр файла');
+          await click('Readme');
+          release();
+          await new Promise(setImmediate);
           await click('Задачи и теги');
+          assert.equal(field().value,'');
+          assert.match(mount.textContent,/same-card/);
+          // A tag save may finish after a click but before the new manifest arrives.
+          await type('second-tag');
+          await field().parentNode.dispatchAsync('submit',{preventDefault(){}});
+          await click('Просмотр файла');
+          holdReport = true;
+          const opening = click('Report');
+          release();
+          await new Promise(setImmediate);
+          holdReport = false;
+          finishReport();
+          await opening;
+          assert.equal(new URLSearchParams(location.hash.split('?')[1]).get('uri'),reportV1);
+          await click('Задачи и теги');
+          assert.equal(field().value,'report-draft');
           secretTok = null;
           RichiStorage.syncAuth(false);
           assert.equal(field(),null);
@@ -230,7 +258,8 @@ class StorageMarkdownTests(unittest.TestCase):
           await RichiStorage.activate(location.hash=origin);
           RichiStorage.notifyStoreChanged();
           assert.match(mount.textContent,/report: report-draft/);
-          assert.equal(recordedPosts.length,1);
+          assert.equal(recordedPosts.length,3);
+          assert.equal(recordedPosts[2].body.expected_updated_at,'2026-12-05T07:00:00Z');
         """)
 
     def test_markdown_ambiguous_table_shows_every_source_cell_and_warning(self):
@@ -311,8 +340,24 @@ class StorageMarkdownTests(unittest.TestCase):
             assert.equal(params.get('project'), 'search');
             assert.equal(params.get('uri'), file.uri);
           }
+          // Changing the project during verification must not retarget the download.
+          const originalFetch = fetch;
+          let finishCheck;
+          globalThis.fetch = async (url, init) => {
+            if (new URL(url, 'http://localhost').pathname === '/api/artifacts/download')
+              await new Promise(resolve => { finishCheck = resolve; });
+            return originalFetch(url, init);
+          };
+          link = download = null;
+          const pending = button('Скачать полную версию').dispatchAsync('click');
+          await RichiStorage.activate(location.hash = '#storage?project=other');
+          finishCheck();
+          await pending;
+          assert.equal(download.get('project'), 'search');
+          assert.equal(link.searchParams.get('project'), 'search');
+          assert.equal(link.searchParams.get('uri'), file.uri);
           text = text.slice(5);
-          await RichiStorage.activate(route);
+          await RichiStorage.activate(location.hash = route);
           assert.equal(all(doc(), 'td')[1].textContent, '7.42');
           assert.equal(button('Скачать полную версию'), null);
         """)

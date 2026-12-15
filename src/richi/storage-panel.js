@@ -2202,8 +2202,9 @@
   }
 
   async function triggerDownload(uri) {
+    const project = state.project;
     try {
-      await apiGet('/api/artifacts/download', { uri, project: state.project, check: 1 });
+      await apiGet('/api/artifacts/download', { uri, project, check: 1 });
     } catch (err) {
       if (err.details?.export_command) {
         await copyToClipboard(err.details.export_command, `${err.message} Команда экспорта скопирована.`,
@@ -2214,7 +2215,7 @@
       return;
     }
     const qs = new URLSearchParams({ uri });
-    if (state.project) qs.set('project', state.project);
+    if (project) qs.set('project', project);
     const link = document.createElement('a');
     link.href = `/api/artifacts/download?${qs.toString()}`;
     link.target = '_blank';
@@ -2228,18 +2229,29 @@
     const card = state.showData?.card;
     if (!card || card.artifact_id !== state.showData.artifact_id || !isCatalogWritable(state.overview)) return;
     const submittedInput = addList.length ? state.tagDrafts.get(card.artifact_id) : null;
-    const sameCard = () => state.showData?.artifact_id === card.artifact_id;
+    // A new selection can still be loading while the old card is visible.
+    const navigation = activationSeq, expected = card.updated_at;
+    const sameCard = () => navigation === activationSeq && state.showData?.artifact_id === card.artifact_id;
     try {
-      await apiPost('/api/artifacts/tag', {
+      const saved = await apiPost('/api/artifacts/tag', {
         id: card.artifact_id,
         project: (state.project && card.projects?.includes(state.project) ? state.project : card.projects?.[0]) || null,
         add: addList,
         remove: removeList,
-        expected_updated_at: card.updated_at,
+        expected_updated_at: expected,
       });
       if (state.tagDrafts.get(card.artifact_id) === submittedInput) state.tagDrafts.delete(card.artifact_id);
+      // A relative file link shares the same card. Apply the server's receipt
+      // without reloading the document or overwriting a more recent edit.
+      const current = state.showData?.card;
+      const complete = saved.artifact_id === card.artifact_id && saved.updated_at &&
+        Array.isArray(saved.tags) && !saved.tags_truncated;
+      if (complete && current?.artifact_id === card.artifact_id && current.updated_at === expected) {
+        current.tags = saved.tags;
+        current.updated_at = saved.updated_at;
+      }
       await Promise.all([
-        sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
+        !complete && sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
         loadOverview(false),
         loadCatalogList(false, { keepSelection: true }),
       ]);

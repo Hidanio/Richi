@@ -176,17 +176,8 @@
   function signatureStart(text) {
     const dot = text.lastIndexOf(' · ');
     if (dot < 0) return -1;
-    const pairs = codeClosers(text.slice(0, dot));
-    const tokens = / — |`+/g;
-    let match, separators = 0;
-    while ((match = tokens.exec(text)) && match.index < dot) {
-      if (match[0] === ' — ') {
-        if (++separators === 3) return match.index;
-      } else {
-        const close = pairs.get(match.index);
-        if (close != null) tokens.lastIndex = close + match[0].length;
-      }
-    }
+    const [,, candidate] = recapBoundaries(text, recapFences(text)).separators;
+    if (candidate < dot) return candidate;
     // Two unfinished spans in different fields can also look paired.
     // In that case the separators still delimit a literal suffix.
     const why = text.indexOf(' — ', 3);

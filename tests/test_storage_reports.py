@@ -602,7 +602,7 @@ class StorageReportTests(unittest.TestCase):
         fixture.setUp()
         rows = []
         for i, (status, marker, indent) in enumerate(product(("in_progress", "rejected"), ("~~~", "```"), ("    ", "\t"))):
-            block = f"{marker}sql\n{indent}SELECT '[sample](ra:x)';\n{marker}"
+            block = f"{marker}sql\n{indent}SELECT ' — value: [sample](ra:x)';\n{marker}"
             why = f"{block}\n\n[Plan](https://example.test/)\n\n{indent}SELECT '[trailing](ra:y)';"
             rows.append(points.point(f"sql{i}", topic=f"sql{i}", status=status, why=why))
         fixture.put(rows)
