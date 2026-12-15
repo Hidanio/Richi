@@ -14,7 +14,7 @@ import tempfile
 from typing import NamedTuple
 
 from .config import ConfigError
-from .installation_files import sync_directory
+from .installation_files import sync_directory, tree_entries, walk_for_sync
 from .releases import _transfer
 
 
@@ -147,8 +147,7 @@ def _unpack(archive, root):
 def _tree_digest(root, caches=None):
     """Verify cached files and aliases again before executing a staged build."""
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*"), key=lambda p: p.as_posix()):
-        mode = path.lstat().st_mode
+    for path, mode in sorted(tree_entries(root), key=lambda item: item[0].as_posix()):
         if stat.S_ISDIR(mode):
             continue
         if stat.S_ISLNK(mode):
@@ -156,11 +155,17 @@ def _tree_digest(root, caches=None):
         elif stat.S_ISREG(mode):
             # Creating a venv can populate the base interpreter's bytecode cache.
             if path.parent.name == "__pycache__":
-                match = re.fullmatch(r"(.+)\.cpython-315(?:\.opt-\d+)?\.pyc", path.name)
+                match = re.fullmatch(r"(.+)\.cpython-315(?:\.opt-\d+)?\.pyc(\.[0-9]{1,20})?", path.name)
                 if match and (path.parent.parent / (match[1] + ".py")).is_file():
+                    if not match[2]:
+                        if caches is not None:
+                            caches.append(path)
+                        continue
+                    # importlib writes to .pyc.<id> before renaming. It cannot
+                    # import this file. Leave possible live writers alone and
+                    # keep such trees ineligible for automatic removal.
                     if caches is not None:
-                        caches.append(path)
-                    continue
+                        continue
             value = "file " + hashlib.sha256(path.read_bytes()).hexdigest()
         else:
             raise ConfigError("Unexpected file in managed Python runtime")
@@ -253,7 +258,7 @@ def resolve(ctx):
                 _download(archive, root.name, pin)
                 _unpack(archive, candidate)
                 _verify(candidate, pin)
-                for directory, _, _ in os.walk(candidate, topdown=False):
+                for directory, _, _ in walk_for_sync(candidate):
                     sync_directory(directory)
                 candidate.rename(root)
         # The launcher may live on a different filesystem. Persist the

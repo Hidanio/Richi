@@ -90,6 +90,49 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.run_mock.call_count, 2)
         self.assertFalse((cache / "module.cpython-315.pyc").exists())
 
+    def test_interrupted_bytecode_write_does_not_prevent_reuse_or_get_removed(self):
+        runtime.resolve(self.ctx)
+        root = self.python.parent.parent
+        cache = root / "lib/__pycache__"
+        cache.mkdir()
+        partial = cache / "module.cpython-315.pyc.123456"
+        partial.write_bytes(b"partial")
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self._transfer_mock.assert_called_once()
+        self.assertEqual(partial.read_bytes(), b"partial")
+        self.assertNotEqual(runtime._tree_digest(root), runtime._PINS["fixture"].tree)
+        link = cache / "module.cpython-315.pyc.9999"
+        link.symlink_to(partial)
+        with self.assertRaisesRegex(ConfigError, "pinned build"):
+            runtime.resolve(self.ctx)
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        for name in ("module.cpython-315.pyc.local", "other.cpython-315.pyc.123456"):
+            path = cache / name
+            path.write_bytes(b"unrelated")
+            with self.assertRaisesRegex(ConfigError, "pinned build"):
+                runtime.resolve(self.ctx)
+            self.assertEqual(path.read_bytes(), b"unrelated")
+            path.unlink()
+
+    def test_tree_digest_requires_a_complete_directory_scan(self):
+        runtime.resolve(self.ctx)
+        root = self.python.parent.parent
+        extra = root / "extra"
+        extra.mkdir()
+        (extra / "keep").write_bytes(b"local")
+        original = Path.iterdir
+        def fail(path):
+            if path == extra:
+                raise OSError("directory scan")
+            return original(path)
+        with patch.object(Path, "iterdir", fail):
+            with self.assertRaisesRegex(OSError, "directory scan"):
+                runtime._tree_digest(root)
+            with self.assertRaisesRegex(ConfigError, "directory scan"):
+                runtime.resolve(self.ctx)
+        self.assertEqual((extra / "keep").read_bytes(), b"local")
+
     def test_unrelated_files_in_cache_are_not_deleted(self):
         runtime.resolve(self.ctx)
         cache = self.python.parent.parent / "lib/__pycache__"
@@ -118,6 +161,26 @@ class RuntimeTests(unittest.TestCase):
             unpack.assert_not_called()
             self.assertFalse(self.python.parent.parent.exists())
         self.run_mock.assert_not_called()
+
+    def test_incorrect_pinned_size_rejected_even_with_matching_digest(self):
+        pin = runtime._PINS["fixture"]
+        with patch.dict(runtime._PINS, {"fixture": pin._replace(size=pin.size + 1)}):
+            with patch.object(runtime, "_unpack") as unpack, self.assertRaisesRegex(ConfigError, "download"):
+                runtime.resolve(self.ctx)
+            unpack.assert_not_called()
+            self.assertFalse(self.python.exists())
+
+    def test_scan_error_after_probe_prevents_publication(self):
+        original = os.scandir
+        def fail(directory):
+            if self.run_mock.called and not isinstance(directory, int) and Path(directory).name == "lib":
+                raise OSError("directory scan")
+            return original(directory)
+        with patch.object(os, "scandir", side_effect=fail):
+            with self.assertRaisesRegex(ConfigError, "directory scan"):
+                runtime.resolve(self.ctx)
+        self.assertFalse(self.python.exists())
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
 
     def test_sync_failures_never_hand_an_unpublished_base_to_the_launcher(self):
         with patch.object(runtime.os, "fsync", side_effect=OSError("file sync")):

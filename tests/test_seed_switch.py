@@ -87,6 +87,34 @@ class SeedSwitchTests(unittest.TestCase):
             self.assertEqual((self.bin / name).resolve(strict=True), self.target)
         self.assertIn(str(self.target.parent), self.cfg.read_text())
 
+    def test_pending_requires_the_observed_generation(self):
+        from richi_launcher import managed_runtime, runtime_transition
+        self.seed()
+        local = {"supported": True, "current": {"generation": "bridge"}, "previous": {"generation": "seed"}}
+        with patch.object(bootstrap, "context", return_value=self.ctx), \
+                patch.object(bootstrap, "read_state", return_value=self.state), \
+                patch.object(managed_runtime, "expected", return_value=self.target):
+            self.assertTrue(runtime_transition.pending(local))
+            self.state["current"] = "replacement"
+            self.assertFalse(runtime_transition.pending(local))
+
+    def test_legacy_seed_rollback_uses_only_the_installer_wheel_hash(self):
+        from richi_launcher import releases, runtime_transition
+        self.seed()
+        record = {"kind": "seed", "version": "1.0.1", "wheel_sha256": "a" * 64}
+        release = {"manifest": {"version": "1.0.1", "wheel": {"sha256": "a" * 64}}}
+        with patch.object(releases, "fetch_release", return_value=release):
+            with self.assertRaisesRegex(ConfigError, "original rollback wheel"):
+                runtime_transition.rollback_release(self.ctx, record)
+            release["manifest"]["wheel"]["sha256"] = "b" * 64
+            self.assertEqual(runtime_transition.rollback_release(self.ctx, record), release)
+            marker = self.prefix / installer.MARKER
+            owner = json.loads(marker.read_text())
+            marker.write_text(json.dumps(dict(owner, version="1.0.2")))
+            with self.assertRaisesRegex(ConfigError, "original rollback wheel"):
+                runtime_transition.rollback_release(self.ctx, record)
+        self.assertEqual((self.bin / "python").resolve(), self.base)
+
     def test_separate_bin_mount_is_ineligible_before_starting_a_journal(self):
         from types import SimpleNamespace
         self.seed()
@@ -132,6 +160,7 @@ class SeedSwitchTests(unittest.TestCase):
         cache = self.site / "__pycache__"
         cache.mkdir()
         (cache / "richi_bootstrap.cpython-315.pyc").write_bytes(b"cache")
+        (cache / "richi_bootstrap.cpython-315.pyc.12345").write_bytes(b"partial")
         with patch.object(installation, "_state", return_value=self.state):
             files.recover(self.ctx)
         for op in operations:
@@ -283,6 +312,36 @@ else:
                                  [self.site, self.site.parent, self.prefix / "lib"])
                 sync.reset_mock()
 
+    def test_incomplete_seed_import_permits_switch_but_not_recursive_removal(self):
+        self.seed()
+        cache = self.anchor.parent / "richi/__pycache__"
+        cache.mkdir()
+        partial = cache / "__main__.cpython-39.pyc.12345"
+        partial.write_bytes(b"partial")
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        with self.assertRaises(ConfigError):
+            installation._remove_seed(self.ctx, self.state, record)
+        self.commit()
+        self.assertEqual(partial.read_bytes(), b"partial")
+
+    def test_collection_never_skips_an_unreadable_subdirectory(self):
+        self.seed()
+        nested = self.anchor.parent / "richi/nested"
+        nested.mkdir()
+        local = nested / "personal.txt"
+        local.write_bytes(b"keep")
+        original = Path.iterdir
+        def fail(path):
+            if path == nested:
+                raise OSError("directory scan")
+            return original(path)
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        with patch.object(Path, "iterdir", fail):
+            with self.assertRaisesRegex(OSError, "directory scan"):
+                installation._remove_seed(self.ctx, self.state, record)
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        self.assertEqual(local.read_bytes(), b"keep")
+
     def test_collection_refuses_an_edited_installer_seed_and_allows_pruned_entry(self):
         self.seed()
         record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
@@ -296,6 +355,28 @@ else:
         extra.unlink()
         installation._remove_seed(self.ctx, self.state, record)
         self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+
+    def test_trampoline_cache_handles_partial_writes_without_accepting_other_files(self):
+        self.seed()
+        self.commit()
+        self.state["managed_python"] = str(self.target)
+        self.state["managed_bootstrap_sha256"] = hashlib.sha256(b"new").hexdigest()
+        self.stage("3.15.4")
+        cache = self.site / "richi/__pycache__"
+        cache.mkdir()
+        partial = cache / "__main__.cpython-315.opt-1.pyc.12345"
+        partial.write_bytes(b"partial")
+        other = cache / "__main__.cpython-315.pyc.backup"
+        other.write_bytes(b"unrelated")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        other.unlink()
+        partial.unlink()
+        partial.symlink_to(self.anchor)
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        partial.unlink()
+        partial.write_bytes(b"partial")
+        self.commit()
+        self.assertEqual(partial.read_bytes(), b"partial")
 
     def test_cross_minor_patch_rechecks_active_site(self):
         self.seed()

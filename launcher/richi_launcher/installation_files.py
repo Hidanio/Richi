@@ -20,11 +20,27 @@ def sync_directory(directory):
         os.close(descriptor)
 
 
-def sync_environment(prefix):
-    """Persist a newly staged environment before state.json can select it."""
+def tree_entries(root):
+    """Report every entry or fail before recursive removal. Never follow links."""
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                pending.append(path)
+            yield path, mode
+
+
+def walk_for_sync(prefix):
+    """A skipped directory would leave the published tree only partly durable."""
     def failed(error):
         raise error
-    for directory, _, filenames in os.walk(prefix, topdown=False, onerror=failed):
+    return os.walk(prefix, topdown=False, onerror=failed)
+
+
+def sync_environment(prefix):
+    """Persist a newly staged environment before state.json can select it."""
+    for directory, _, filenames in walk_for_sync(prefix):
         for name in filenames:
             path = Path(directory) / name
             if path.is_symlink():

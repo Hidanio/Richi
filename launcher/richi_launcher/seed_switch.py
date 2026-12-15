@@ -5,6 +5,7 @@ import csv
 import hashlib
 from pathlib import Path
 import re
+import stat
 
 from . import installation_files as files, releases
 from .config import ConfigError
@@ -29,7 +30,7 @@ def _verify_row(relative, data, rows):
     _check(rows.get(relative) == ["sha256=" + digest, str(len(data))], "modified " + relative)
 
 
-def check_packages(site, version):
+def check_packages(site, version, *, switching=False):
     """Check everything pruning could overwrite, also after a partial collection."""
     releases.version_tuple(version)
     info = site / ("richi-" + version + ".dist-info")
@@ -39,14 +40,20 @@ def check_packages(site, version):
         raise ConfigError("Invalid installer package record") from exc
     for name in ("richi", "richi_launcher"):
         package = site / name
-        _check(not package.is_symlink() and (not package.exists() or package.is_dir()), "linked package")
-        for path in package.rglob("*"):
-            _check(not path.is_symlink(), "linked package file")
-            if path.is_dir():
+        try:
+            mode = package.lstat().st_mode
+        except FileNotFoundError:
+            continue  # Interrupted collection may have already removed it.
+        _check(stat.S_ISDIR(mode), "linked package")
+        for path, mode in files.tree_entries(package):
+            _check(not stat.S_ISLNK(mode), "linked package file")
+            if stat.S_ISDIR(mode):
                 continue
             if path.parent.name == "__pycache__":
-                match = re.fullmatch(r"(.+)\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name)
-                if match:
+                match = re.fullmatch(r"(.+)\.cpython-[0-9]+(?:\.opt-\d+)?\.pyc(\.[0-9]{1,20})?", path.name)
+                # A partial import can stay in a retired site. It does not
+                # grant permission to remove the containing package.
+                if match and (not match[2] or switching):
                     source = path.parent.parent / (match[1] + ".py")
                     _check(path.is_file() and source.relative_to(site).as_posix() in rows, "unknown bytecode cache")
                     continue
@@ -62,7 +69,7 @@ def _check_distribution(prefix, anchor, version):
     """The installer marker survives pruning, as do the pip RECORD and lease."""
     site = anchor.parent
     info = site / ("richi-" + version + ".dist-info")
-    rows = check_packages(site, version)
+    rows = check_packages(site, version, switching=True)
     _check(_read(site / "richi/__main__.py"), "missing package entry")
     expected = {"../../../bin/richi": _read(prefix / "bin/richi"),
                 "richi_bootstrap.py": _read(anchor)}
@@ -117,8 +124,11 @@ def _check_destination(site, *, active=False):
             _check(path.is_dir() and not path.is_symlink(), "occupied Python 3.15 site")
             if path == site / "richi":
                 continue
+            # A console can be interrupted while importlib is caching the
+            # trampoline. Its temporary file is inert and may still be open.
+            cache = re.compile(stem + r"\.cpython-315(?:\.opt-\d+)?\.pyc(?:\.[0-9]{1,20})?")
             _check(path.name == "__pycache__" and all(
-                p.is_file() and not p.is_symlink() and p.match(stem + ".cpython-315*.pyc")
+                p.is_file() and not p.is_symlink() and cache.fullmatch(p.name)
                 for p in path.iterdir()), "unexpected Python 3.15 package")
 
 
