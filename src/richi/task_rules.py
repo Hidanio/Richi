@@ -45,7 +45,7 @@ def _read(conn, key, api):
     try:
         if row[0] != "text":
             raise ValueError
-        record = json.loads(row[1].decode(rules._database_encoding(conn)))
+        record = json.loads(row[1].decode(rules.database_encoding(conn)))
         if (not isinstance(record, dict) or set(record) != {"format", "version", "rules", "uid"}
                 or type(record["format"]) is not int or record["format"] != 1
                 or type(record["version"]) is not int or not isinstance(record["rules"], list)

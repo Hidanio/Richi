@@ -57,7 +57,7 @@ branch, compare the concrete name or step with the rule.
 Agents are identified by IDs such as `claude` (Claude Code) and `codex`
 (Codex); `rules list` returns the agents Richi knows in `agents`, and
 [AGENT_SKILLS.md](AGENT_SKILLS.md) tells how the user adds another one. When the agent
-is known, `agent` names it and each rule's `use_skill` is the skill this agent
+is known, `agent` names it and each standing rule's `use_skill` is the skill this agent
 uses whenever the rule applies (null for none). Richi recognizes an agent by
 its chat identity (for example, `claude:…`, `antigravity:…` or the
 `--chat cursor:<id>` supplied by Cursor's hook) and by its shell variables
@@ -67,7 +67,7 @@ that no agent is given another's skill. When `agent` comes back null, run the
 command again with `--agent ID` and your own agent ID. Without an agent, a
 rule's `skills` maps an agent ID to a skill of its own that replaces `skill`
 for that agent. An ID that neither Richi nor any rule knows is still answered,
-with each rule's skill for every agent, and `agent_problem` lists the known
+with each standing rule's skill for every agent, and `agent_problem` lists the known
 agents: check the ID, because a misspelt one misses the agent's own skills.
 
 For a saved rule that names `project-memory`, `use_skill` returns `richi` when
@@ -104,7 +104,8 @@ The chat that held the claim cannot use `rules task-review` while the task is pl
 Use `task-add` only at the user's explicit request. Each addition appends the
 user's text and records the caller and time. Use the returned `version` for the
 next addition. A set holds up to 100 instructions of 2,000 characters each,
-20,000 characters in total. Task rules have no skill or scenario bindings.
+20,000 characters in total. Each project and task pair has its own limit,
+independent of standing rules. Task rules have no skill or scenario bindings.
 
 On `release`, `requeue` and `finish`, `task_rules_disabled: true` means the
 selected project retained its set. Finishing disables all sets immediately.
@@ -193,11 +194,11 @@ scenario and asks the user before starting a run.
 The ID is 1–100 letters, digits, `.`, `_`, `:` or `-`, starting with a letter or
 digit; an existing ID is rejected. `--project` must name a project registered in
 this workspace; with `--project-path` both must agree. Text is at most 2000
-characters, and all rules of a workspace together at most 20000, because agents
+characters, and all standing rules of a workspace together at most 20000, because agents
 load them in full; a change that does not make them longer is accepted even
 when they are over that already (rules a newer Richi wrote count too). `--text -` reads the text from stdin, without the newline
 that ends it; write a text that begins with a dash as `--text="- ..."`. Line ends
-are stored as `\n`. `rules list` shows every rule of the workspace (`--global` or
+are stored as `\n`. `rules list` shows every standing rule of the workspace (`--global` or
 `--project ID` narrows it) with the total size of all of them in `characters`
 (rules of a newer format included), the registered `projects` and, when there
 are any, `invalid_rules`.
@@ -275,7 +276,7 @@ rules about the user's explicit request apply.
 
 ## Rules in the map
 
-The map's **Rules** tab shows every rule of the workspace by scope, with its
+The map's **Rules** tab shows every standing rule of the workspace by scope, with its
 titles, IDs, skills and size. Search by title, ID or wording. To pick an installed
 skill, type any part of its name. For example, `ops:che` ranks `ops:check` ahead
 of `acme-ops:check`. Use the arrows and Enter to choose, or Escape to close the

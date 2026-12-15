@@ -283,7 +283,7 @@ def _readable(value):
     return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _database_encoding(conn):
+def database_encoding(conn):
     # A TEXT-to-BLOB cast returns SQLite's native bytes, even on a UTF-16 database.
     return conn.execute("PRAGMA main.encoding").fetchone()[0]
 
@@ -400,7 +400,7 @@ def writing_selection(conn):
         return BUILTIN_WRITING
     storage_type, raw = row
     if storage_type == "text":
-        selected = _StoredText(raw, _database_encoding(conn)).text()
+        selected = _StoredText(raw, database_encoding(conn)).text()
         if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
             return selected
     # A repair must match the damaged value the settings page actually read.
@@ -601,7 +601,7 @@ def _unsupported(identifier, exc, version, text):
 
 def _row(conn, identifier, removing, api):
     """Find a rule by ID or, for removal, by the escaped spelling of its malformed key."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     found = conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata WHERE 1=1 AND key = ?",
                          (PREFIX + identifier,)).fetchone()
     exact = (found[0], PREFIX + identifier, _column(found[1], found[2], encoding)) if found else None
@@ -638,7 +638,7 @@ def scan(conn, fields=None):
     # A key range, not LIKE: LIKE would also match other spellings such as RULE:. ";" follows ":".
     # SQLite orders every BLOB after every text, so a key another program stored as bytes needs
     # a range of its own: x'72756c653a' is "rule:".
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     rows = conn.execute("SELECT typeof(key), CAST(key AS BLOB), typeof(value), CAST(value AS BLOB) FROM metadata "
                         "WHERE 1=1 AND ((key >= 'rule:' AND key < 'rule;') "
                         "OR (key >= x'72756c653a' AND key < x'72756c653b')) ORDER BY key")
@@ -729,7 +729,7 @@ def _store(conn, rule, api):
 
 def _change_time(conn, api, previous=None):
     """Assign a version in the rule's write transaction, even after a clock adjustment or log clear."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     row = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata WHERE key = 'rule_clock'").fetchone()
     # A previous runtime sharing this store writes log entries without advancing rule_clock.
     # A malformed key can sort ahead of every timestamp. Read just the fixed-width stamps of
@@ -763,7 +763,7 @@ def _log_text(column):
 
 def log(conn, identifier=None, entries=20):
     """The latest changes, newest first; more says whether older ones are kept beyond them."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     rows = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata "
                         "WHERE 1=1 AND key >= 'rule-log:' AND key < 'rule-log;' ORDER BY key DESC")
     found, more = [], False
@@ -787,7 +787,7 @@ def clear_log(conn, api, identifier=None):
         doomed = conn.execute("SELECT rowid FROM metadata" + where).fetchall()
     else:
         doomed = []
-        encoding = _database_encoding(conn)
+        encoding = database_encoding(conn)
         for rowid, raw, kind in conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata" + where):
             try:
                 entry = _parsed(_log_text(_column(raw, kind, encoding)))

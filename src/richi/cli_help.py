@@ -911,7 +911,7 @@ DETAILS = {
         current assignment in that project.
         Repeat this check on resume and stop applying the set when switching
         tasks or losing the assignment. When the agent running the command is
-        known (detected from its shell, or given with --agent), each rule's
+        known (detected from its shell, or given with --agent), each standing rule's
         use_skill is the skill that agent uses whenever the rule applies, and
         scenario names any recommended scenario (propose and ask before running).
         When this chat has active or terminal-started scenario runs,
