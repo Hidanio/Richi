@@ -185,6 +185,19 @@ class SeedSwitchTests(unittest.TestCase):
             else:
                 path.write_bytes(before)
 
+    def test_unregistered_module_or_package_keeps_original_interpreter(self):
+        self.seed()
+        site = self.anchor.parent
+        for path in (site / "local_helper.py", site / "helpers/__init__.py"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"custom")
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+            with self.assertRaises(ConfigError):
+                self.plan()
+            self.assertEqual((self.bin / "python").resolve(), self.base)
+            self.assertEqual(path.read_bytes(), b"custom")
+            path.unlink()
+
     def test_only_the_recorded_setuptools_startup_hook_is_allowed(self):
         self.seed()
         site = self.anchor.parent

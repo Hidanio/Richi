@@ -136,6 +136,35 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((foreign / "python.tar.gz").read_bytes(), b"partial")
         self.assertEqual((edited / "notes").read_bytes(), b"preserve")
 
+    def test_cleanup_retires_only_unreferenced_unchanged_known_builds(self):
+        python = runtime.resolve(self.ctx)
+        directory = python.parent.parent.parent
+        pins = {}
+        for name in ("old", "modified", "previous", "unknown"):
+            root = directory / name
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/python3.15").write_bytes(b"fixture")
+            if name != "unknown":
+                pins[name] = runtime._tree_digest(root)
+        (directory / "modified/local").write_bytes(b"preserve")
+        pins[python.parent.parent.name] = runtime._tree_digest(python.parent.parent)
+        state = dict(current="current", previous="previous", managed_python=str(python), generations={})
+        for name in ("seed", "current", "previous", "leased"):
+            prefix = self.root / name
+            (prefix / "bin").mkdir(parents=True)
+            target = directory / name / "bin/python3.15" if name == "previous" else python
+            (prefix / "bin/python").symlink_to(target)
+            if name == "seed":
+                self.ctx["original_prefix"] = str(prefix)
+            else:
+                state["generations"][name] = dict(prefix=str(prefix))
+        with patch.dict(runtime._RETIRED_TREES, pins):
+            self.assertEqual(runtime.cleanup_retired(self.ctx, state), [])
+            del state["generations"]["leased"]
+            self.assertEqual(runtime.cleanup_retired(self.ctx, state), ["old"])
+        for name in ("previous", "modified", "unknown", python.parent.parent.name):
+            self.assertTrue((directory / name).is_dir())
+
     def test_reject_symlinked_runtime_parent(self):
         destination = self.root / "other"
         destination.mkdir()

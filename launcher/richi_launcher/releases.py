@@ -165,6 +165,8 @@ def _stream_response(url, limit, publish, asset=False):
                 # keep a large read alive indefinitely by dripping bytes.
                 block = response.read1(min(65536, limit - size + 1))
                 if not block:
+                    if length is not None and size < int(length):
+                        raise TransientReleaseError("Release download ended before its declared length")
                     return size
                 size += len(block)
                 if size > limit:

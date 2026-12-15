@@ -69,7 +69,12 @@ def _check_distribution(prefix, anchor, version):
            "unrecognized console script")
     for name, data in expected.items():
         _verify_row(name, data, rows)
+    # A module copied directly into site-packages has no distribution metadata.
+    # Restrict top-level imports to Richi and the standard venv tools.
+    allowed = {"richi", "richi_launcher", "richi_bootstrap.py", "__pycache__", "pip",
+               "wheel", "setuptools", "_distutils_hack", "pkg_resources"}
     for dist in site.iterdir():
+        _check(not dist.is_symlink(), "linked site entry")
         if dist.name == "distutils-precedence.pth":
             # ensurepip on older Python versions installs this setuptools hook.
             records = list(site.glob("setuptools-*.dist-info/RECORD"))
@@ -78,11 +83,11 @@ def _check_distribution(prefix, anchor, version):
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
             _check([dist.name, "sha256=" + digest, str(len(data))] in
                    csv.reader(_read(records[0]).decode().splitlines()), "edited setuptools startup file")
-        elif (dist.name.endswith((".pth", ".start")) or
-              dist.name.partition(".")[0] in {"sitecustomize", "usercustomize"}):
-            raise ConfigError("Customized Python startup in the original environment")
-        if dist.name.endswith((".dist-info", ".egg-info")) and dist != info:
-            _check(dist.name.partition("-")[0] in {"pip", "setuptools", "wheel"}, "shared installation")
+        elif dist.name.endswith((".dist-info", ".egg-info")):
+            _check(dist == info or dist.name.partition("-")[0] in {"pip", "setuptools", "wheel"},
+                   "shared installation")
+        else:
+            _check(dist.name in allowed, "unexpected site entry " + dist.name)
 
 
 def _settings(snapshot):

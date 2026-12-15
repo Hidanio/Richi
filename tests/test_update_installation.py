@@ -114,6 +114,29 @@ class InstallationTests(unittest.TestCase):
             marker.write_text(json.dumps(dict(owner, wheel_sha256="a" * 64)))
             self.assertEqual(installation.status()["current"]["wheel_sha256"], "a" * 64)
 
+    def test_managed_seed_cannot_silently_stage_on_a_redirected_interpreter(self):
+        self.apply("0.2.0")
+        state = self.state()
+        target = self.root / "runtimes/private/bin/python3.15"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"fixture")
+        state["managed_python"] = str(target)
+        installation._atomic_json(self.root / "state.json", state)
+        self.assertFalse(installation.status()["supported"])
+        with patch.object(installation, "_stage") as stage:
+            with self.assertRaisesRegex(ConfigError, "no longer points"):
+                self.apply("0.3.0")
+            stage.assert_not_called()
+        self.assertEqual(self.state(), state)
+        python = self.prefix / "bin/python"
+        python.unlink()
+        python.symlink_to(target)
+        self.assertEqual(installation.status()["managed_python"], str(target))
+        with patch.object(installation, "_stage", side_effect=ConfigError("mock stage")) as stage:
+            with self.assertRaisesRegex(ConfigError, "mock stage"):
+                self.apply("0.3.0")
+            self.assertEqual(stage.call_args.kwargs["interpreter"], target)
+
     def test_refuses_shared_or_editable_environment_without_creating_state(self):
         extra = self.site / "unrelated-1.dist-info"
         extra.mkdir()

@@ -29,6 +29,9 @@ The updater checks its size and digest even for a local copy.
 To change Python, verify each upstream asset's GitHub attestation against
 `astral-sh/python-build-standalone`. Update the build ID, version, byte count,
 SHA-256 and unpacked tree digest in `launcher/richi_launcher/managed_runtime.py`.
+Retain the previous full build IDs and unpacked tree digests in
+`_RETIRED_TREES` so explicit update cleanup can remove unused, unmodified builds
+after all retired generations have stopped.
 Rebuild the installer and run the matrix on both architectures before rollout.
 Keep the protocol-1 wheel compatible with the original Python until legacy
 installations have another supported upgrade path.

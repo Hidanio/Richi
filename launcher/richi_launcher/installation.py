@@ -171,8 +171,15 @@ def status():
     try:
         ctx = _context()
         _validate_layout(ctx)
-        return _summary(ctx, _state(ctx))
-    except (ConfigError, bootstrap.InstallationError, OSError, ValueError, SyntaxError) as exc:
+        state = _state(ctx)
+        if state.get("managed_python"):
+            from . import managed_runtime, setup_files
+            # A pending activation may have replaced the seed links first.
+            # Recovery needs a readable status until the journal is resolved.
+            if not (Path(ctx["root"]) / setup_files.JOURNAL).exists():
+                managed_runtime.current(ctx, state)
+        return _summary(ctx, state)
+    except (ConfigError, bootstrap.InstallationError, OSError, ValueError, RuntimeError, SyntaxError) as exc:
         return {"supported": False, "managed": False, "reason": str(exc),
                 "updater_protocol": bootstrap.BOOTSTRAP_PROTOCOL}
 
@@ -490,7 +497,7 @@ def apply_release(release, *, expected_generation=None, blocking=True,
     candidates = []
     committed = False
     try:
-        from . import runtime_transition
+        from . import managed_runtime, runtime_transition
         manifest = release["manifest"]
         _compatible(manifest)
         ctx = _context()
@@ -507,6 +514,7 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             same = assessment["status"] == "up_to_date"
             if not same and not assessment["can_apply"]:
                 raise ConfigError(assessment["message"])
+            installed_python = managed_runtime.current(ctx, state)
             migrate = runtime_transition.needed(ctx, state, same)
             if same and not migrate:
                 with _locked(ctx, state=True):
@@ -519,7 +527,7 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 _verify_owner(ctx, "seed", Path(ctx["original_prefix"]))
             else:
                 _atomic_json(original_marker, _owner(ctx, "seed"))
-            interpreter = runtime_transition.provision(ctx) if migrate else None
+            interpreter = runtime_transition.provision(ctx) if migrate else installed_python
             if before_stage is not None and not before_stage():
                 return dict(_summary(ctx, state), status="cancelled")
             generation, record = _prepare(ctx, release, candidates, interpreter)
@@ -623,6 +631,9 @@ def cleanup():
                 collection = _collect(ctx, state)
                 if (Path(ctx["root"]) / "state.json").exists():
                     _atomic_json(Path(ctx["root"]) / "state.json", state)
+                retired = managed_runtime.cleanup_retired(ctx, state)
+                if retired:
+                    collection["removed_runtimes"] = retired
                 return dict(_summary(ctx, state), status="cleaned", cleanup=collection)
     except (bootstrap.InstallationError, OSError, ValueError, SyntaxError) as exc:
         if isinstance(exc, ConfigError):

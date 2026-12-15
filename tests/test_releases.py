@@ -213,6 +213,20 @@ class ReleaseTests(unittest.TestCase):
             with mock.patch.object(releases, "build_opener", return_value=opener), self.assertRaises(ConfigError):
                 releases._transfer(releases._API + "latest", 5, lambda block: None)
 
+    def test_early_eof_is_transient_only_for_an_incomplete_http_response(self):
+        url = releases._API + "latest"
+        for length in (100, 7, None):
+            with self.subTest(length=length), mock.patch.object(releases, "build_opener") as opener:
+                response = Response(b"partial", url, length=False)
+                if length is not None:
+                    response.headers["Content-Length"] = str(length)
+                opener.return_value.open.return_value = response
+                if length == 100:
+                    with self.assertRaisesRegex(releases.TransientReleaseError, "declared length"):
+                        releases._transfer(url, 100, lambda _: None)
+                else:
+                    self.assertEqual(releases._transfer(url, 100, lambda _: None), 7)
+
     def test_transfer_deadline_and_final_url_are_enforced(self):
         url = releases._API + "latest"
         with self.open_responses({url: b"data"}), mock.patch.object(

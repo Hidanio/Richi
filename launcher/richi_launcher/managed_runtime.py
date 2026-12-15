@@ -45,6 +45,11 @@ _PINS = {
 }
 
 
+# When replacing a pin, retain its full build ID and tree digest here.
+# Only these verified distributions are eligible for explicit update cleanup.
+_RETIRED_TREES = {}
+
+
 def target():
     """Return the build identifier on supported platforms, without network I/O."""
     machine = platform.machine().lower()
@@ -70,6 +75,20 @@ def expected(ctx):
     if build:
         return Path(ctx["root"]) / "runtimes" / build / "bin" / "python3.15"
     return None
+
+
+def current(ctx, state):
+    """Refuse to stage a release from a redirected managed launcher."""
+    path = state.get("managed_python")
+    if path is None:
+        return None
+    seed = Path(ctx["original_prefix"]) / "bin/python"
+    actual = seed.resolve(strict=True)
+    if (str(actual) != path or not actual.is_file()
+            or actual.parent.parent.parent != Path(ctx["root"]) / "runtimes"
+            or actual.parent.name != "bin" or actual.name != "python3.15"):
+        raise ConfigError("The original launcher no longer points to its managed Python")
+    return actual
 
 
 def asset_url(build):
@@ -173,6 +192,36 @@ def cleanup_staging(ctx):
             continue
         if all(p.name in {".richi-staging", "python.tar.gz", "python"} for p in stage.iterdir()):
             shutil.rmtree(stage)
+
+
+def cleanup_retired(ctx, state):
+    """Run after leased releases are collected, under the update and state locks."""
+    if not _RETIRED_TREES or not state.get("managed_python"):
+        return []
+    directory = Path(ctx["root"]) / "runtimes"
+    if directory.resolve() != directory or not directory.is_dir():
+        return []
+    active = {state["current"], state["previous"]}
+    if any(key not in active for key in state["generations"]):
+        return []  # A retired process or an incomplete collection still needs its base.
+    prefixes = {Path(ctx["original_prefix"])}
+    prefixes.update(Path(item["prefix"]) for item in state["generations"].values())
+    protected = {Path(state["managed_python"]), Path(sys.base_prefix)}
+    for prefix in prefixes:
+        try:
+            protected.add((prefix / "bin/python").resolve(strict=True))
+        except (OSError, RuntimeError):
+            return []
+    removed = []
+    for build, digest in _RETIRED_TREES.items():
+        root = directory / build
+        if (root.parent != directory or root.is_symlink() or not root.is_dir()
+                or any(path.is_relative_to(root) for path in protected)):
+            continue
+        if _tree_digest(root) == digest:
+            shutil.rmtree(root)
+            removed.append(build)
+    return removed
 
 
 def resolve(ctx):
