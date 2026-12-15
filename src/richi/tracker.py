@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlsplit
 import uuid
 
-from . import graph, memory, tracker_board
+from . import graph, memory, task_rules, tracker_board
 
 
 ACTIONS = {
@@ -55,6 +55,16 @@ def _require_schema(conn, board=False):
 def board_card(conn, task_id, project=None):
     _require_schema(conn, board=True)
     return tracker_board.card(conn, task_id, project)
+
+
+def board_rules(conn, workspace, project, task_id, actor, action, *, claim_id=None, **options):
+    _require_schema(conn, board=True)
+    if project is None:
+        raise memory.MemoryError("Select the task's project with --project or --project-path")
+    project = memory.identifier(project, "project")
+    board = tracker_board.assignment(conn, memory.identifier(task_id, "task_id"), project)
+    owned = tracker_board.owns_claim(board, actor, claim_id)
+    return task_rules.run(conn, memory, workspace, project, board, actor, owned, action, **options)
 
 
 def _text(value, field, maximum):
@@ -202,8 +212,12 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
         result = tracker_board.transition(conn, action, values, TrackerConflict)
         if "actor" in values:
             result["actor"] = values["actor"]
+        if action in {"finish", "release", "requeue"} and task_rules.retained(conn, project, values["task_id"]):
+            result["task_rules_disabled"] = True
         if action == "finish":
             from . import checkpoints
+            if task_rules.retained_elsewhere(conn, project, values["task_id"]):
+                result["other_task_rules_disabled"] = True
             cp_ready = checkpoints.readiness(conn, values["task_id"], project)
             if cp_ready is not None:
                 result["checkpoint_readiness"] = cp_ready

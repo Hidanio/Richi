@@ -1285,7 +1285,7 @@
   // What an edit sends: only what differs from the version the form was opened with (opened), named
   // against the latest version known (rule). After a conflict the two differ, and a retry then keeps
   // the other change to whatever this form left alone. null: nothing was changed here.
-  // A text field gives every line end as \n; the server stores them so (rules._text), and a rule
+  // A text field gives every line end as \n; the server stores them so (rules.rule_text), and a rule
   // stored before may still hold \r.
   const lineEnds=value=>String(value??'').replace(/\r\n?/g,'\n');
   function branchCheckValue(check){return check?.format??check?.forbid_prefix??'';}

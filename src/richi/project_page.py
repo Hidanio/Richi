@@ -510,7 +510,7 @@ def _checkpoint_page(conn, record, params, *, schema=0):
             conn, task_id, scope, params["checkpoint_impact"], journal=journal
         )
     if params.get("checkpoint_report") == "1":
-        report = checkpoints.report(conn, task_id, scope, journal=journal)
+        report = checkpoints.report(conn, task_id, scope, journal=journal, web=True)
         # Slugs can collide. Bind publication to the exact project, task and report revision.
         identity = hashlib.sha256(memory.dumps([scope, task_id]).encode())
         report["publication_scope"] = identity.hexdigest()[:16]
@@ -520,6 +520,16 @@ def _checkpoint_page(conn, record, params, *, schema=0):
         report["publication_revision"] = identity.hexdigest()[:24]
         result["report"] = report
     return result
+
+
+def _change_task_rules(conn, workspace, action, params):
+    field = "text" if action == "task-rule-add" else "review_token"
+    memory.fields(params, {"project", "task_id", "revision", "expected_version", field})
+    return tracker.board_rules(
+        conn, workspace, params.get("project"), params.get("task_id"), "human:local",
+        "task-add" if field == "text" else "task-delete",
+        revision=params.get("revision"), expected_version=params.get("expected_version"),
+        **{field: params.get(field)})
 
 
 def handle_tracker_http(database, store, workspace, settings, *, query=None, body=None, card=False,
@@ -646,6 +656,12 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
                             payload["board"] = tracker.board_card(conn, record["native_id"])
                             if payload["board"] and payload["board"].get("result"):
                                 _set_preview(payload, payload["board"]["result"], "result_excerpt")
+                            if editing and scope and payload["board"] and payload["memberships"]:
+                                try:
+                                    payload["task_rules"] = tracker.board_rules(
+                                        conn, workspace, scope, record["native_id"], "human:local", "task-review")
+                                except memory.MemoryError as exc:
+                                    payload["task_rules_problem"] = str(exc)
                         if record["kind"] == "task":
                             payload["stickers"] = tracker.list_items(conn, scope, "all", source_ref=ref, limit=5)
                             if not scenario_tasks.is_scenario_run_tags(record.get("tags")):
@@ -687,6 +703,8 @@ def handle_tracker_http(database, store, workspace, settings, *, query=None, bod
             else:
                 if not require_edit_key():
                     return None
+                if action in {"task-rule-add", "task-rules-delete"}:
+                    return 200, _change_task_rules(conn, workspace, action, params)
                 payload = tracker.command(conn, action, params, experiment=experiment,
                                           task_files=task_files, review_error=review_error)
         if reading and card and isinstance(payload.get("checkpoints"), dict) and "_pending_resume" in payload["checkpoints"]:

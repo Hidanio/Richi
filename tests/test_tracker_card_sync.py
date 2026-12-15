@@ -20,10 +20,12 @@ const document={hidden:false},location={href:'http://localhost/tracker'};
 const params=new URLSearchParams(),projectViews=['overview','knowledge'],priorUrls=[];
 const history={pushState(_state,_title,url){priorUrls.push(location.href);location.href=url.href},
   replaceState(_state,_title,url){location.href=url.href}};
-let node=(tag,text='')=>({tagName:tag.toUpperCase(),textContent:text,children:[],dataset:{},
+let node=(tag,text='',className='')=>({tagName:tag.toUpperCase(),textContent:text,className,children:[],dataset:{},style:{},
   classList:{toggle(){},add(){},remove(){}},append(...children){this.children.push(...children)},
   after(){},scrollIntoView(){},attributes:{},setAttribute(k,v){this.attributes[k]=String(v)},removeAttribute(k){delete this[k]},
   replaceChildren(...children){this.children=children;this.textContent=''}});
+document.createElement=tag=>node(tag);
+document.createTextNode=text=>node('#text',text);
 const elements=new Map(),$=id=>{
   if(!elements.has(id))elements.set(id,{...node('div'),open:false,value:'',close(){this.open=false}});
   return elements.get(id);
@@ -52,9 +54,12 @@ const respond=(payload,status=200)=>({ok:status===200,status,json:async()=>paylo
 const unavailable={ok:false,status:503,json:async()=>{throw new SyntaxError('plain error body')}};
 const card={card:{kind:'task'},board:{revision:1},projects:[],editing:true,store_id:'demo'};
 const board={columns:Object.fromEntries(stages.map(s=>[s,{items:[]}])),projects:[],editing:true,store_id:'demo'};
-""" + route + links + loader + poll + "\n(async()=>{\n" + checks + "\n})().catch(error=>{console.error(error);process.exitCode=1;});"
-        result = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=10)
+""" + route + links + loader + poll + "\n(async()=>{\n" + checks + """
+})().then(()=>console.log('tracker scenario completed')).catch(error=>{console.error(error);process.exitCode=1;});
+"""
+        result = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tracker scenario completed", result.stdout.splitlines(), "Node exited before the scenario completed")
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is needed for browser-script regressions")
