@@ -160,6 +160,21 @@ for(const timing of ['before','during','after']){
 assert.deepEqual(requests.map(r=>r.method),Array(3).fill(['GET','GET','POST']).flat());
 """)
 
+    def test_same_card_navigation_during_write_cannot_replace_the_pending_result(self):
+        self.run_rules("""
+replies.push(respond(taskPage(done)));await load();
+buttonFor(section(),'taskRulesRemove').click();
+let save;replies.push(new Promise(resolve=>{save=resolve}));
+const write=dialogButton('taskRulesDelete').click();
+location.href+='#task-rules';navigationChanged();
+assert.equal(modal.open,false);
+replies.push(respond(taskPage(done)));await load();
+save(respond({...done,review_token:null,version:0,rules:[]}));await write;
+assert.equal(data.task_rules.version,0);
+assert.ok(!buttonFor(section(),'taskRulesRemove'));
+assert.deepEqual(requests.map(r=>r.method),['GET','POST','GET']);
+""")
+
     def test_deletion_requires_the_visible_disabled_set_and_fresh_consent(self):
         self.run_rules("""
 data=taskPage(done);pollRead=true;

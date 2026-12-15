@@ -1414,26 +1414,28 @@ function openTaskRules(set){
     // Keep rule text and the consent token out of the tracker's persisted retry queue.
     const change=removing?{action:'task-rules-delete',review_token:set.review_token}:{action:'task-rule-add',text:input.value};
     const body=JSON.stringify({...change,project:set.project,task_id:set.task_id,revision:set.revision,expected_version:set.version});
-    busy=true;panel.inert=true;error.textContent='';
+    busy=true;taskRuleWritePage=page;panel.inert=true;error.textContent='';
     try{
       const updated=await jsonRequest('/api/tracker',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body});
       if(data!==page)return;
       if(updated?.task_id!==set.task_id||updated.project!==set.project||!Array.isArray(updated.rules))throw Error(t('taskRulesUnknown'));
-      dialog.close();data={...page,task_rules:updated};
+      if(dialog.open)dialog.close();
+      data={...page,task_rules:updated};
       message(t(removing?'taskRulesDeleted':'saved'));
     }catch(exc){
       if(data!==page)return;
       if(exc.http===400){error.textContent=exc.message;return;}
-      if(!removing&&exc.http===409&&exc.code==='conflict'){
+      if(!removing&&dialog.open&&exc.http===409&&exc.code==='conflict'){
         // Keep the draft in this dialog only. Its version is stale, so never retry it.
         confirm.disabled=true;error.textContent=t('taskRuleDraftConflict');
         return;
       }
-      dialog.close();
+      if(dialog.open)dialog.close();
       message(exc.http===409?t('taskRulesChanged'):exc.http===403?t('readonly'):t('taskRulesUnknown'),true);
+      taskRuleWritePage=null;
       await load();
     }finally{
-      busy=false;panel.inert=false;
+      busy=false;taskRuleWritePage=null;panel.inert=false;
       if(!dialog.open)draw();
     }
   });
@@ -1858,6 +1860,8 @@ async function jsonRequest(url,options={}){
     throw error;
   }finally{clearTimeout(timer);}
 }
+// Changing a fragment can close the dialog before the server acknowledges its write.
+let taskRuleWritePage=null;
 function cardRequest(){
   const params=new URL(location.href).searchParams,query=new URLSearchParams({ref:cardRef});
   if(params.get('thought'))query.set('thought',params.get('thought'));
@@ -1880,7 +1884,8 @@ async function load(quiet=false){
   // Fragment navigation also refreshes the same card while its rule editor remains available.
   const startUrl=location.href;
   let snapshot;
-  const obsolete=()=>number!==readNumber||snapshot&&(snapshot!==data||$('task-rules-dialog').open)||
+  const obsolete=()=>number!==readNumber||
+    snapshot&&(snapshot!==data||snapshot===taskRuleWritePage||$('task-rules-dialog').open)||
     quiet&&(location.href!==startUrl||busy||modalOpen());
   try{
     if(sourceFilter)query.set('source_ref',sourceFilter);
