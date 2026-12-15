@@ -1897,8 +1897,7 @@ class StoragePanelLogicTests(unittest.TestCase):
         let overviewCalls = 0, releaseGraph;
         const graphGate = new Promise(resolve => { releaseGraph = resolve; });
         globalThis.fetch = async (url) => {
-          const u = new URL(url, 'http://127.0.0.1');
-          const p = u.pathname;
+          const p = new URL(url, 'http://127.0.0.1').pathname;
           if (p === '/api/storage/overview') {
             overviewCalls += 1;
             return {
@@ -1916,7 +1915,8 @@ class StoragePanelLogicTests(unittest.TestCase):
           if (p === '/api/storage/tree') return { ok: true, status: 200, json: async () => ({ status: 'ok', cards: [] }) };
           if (p === '/api/graph') {
             await graphGate;
-            return { ok: true, status: 200, json: async () => ({ nodes: [], edges: [] }) };
+            const headers = new Headers({'X-Richi-Store-Id': 'alpha-store'});
+            return { ok: true, status: 200, headers, json: async () => ({ nodes: [], edges: [] }) };
           }
           return { ok: true, status: 200, json: async () => ({ status: 'ok', workspaces: [], current: 'alpha' }) };
         };
@@ -1940,8 +1940,8 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
           releaseGraph();
           await new Promise(setImmediate);
-          assert.equal(vm.runInThisContext('state.loaded'), true);
-          assert.equal(vm.runInThisContext('state.lastError'), '');
+          assert.deepEqual(vm.runInThisContext('[state.loaded, state.lastError]'), [true, '']);
+          assert.equal(vm.runInThisContext('state.graphStoreId'), 'alpha-store');
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, 'Graph load must preserve the Storage note');
           const storageLinksForNode = vm.runInThisContext(`(focus, node) => {
             const previous = {...state};

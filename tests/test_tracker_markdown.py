@@ -23,6 +23,7 @@ class TrackerMarkdownTests(TrackerBrowserFixture, unittest.TestCase):
         detail = page[page.index("function readingText("):page.index("function thoughtSource(")]
         self.run_page(reader + words + translate + detail + """
 let language='en';
+data={...card,checkpoint_cli:'richi --workspace sandbox'};
 const nodes=n=>typeof n==='string'?[]:[n,...n.children.flatMap(nodes)];
 const find=(root,tag)=>nodes(root).filter(n=>n.tagName===tag);
 const text=n=>typeof n==='string'?n:n.textContent+n.children.map(text).join('');
@@ -54,8 +55,9 @@ assert.equal(find(intro,'A').length,0);
         self.run_reader(r"""
 const markdown='# Report\r\n\r\n- **Decision**\n- [Evidence](ra:1234567890abcdef)\n\n'+
   '| Metric | Value |\n|---|---|\n| p95 | 230 ms |\n\n<img src=x> [bad](javascript:alert(1))\n';
-const report={task:{title:'**raw** title'},ready_to_close:true,markdown};
-data={...card,checkpoint_cli:'richi --workspace sandbox'};
+const report={task:{title:'**raw** title'},ready_to_close:true,markdown,
+  publication_scope:'a'.repeat(16),publication_revision:'b'.repeat(24),
+  markdown_sha256:require('node:crypto').createHash('sha256').update(markdown).digest('hex')};
 let copied;
 const navigator={clipboard:{writeText:async value=>{copied=value}}},setTimeout=fn=>fn();
 for(language of ['ru','en']){
@@ -77,6 +79,9 @@ for(language of ['ru','en']){
   await copy('checkpointCopyCommands');
   assert.match(copied,/^richi --workspace sandbox checkpoint report /);
   assert.match(copied,/\nrichi --workspace sandbox artifact put /);
+  assert.doesNotMatch(copied,/undefined/);
+  assert.ok(copied.includes('--expected-sha256 '+report.markdown_sha256));
+  assert.ok(copied.endsWith('--request-id selected-task-a-report-'+report.publication_scope+'-'+report.publication_revision));
   assert.ok(copied.includes('**raw** title'));
   assert.equal(copied,find(panel,'PRE').at(-1).textContent);
 }
