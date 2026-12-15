@@ -43,7 +43,8 @@ class RuntimeTests(unittest.TestCase):
         ])
         file_hash = hashlib.sha256(b"synthetic executable").hexdigest()
         tree = hashlib.sha256(("bin/python3\0link python3.15\0bin/python3.15\0file "
-                               + file_hash + "\0").encode()).hexdigest()
+                               + file_hash + "\0lib/module.py\0file "
+                               + hashlib.sha256(b"pass").hexdigest() + "\0").encode()).hexdigest()
         pin = runtime._Pin(len(self.payload), hashlib.sha256(self.payload).hexdigest(), tree)
         pins = patch.dict(runtime._PINS, {"fixture": pin})
         pins.start()
@@ -119,6 +120,21 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "version or prefix"):
             runtime.resolve(self.ctx)
         self.assertEqual(list((self.root / "runtimes").iterdir()), [])
+
+    def test_retry_reclaims_only_owned_interrupted_extractions(self):
+        directory = self.root / "runtimes"
+        owned, foreign, edited = [directory / (".staging-" + s) for s in ("owned", "foreign", "edited")]
+        for stage in (owned, foreign, edited):
+            stage.mkdir(parents=True)
+            (stage / "python.tar.gz").write_bytes(b"partial")
+            (stage / ".richi-staging").write_bytes(os.fsencode(owned if stage == foreign else stage))
+        (edited / "notes").write_bytes(b"preserve")
+        (directory / ".staging-link").symlink_to(foreign)
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self.assertFalse(owned.exists())
+        self.assertTrue((directory / ".staging-link").is_symlink())
+        self.assertEqual((foreign / "python.tar.gz").read_bytes(), b"partial")
+        self.assertEqual((edited / "notes").read_bytes(), b"preserve")
 
     def test_reject_symlinked_runtime_parent(self):
         destination = self.root / "other"

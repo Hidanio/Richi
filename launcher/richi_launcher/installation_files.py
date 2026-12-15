@@ -61,7 +61,8 @@ def installer_owner(prefix):
     try:
         raw = contents(snapshot(path))
         value = json.loads(raw)
-        if (value.get("format_version") != 1 or value.get("prefix") != str(prefix)
+        if (not isinstance(value, dict) or value.get("format_version") != 1
+                or value.get("prefix") != str(prefix) or not isinstance(value.get("phase"), str)
                 or value.get("phase") not in {"creating", "installed", "configured"}):
             raise ValueError("invalid owner")
         return value

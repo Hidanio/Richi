@@ -21,24 +21,54 @@ def _read(path):
     return files.contents(value)
 
 
+_ENTRY = b"from richi_bootstrap import main\nraise SystemExit(main())\n"
+
+
+def _verify_row(relative, data, rows):
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+    _check(rows.get(relative) == ["sha256=" + digest, str(len(data))], "modified " + relative)
+
+
+def check_packages(site, version):
+    """Check everything pruning could overwrite, also after a partial collection."""
+    releases.version_tuple(version)
+    info = site / ("richi-" + version + ".dist-info")
+    try:
+        rows = {r[0]: r[1:] for r in csv.reader(_read(info / "RECORD").decode().splitlines()) if r}
+    except (csv.Error, UnicodeError) as exc:
+        raise ConfigError("Invalid installer package record") from exc
+    for name in ("richi", "richi_launcher"):
+        package = site / name
+        _check(not package.is_symlink() and (not package.exists() or package.is_dir()), "linked package")
+        for path in package.rglob("*"):
+            _check(not path.is_symlink(), "linked package file")
+            if path.is_dir():
+                continue
+            if path.parent.name == "__pycache__" and re.fullmatch(r".+\.cpython-\d+(?:\.opt-\d+)?\.pyc", path.name):
+                _check(path.is_file(), "invalid bytecode cache")
+                continue
+            relative = path.relative_to(site).as_posix()
+            data = _read(path)
+            if relative == "richi/__main__.py" and data == _ENTRY:
+                continue
+            _verify_row(relative, data, rows)
+    return rows
+
+
 def _check_distribution(prefix, anchor, version):
     """The installer marker survives pruning, as do the pip RECORD and lease."""
-    releases.version_tuple(version)
     site = anchor.parent
     info = site / ("richi-" + version + ".dist-info")
-    rows = csv.reader(_read(info / "RECORD").decode().splitlines())
+    rows = check_packages(site, version)
+    _check(_read(site / "richi/__main__.py"), "missing package entry")
     expected = {"../../../bin/richi": _read(prefix / "bin/richi"),
                 "richi_bootstrap.py": _read(anchor)}
     script = expected["../../../bin/richi"]
     # pip uses a shell preamble for long paths and paths with spaces.
     _check(str(prefix / "bin/python").encode() in script and b"from richi_bootstrap import main" in script,
            "unrecognized console script")
-    for row in rows:
-        if row and row[0] in expected:
-            data = expected.pop(row[0])
-            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
-            _check(row[1:] == ["sha256=" + digest, str(len(data))], "modified " + row[0])
-    _check(not expected, "incomplete pip record")
+    for name, data in expected.items():
+        _verify_row(name, data, rows)
     for dist in site.iterdir():
         if dist.name == "distutils-precedence.pth":
             # ensurepip on older Python versions installs this setuptools hook.
@@ -67,13 +97,15 @@ def _settings(snapshot):
     return settings
 
 
-def _check_destination(site):
+def _check_destination(site, *, active=False):
     # A previous journal abort may leave empty directories or CPython bytecode.
     for directory, stem in ((site, "richi_bootstrap"), (site / "richi", "__main__")):
         files.safe_path(directory / (stem + ".py"))
         if not directory.exists():
             continue
         for path in directory.iterdir():
+            if active and path.name == stem + ".py":
+                continue
             _check(path.is_dir() and not path.is_symlink(), "occupied Python 3.15 site")
             if path == site / "richi":
                 continue
@@ -114,7 +146,11 @@ def _inputs(ctx, state):
     site = prefix / "lib/python3.15/site-packages"
     if state.get("managed_python"):
         _check(str(base) == state["managed_python"] and name == "python3.15", "unexpected managed interpreter")
-        _check(_read(site / "richi_bootstrap.py") and _read(site / "richi/__main__.py"), "missing bootstrap")
+        if site != anchor.parent:
+            _check_destination(site, active=True)
+            digest = hashlib.sha256(_read(site / "richi_bootstrap.py")).hexdigest()
+            _check(digest == state.get("managed_bootstrap_sha256")
+                   and _read(site / "richi/__main__.py") == _ENTRY, "invalid private bootstrap")
     else:
         _check(anchor.parent == prefix / "lib" / name / "site-packages", "unexpected Python site")
         if site != anchor.parent:
@@ -144,7 +180,7 @@ def operations(ctx, state, interpreter, record):
         changes = []
         if not state.get("managed_python") and site != Path(state["seed_bootstrap"]).parent:
             bootstrap = _read(Path(record["site"]) / "richi_bootstrap.py")
-            entry = b"from richi_bootstrap import main\nraise SystemExit(main())\n"
+            entry = _ENTRY
             for path, data in ((site / "richi_bootstrap.py", bootstrap), (site / "richi/__main__.py", entry)):
                 changes.append(files.change(path, files.file_value(data), before={"kind": "absent"}))
         cfg.update(home=str(interpreter.parent), version=settings["version"], executable=str(interpreter))

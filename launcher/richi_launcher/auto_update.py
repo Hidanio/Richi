@@ -339,6 +339,18 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         return result
 
 
+def _before_stage(ctx, attempt):
+    """Only an interrupted Python transfer is safe to retry as a check."""
+    with _lock(ctx):
+        state = _state(ctx)
+        if state.get("in_progress") != attempt or not _allowed(ctx, attempt["policy_id"]):
+            return False
+        attempt.pop("python_transfer", None)
+        state["in_progress"] = attempt
+        _write(ctx, "auto-state.json", state)
+        return True
+
+
 @contextmanager
 def _activation_guard(ctx, attempt):
     # installation.apply_release holds update.lock around this context. Keep
@@ -514,6 +526,7 @@ def run():
         try:
             result = installation.apply_release(release, expected_generation=pending["expected_generation"],
                         blocking=False, before_apply=lambda: _allowed(ctx, pending["policy_id"]),
+                        before_stage=(lambda: _before_stage(ctx, pending)) if switching else None,
                         activation_guard=lambda: _activation_guard(ctx, pending), require_auto=True)
         except releases.TransientReleaseError as exc:
             return _finish(ctx, pending, "download_failed", version=version, error=exc, retry=True)

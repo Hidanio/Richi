@@ -46,12 +46,12 @@ class AutoUpdateTests(unittest.TestCase):
                 "wheel": {"filename": "richi-" + version + "-py3-none-any.whl", "size": 1,
                           "sha256": checksum}}}
 
-    def apply(self, release, *, expected_generation, blocking, before_apply, activation_guard, require_auto):
+    def apply(self, release, *, expected_generation, blocking, before_apply, activation_guard, require_auto, before_stage=None):
         self.assertFalse(blocking)
         self.assertTrue(require_auto)
         if expected_generation != self.current["generation"]:
             return {"status": "superseded"}
-        if not before_apply():
+        if not before_apply() or (before_stage and not before_stage()):
             return {"status": "cancelled"}
         with activation_guard() as allowed:
             if not allowed:
@@ -663,6 +663,20 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertIsNone(self.state()["quarantine"])
             self.due()
             self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_interruption_after_runtime_transfer_quarantines_candidate(self):
+        def stop_after_transfer(*args, **kwargs):
+            self.assertTrue(kwargs["before_stage"]())
+            self.assertNotIn("python_transfer", self.state()["in_progress"])
+            raise KeyboardInterrupt
+
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True), \
+                patch.object(installation, "apply_release", side_effect=stop_after_transfer):
+            with self.assertRaises(KeyboardInterrupt):
+                auto_update.run()
+        self.assertEqual(auto_update.run()["status"], "interrupted_candidate")
+        self.assertEqual(self.state()["quarantine"]["version"], "0.2.0")
 
     def test_crash_after_verified_activation_recovers_without_reinstalling(self):
         auto_update.enable(auto_install=True)

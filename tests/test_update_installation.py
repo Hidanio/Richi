@@ -95,6 +95,25 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(result["managed"])
         self.assertEqual(set(self.base.rglob("*")), before)
 
+    def test_private_seed_with_invalid_marker_reports_unsupported(self):
+        from richi_launcher import installer, managed_runtime
+        binary = self.root / "runtimes/private/bin/python3.15"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"fixture")
+        python = self.prefix / "bin/python"
+        python.unlink()
+        python.symlink_to(binary)
+        owner = dict(format_version=1, prefix=str(self.prefix), version="0.1.0", phase="configured")
+        marker = self.prefix / installer.MARKER
+        with patch.object(managed_runtime, "expected", return_value=binary):
+            for value in (None, [], dict(owner, phase=[]), dict(owner, wheel_sha256=None)):
+                with self.subTest(value=value):
+                    marker.write_text(json.dumps(value))
+                    self.assertFalse(installation.status()["supported"])
+                    self.assertEqual(json.loads(marker.read_text()), value)
+            marker.write_text(json.dumps(dict(owner, wheel_sha256="a" * 64)))
+            self.assertEqual(installation.status()["current"]["wheel_sha256"], "a" * 64)
+
     def test_refuses_shared_or_editable_environment_without_creating_state(self):
         extra = self.site / "unrelated-1.dist-info"
         extra.mkdir()

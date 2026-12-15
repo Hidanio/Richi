@@ -1,6 +1,7 @@
 """Move the original launcher and both release environments in one activation."""
 from contextlib import contextmanager
 import fcntl
+import hashlib
 from pathlib import Path
 
 import richi_bootstrap as bootstrap
@@ -48,7 +49,7 @@ def rollback_release(ctx, record):
 
 
 @contextmanager
-def switch(ctx, before, interpreter, record):
+def switch(ctx, before, after, interpreter, record):
     """Take the seed exclusively only after taking state.lock, as in collection."""
     if bootstrap.read_state(ctx) != before:
         raise ConfigError("Installation changed during the Python switch")
@@ -58,4 +59,9 @@ def switch(ctx, before, interpreter, record):
             fcntl.flock(seed, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise installation_files.InstallationBusy() from exc
-        yield seed_switch.operations(ctx, before, interpreter, record)
+        changes = seed_switch.operations(ctx, before, interpreter, record)
+        for change in changes:
+            if Path(change["path"]).name == "richi_bootstrap.py":
+                data = installation_files.contents(change["after"])
+                after["managed_bootstrap_sha256"] = hashlib.sha256(data).hexdigest()
+        yield changes

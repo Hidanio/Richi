@@ -160,6 +160,21 @@ def _verify(root, pin):
         raise ConfigError("Unexpected managed Python version or prefix")
 
 
+def cleanup_staging(ctx):
+    """Remove only unfinished extractions marked by this installer under update.lock."""
+    directory = Path(ctx["root"]) / "runtimes"
+    if not directory.is_dir() or directory.resolve() != directory:
+        return
+    for stage in directory.glob(".staging-*"):
+        marker = stage / ".richi-staging"
+        if (stage.is_symlink() or not stage.is_dir() or marker.is_symlink()
+                or not marker.is_file() or marker.stat().st_size != len(os.fsencode(stage))
+                or marker.read_bytes() != os.fsencode(stage)):
+            continue
+        if all(p.name in {".richi-staging", "python.tar.gz", "python"} for p in stage.iterdir()):
+            shutil.rmtree(stage)
+
+
 def resolve(ctx):
     """Stage atomically, retaining any previously installed interpreter for rollback."""
     python = expected(ctx)
@@ -170,11 +185,13 @@ def resolve(ctx):
     try:
         if root.parent.resolve() != root.parent or root.is_symlink():
             raise ConfigError("Managed Python directory cannot contain symlinks")
+        cleanup_staging(ctx)
         if root.exists():
             _verify(root, pin)
             return python
         root.parent.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".staging-", dir=root.parent) as temp:
+            (Path(temp) / ".richi-staging").write_bytes(os.fsencode(temp))
             archive = Path(temp) / "python.tar.gz"
             candidate = Path(temp) / "python"
             _download(archive, root.name, pin)

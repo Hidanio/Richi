@@ -67,7 +67,7 @@ class SeedSwitchTests(unittest.TestCase):
         self.state = dict(current="bridge", previous="seed", original_prefix=str(self.prefix),
                           seed_bootstrap=str(self.anchor))
         rows = []
-        for relative in ("../../../bin/richi", "richi_bootstrap.py"):
+        for relative in ("../../../bin/richi", "richi_bootstrap.py", "richi/__main__.py"):
             data = (original / relative).read_bytes()
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
             rows.append(f"{relative},sha256={digest},{len(data)}\n")
@@ -93,6 +93,7 @@ class SeedSwitchTests(unittest.TestCase):
         self.assertEqual((self.site / "richi_bootstrap.py").read_bytes(), b"new")
         self.assertEqual((self.bin / "python3.9").resolve(), self.base)
         self.state["managed_python"] = str(self.target)
+        self.state["managed_bootstrap_sha256"] = hashlib.sha256(b"new").hexdigest()
         self.base.rename(self.base.with_name("offline"))
         self.stage("3.15.4")
         self.commit()
@@ -137,6 +138,52 @@ class SeedSwitchTests(unittest.TestCase):
                     self.plan()
                 self.assertEqual(path.read_bytes(), data + b"# edit")
                 path.write_bytes(data)
+
+    def test_preserve_local_changes_in_packages_before_collection(self):
+        self.seed()
+        for name in ("richi/custom.py", "richi_launcher/private.txt", "richi/__main__.py"):
+            path = self.anchor.parent / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"edited")
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+            with self.assertRaises(ConfigError):
+                self.plan()
+            self.assertEqual(path.read_bytes(), b"edited")
+            path.unlink()
+
+    def test_collection_refuses_an_edited_installer_seed_and_allows_pruned_entry(self):
+        self.seed()
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        entry = self.anchor.parent / "richi/__main__.py"
+        extra = self.anchor.parent / "richi/private.txt"
+        extra.write_bytes(b"keep")
+        with self.assertRaises(ConfigError):
+            installation._remove_seed(self.ctx, self.state, record)
+        self.assertEqual(extra.read_bytes(), b"keep")
+        self.assertEqual(entry.read_bytes(), b"permanent")
+        extra.unlink()
+        installation._remove_seed(self.ctx, self.state, record)
+        self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+
+    def test_cross_minor_patch_rechecks_active_site(self):
+        self.seed()
+        self.commit()
+        self.state["managed_python"] = str(self.target)
+        self.state["managed_bootstrap_sha256"] = hashlib.sha256(b"new").hexdigest()
+        self.stage("3.15.4")
+        for name in ("local.pth", "other-1.dist-info", "richi/__main__.py", "richi_bootstrap.py"):
+            path = self.site / name
+            before = path.read_bytes() if path.exists() else None
+            self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+            path.write_bytes(b"edited")
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+            with self.assertRaises(ConfigError):
+                self.plan()
+            self.assertEqual(path.read_bytes(), b"edited")
+            if before is None:
+                path.unlink()
+            else:
+                path.write_bytes(before)
 
     def test_only_the_recorded_setuptools_startup_hook_is_allowed(self):
         self.seed()

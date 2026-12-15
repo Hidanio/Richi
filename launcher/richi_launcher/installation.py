@@ -85,9 +85,12 @@ def _seed_state(ctx):
         from .installation_files import installer_owner
         if base == managed_runtime.expected(ctx):
             owner = installer_owner(Path(ctx["original_prefix"]))
-            if (owner["phase"] == "configured" and owner.get("version") == seed["version"]
-                    and re.fullmatch("[0-9a-f]{64}", owner.get("wheel_sha256", ""))):
-                seed["wheel_sha256"] = owner["wheel_sha256"]
+            if owner["phase"] == "configured":
+                checksum = owner.get("wheel_sha256")
+                if (owner.get("version") != seed["version"] or not isinstance(checksum, str)
+                        or not re.fullmatch("[0-9a-f]{64}", checksum)):
+                    raise ConfigError("Invalid private Python installer metadata")
+                seed["wheel_sha256"] = checksum
     return state
 
 
@@ -315,6 +318,9 @@ def _remove_seed(ctx, state, record):
     anchor = Path(state["seed_bootstrap"])
     if anchor.parent != site or site.resolve() != site or not site.is_relative_to(prefix):
         raise ConfigError("Refusing to prune seed code with inconsistent ownership")
+    from . import installation_files, seed_switch
+    if (prefix / installation_files.MARKER).exists():
+        seed_switch.check_packages(site, record["version"])
     # Keep `python -m richi` usable even if pruning is interrupted. Install its
     # permanent trampoline before removing any runtime code and never remove
     # that file or its package directory during collection.
@@ -474,7 +480,7 @@ def _register_leases(ctx, candidates):
 
 
 def apply_release(release, *, expected_generation=None, blocking=True,
-                  before_apply=None, activation_guard=None, require_auto=False):
+                  before_apply=None, before_stage=None, activation_guard=None, require_auto=False):
     """Stage a wheel; optional background guards also protect the pointer commit.
 
     Lock order is update.lock, caller's activation guard, then state.lock.
@@ -514,6 +520,8 @@ def apply_release(release, *, expected_generation=None, blocking=True,
             else:
                 _atomic_json(original_marker, _owner(ctx, "seed"))
             interpreter = runtime_transition.provision(ctx) if migrate else None
+            if before_stage is not None and not before_stage():
+                return dict(_summary(ctx, state), status="cancelled")
             generation, record = _prepare(ctx, release, candidates, interpreter)
             bootstrap.require_schema_compatible(current, record)
             previous = state["current"]
@@ -526,7 +534,6 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 previous, backup = _prepare(ctx, fallback, candidates, interpreter)
                 if bootstrap.generation_schemas(old) != backup["database_schemas"]:
                     raise ConfigError("Rollback release schema support changed during Python migration")
-                switch = runtime_transition.switch(ctx, state, interpreter, record)
             if require_auto:
                 _run([str(Path(record["prefix"]) / "bin" / "python"), "-I", "-B", "-c",
                       "from richi_launcher import auto_update, update; "
@@ -541,7 +548,9 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 if not migrate:
                     _register_leases(ctx, candidates)
                 else:
-                    state = dict(state, generations=dict(state["generations"]), managed_python=str(interpreter))
+                    before = state
+                    state = dict(before, generations=dict(before["generations"]), managed_python=str(interpreter))
+                    switch = runtime_transition.switch(ctx, before, state, interpreter, record)
                     state["generations"][previous] = backup
                 state["generations"][generation] = record
                 state["previous"], state["current"] = previous, generation
@@ -605,7 +614,9 @@ def cleanup():
         ctx = _context()
         _validate_layout(ctx)
         with _locked(ctx):
+            from . import managed_runtime
             state = _state(ctx)
+            managed_runtime.cleanup_staging(ctx)
             with _locked(ctx, state=True):
                 from . import setup_files
                 setup_files.recover(ctx)
