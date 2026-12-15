@@ -39,6 +39,88 @@ class CheckpointTests(TestCase):
         args = [s for c in conditions for s in ("--condition", c)]
         return self.cli("checkpoint", "check", self.task, "--project", "search", "--topic", topic, *args)
 
+    def test_branches_pin_historical_points_without_creating_dependencies(self):
+        trial = point("t1", topic="approach", branch_from="c1", status="in_progress")
+        failed = point("t2", topic="approach", base="t1")
+        self.put([point(), point("dependent", topic="budget", depends_on=["c1"]),
+                  point("c2", base="c1"), trial, failed,
+                  point("nested", topic="variant", branch_from="t1"),
+                  point("sibling", topic="alternative", branch_from="c1")])
+        self.cli("checkpoint", "confirm", self.task, "t2", "--id", "t3", "--project", "search")
+        items = {p["id"]: p for p in self.listing("--history")["items"]}
+        for cid in ("t1", "t2", "t3", "sibling"):
+            self.assertEqual(items[cid]["branch_from"], "c1")
+            self.assertFalse(items[cid]["needs_recheck"])
+        self.assertEqual(items["nested"]["branch_from"], "t1")
+        self.assertFalse(items["nested"]["needs_recheck"])
+        self.assertNotIn("branch_from", items["c2"])
+        self.assertTrue(items["dependent"]["needs_recheck"])
+        impact = self.cli("checkpoint", "impact", self.task, "c1", "--project", "search")
+        self.assertEqual([row["checkpoint"]["id"] for row in impact["affected_checkpoints"]], ["dependent"])
+        diff = self.cli("checkpoint", "diff", self.task, "t1", "nested", "--project", "search")
+        self.assertEqual(diff["field_changes"]["branch_from"], {"before": "c1", "after": "t1"})
+        for payload in (trial, failed, dict(failed, branch_from="c1")):
+            self.assertEqual(self.put(payload)[0]["status"], "replayed")
+        with self.assertRaises(checkpoints.CheckpointConflict):
+            self.put(dict(failed, branch_from="c2"))
+
+    def test_branch_anchor_scope_immutability_size_and_atomicity(self):
+        task = dict(id=self.task, kind="task", project_ids=["search", "other"], title="Shared", summary="Compare")
+        self.store.sqlwrite("entry", task)
+        self.store.sqlwrite("entry", dict(task, id="task:another"))
+        self.put(point("other-project"), project="other")
+        self.put(point("other-task"), task="task:another")
+        for anchor in (None, "", 42, "a\nb", "other-project", "other-task", "self"):
+            with self.subTest(anchor=anchor), self.assertRaises(memory.MemoryError):
+                self.put(point("self", branch_from=anchor))
+        with self.assertRaises(memory.MemoryError):
+            self.put([point(), point("first", topic="a", branch_from="later"),
+                      point("later", topic="b", branch_from="first")])
+        self.assertFalse(self.listing()["items"])
+        self.put([point(), point("branch", topic="trial", branch_from="c1")])
+        for invalid in (point("c2", base="c1", branch_from="branch"),
+                        point("moved", topic="trial", base="branch", branch_from="branch")):
+            with self.assertRaises(checkpoints.CheckpointConflict):
+                self.put(invalid)
+        large = point("oversize", topic="trial", base="branch")
+        large["summary"] += "x" * (checkpoints.MAX_CHARS - len(memory.dumps(large)))
+        with self.assertRaisesRegex(memory.MemoryError, "6000"):
+            self.put(large)
+
+    def test_backup_and_integrity_validate_branch_order_and_inheritance(self):
+        self.put([point(), point("c2", base="c1"), point("t1", topic="trial", branch_from="c1"),
+                  point("t2", topic="trial", base="t1", branch_from="c1")])
+        before = self.listing("--history")
+        bundle = self.store.root / "backup"
+        self.store.art("backup", "--output", bundle)
+        self.store.lose_db()
+        self.store.art("restore", bundle)
+        self.assertEqual(self.listing("--history"), before)
+        with closing(memory.connect(self.store.db)) as conn:
+            prefix = checkpoints.POINTS + checkpoints.scope_key("search", self.task)
+            for cid, anchor in (("t1", "t2"), ("t1", None), ("t2", "c2"), ("t2", "missing"), ("t2", "")):
+                with self.subTest(cid=cid, anchor=anchor), self.assertRaisesRegex(
+                    memory.MemoryError, "Corrupt checkpoint metadata"
+                ), memory.transaction(conn):
+                    key = prefix + cid
+                    saved = json.loads(conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0])
+                    if anchor == "":
+                        del saved["branch_from"]
+                    else:
+                        saved["branch_from"] = anchor
+                    conn.execute("UPDATE metadata SET value=? WHERE key=?", (memory.dumps(saved), key))
+                    checkpoints.validate_store(conn)
+            checkpoints.validate_store(conn)
+
+    def test_long_lineage_includes_the_earliest_branch_and_dependency_anchor(self):
+        with closing(memory.connect(self.store.db)) as conn:
+            journal = checkpoints.open_journal(conn, self.task, "search")
+            for n in range(10001):
+                journal.cache[str(n)] = dict(id=str(n), topic="limit", base=str(n - 1) if n else None)
+            self.assertEqual(journal.lineage("0", "10000"), "ancestor")
+            self.assertEqual(journal.lineage("10000", "0"), "reverse_ancestor")
+            self.assertEqual(checkpoints._ancestor_ids(journal.get("10000"), journal.cache)[-1], "0")
+
     def test_topic_limit_does_not_prevent_finishing_or_replaying_a_long_trial(self):
         with patch.object(checkpoints, "MAX_TASK_TOPICS", 1):
             self.put([point("c1", status="in_progress"), point("c2", base="c1", status="in_progress")])
@@ -48,6 +130,18 @@ class CheckpointTests(TestCase):
             self.assertEqual(self.put([final])[0]["status"], "created")
             self.assertEqual(self.put([final])[0]["status"], "replayed")
             self.assertEqual(len(self.listing("--history")["items"]), 3)
+
+    def test_concurrent_confirmation_keeps_a_single_revision_on_the_same_branch(self):
+        self.put([point(), point("trial", topic="experiment", branch_from="c1")])
+
+        def confirm(_):
+            return self.cli("checkpoint", "confirm", self.task, "trial", "--id", "confirmed",
+                            "--project", "search")["status"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(confirm, range(2)), ["created", "replayed"])
+        rows = self.listing("--history", "--topic", "experiment")["items"]
+        self.assertEqual([(r["id"], r["branch_from"]) for r in rows], [("confirmed", "c1"), ("trial", "c1")])
 
     def test_confirmation_does_not_replay_an_unrelated_revision_or_changed_arguments(self):
         self.put([point(), point("c2", base="c1", summary="A different conclusion")])

@@ -1325,7 +1325,8 @@ def _run_store(args, cli, settings, held_guards):
         scenario_post_reject = None
         checkpoint_post_report = None
         checkpoint_post_resume = None
-        with transaction(conn, write=writing or source_attach or adding_project or applying_scan or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
+        with transaction(conn, write=writing or writing_checkpoint or source_attach or adding_project or applying_scan
+                         or building_index or writing_rules or writing_freshness or writing_tracker or writing_scenarios):
             if project_path is not None:
                 from .projects import checkout_root, ensure_project_match
                 try:

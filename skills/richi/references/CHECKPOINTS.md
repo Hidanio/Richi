@@ -30,7 +30,10 @@ one per topic by default. `--history` includes prior revisions and `--topic`
 selects an exact topic. The default `--limit` is 20 (1–100). While `has_more`
 is true, pass `next_offset` as the next zero-based `--offset`.
 
-On the project page, open the task and find **Task decisions**. Choose
+Open **Task decisions** on the task card. For a shared task, select the project
+first. **Task timeline** opens by default and shows the main line and its
+branches. Expand a checkpoint to see which decisions depend on it directly or
+through other checkpoints, including earlier revisions. Switch to
 **Latest by topic** or **Full history**. Follow **Topic history** to see only
 revisions of one decision. Use **Continue research** (also available from a task
 card on the map) to inspect interrupted topics, surviving temporary files and a
@@ -38,7 +41,7 @@ plain-text continuation prompt with CLI verification commands. Use **Compare
 with previous** or **Select to compare** to diff two revisions, **Decision
 impact** to inspect downstream dependents, and **Final report** to assemble a
 Markdown summary. Expand **Sources and links** to see the evidence and
-dependencies. For a shared task, select the project first.
+dependencies.
 
 Check `current`, `needs_recheck`, `recheck_reasons` and the cited evidence before
 using a result. Compare it with the current code, issue and target environment.
@@ -145,6 +148,44 @@ Current topic checkpoints (`topic`, `summary`, `why`, `conditions` and inline
 `tracker list --query`, so tried or rejected hypotheses discover the owning task
 without its ID. Completing a task via `tracker finish` includes
 `checkpoint_readiness` when unfinished or `needs_recheck` topics remain.
+
+## Record a trial on a side branch
+
+Suppose a four-worker trial followed the two-worker decision `batch-1`. One
+worker failed to start. Keep the decision in place and record the failed trial
+under a new topic. Save this example as `trial.json`.
+
+```json
+{
+  "id": "trial-4w-1",
+  "base": null,
+  "branch_from": "batch-1",
+  "topic": "four-worker-trial",
+  "stage": "load test",
+  "status": "invalid",
+  "summary": "The run cannot establish latency with four workers.",
+  "why": "Only three workers started.",
+  "by": "test engineer",
+  "conditions": {"rows": "50", "workers": "3"},
+  "sources": [{"reference": "https://example.invalid/trials/18", "locator": "Startup log, line 7"}],
+  "next_step": "Check the startup error before retrying."
+}
+```
+
+```sh
+richi --project-path . checkpoint put task:EXAMPLE-17 --project demo --json trial.json
+```
+
+The timeline shows `trial-4w-1` branching from `batch-1` even if `batch-2` has
+since replaced it. Use the exact ID of any earlier checkpoint in this task and
+project for `branch_from`. Several branches can start at the same point. To nest
+a branch, start a new topic from a checkpoint on an existing branch.
+
+Topics created without `branch_from`, including older topics, stay on the main
+line. To continue the trial, use its current checkpoint ID as `base` and omit
+`branch_from`. Revisions inherit the original branch point and cannot move it.
+Branch placement alone never triggers a recheck. Use `depends_on` separately
+when a conclusion relies on another topic's current checkpoint.
 
 ## Check before repeating work
 

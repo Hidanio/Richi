@@ -546,10 +546,13 @@ DETAILS = {
         Supply id, base, topic, stage, status, summary, why, by and sources.
         Set status to one of {checkpoint_statuses}.
         Optional fields are conditions, experiment, cleanup_experiment,
-        depends_on, next_step, revisit_when and reopen_reason. Each checkpoint
-        can contain up to 6000 compact JSON characters.
+        branch_from, depends_on, next_step, revisit_when and reopen_reason.
+        Each checkpoint can contain up to 6000 compact JSON characters.
 
         Set base to null for a new topic or to its current checkpoint ID.
+        A new topic can branch from an earlier checkpoint in this task and
+        project. Set branch_from to its exact ID. Later revisions inherit
+        the same branch point. List logical dependencies in depends_on.
         Use a new ID for each change. After a lost reply, retry the same ID
         and payload. On a conflict, read the topic again before reconciling.""",
         examples=(("", "richi checkpoint put task:EXAMPLE-17 --project demo --json checkpoint.json"),),
