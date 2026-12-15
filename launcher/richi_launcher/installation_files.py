@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import stat
 
@@ -18,6 +19,20 @@ def sync_directory(directory):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def retry_cache_change(scan):
+    """Retry a read-only scan when a concurrent import finishes a cache write."""
+    for attempt in range(2):
+        try:
+            return scan()
+        except FileNotFoundError as exc:
+            path = Path(exc.filename or "")
+            if (path.parent.name != "__pycache__" or not re.fullmatch(
+                    r".+\.cpython-[0-9]+(?:\.opt-[0-9]+)?\.pyc(?:\.[0-9]{1,20})?", path.name)):
+                raise
+            if attempt:
+                raise InstallationBusy("Python bytecode cache is changing. Retry the update") from exc
 
 
 def tree_entries(root):

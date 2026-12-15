@@ -356,6 +356,35 @@ else:
         installation._remove_seed(self.ctx, self.state, record)
         self.assertTrue(seed_switch.eligible(self.ctx, self.state))
 
+    def test_cache_rename_during_locked_seed_validation_rechecks_the_destination(self):
+        from richi_launcher import installation_files
+        self.seed()
+        self.commit()
+        self.state["managed_python"] = str(self.target)
+        self.state["managed_bootstrap_sha256"] = hashlib.sha256(b"new").hexdigest()
+        self.stage("3.15.4")
+        cache = self.site / "__pycache__"
+        cache.mkdir()
+        final = cache / "richi_bootstrap.cpython-315.pyc"
+        partial = final.with_name(final.name + ".12345")
+        partial.write_bytes(b"partial")
+        original = Path.lstat
+        def finish(path):
+            if path == partial:
+                partial.rename(final)
+            return original(path)
+        with patch.object(Path, "lstat", finish):
+            self.assertTrue(self.plan())
+        self.assertTrue(final.exists())
+        def changing(path):
+            if path == final:
+                raise FileNotFoundError(2, "gone", str(path))
+            return original(path)
+        with patch.object(Path, "lstat", changing):
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+            with self.assertRaises(installation_files.InstallationBusy):
+                self.plan()
+
     def test_trampoline_cache_handles_partial_writes_without_accepting_other_files(self):
         self.seed()
         self.commit()

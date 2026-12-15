@@ -55,7 +55,7 @@ def check_packages(site, version, *, switching=False):
                 # grant permission to remove the containing package.
                 if match and (not match[2] or switching):
                     source = path.parent.parent / (match[1] + ".py")
-                    _check(path.is_file() and source.relative_to(site).as_posix() in rows, "unknown bytecode cache")
+                    _check(stat.S_ISREG(mode) and source.relative_to(site).as_posix() in rows, "unknown bytecode cache")
                     continue
             relative = path.relative_to(site).as_posix()
             data = _read(path)
@@ -128,11 +128,15 @@ def _check_destination(site, *, active=False):
             # trampoline. Its temporary file is inert and may still be open.
             cache = re.compile(stem + r"\.cpython-315(?:\.opt-\d+)?\.pyc(?:\.[0-9]{1,20})?")
             _check(path.name == "__pycache__" and all(
-                p.is_file() and not p.is_symlink() and cache.fullmatch(p.name)
+                cache.fullmatch(p.name) and stat.S_ISREG(p.lstat().st_mode)
                 for p in path.iterdir()), "unexpected Python 3.15 package")
 
 
 def _inputs(ctx, state):
+    return files.retry_cache_change(lambda: _read_inputs(ctx, state))
+
+
+def _read_inputs(ctx, state):
     prefix = Path(ctx["original_prefix"])
     _check(state["current"] != "seed" and state["original_prefix"] == str(prefix), "active or foreign seed")
     owner = files.installer_owner(prefix)
@@ -203,7 +207,7 @@ def eligible(ctx, state):
     try:
         _inputs(ctx, state)
         return True
-    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, csv.Error):
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, csv.Error, files.InstallationBusy):
         return False
 
 

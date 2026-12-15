@@ -617,8 +617,8 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 result = _activate(ctx, state, "updated", **options)
                 committed = True
                 return result
-    except _InstallationBusy:
-        return {"status": "busy", "message": "Another installation update is in progress"}
+    except _InstallationBusy as exc:
+        return {"status": "busy", "message": str(exc) or "Another installation update is in progress"}
     except (ConfigError, bootstrap.InstallationError, OSError, ValueError, TypeError, KeyError, SyntaxError,
             RuntimeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, ConfigError):

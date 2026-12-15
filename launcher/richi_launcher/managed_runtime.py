@@ -14,7 +14,7 @@ import tempfile
 from typing import NamedTuple
 
 from .config import ConfigError
-from .installation_files import sync_directory, tree_entries, walk_for_sync
+from .installation_files import retry_cache_change, sync_directory, tree_entries, walk_for_sync
 from .releases import _transfer
 
 
@@ -174,9 +174,12 @@ def _tree_digest(root, caches=None):
 
 
 def _verify(root, pin):
-    caches = []
-    if root.is_symlink() or not root.is_dir() or _tree_digest(root, caches) != pin.tree:
-        raise ConfigError("Managed Python files do not match the pinned build")
+    def scan():
+        caches = []
+        if root.is_symlink() or not root.is_dir() or _tree_digest(root, caches) != pin.tree:
+            raise ConfigError("Managed Python files do not match the pinned build")
+        return caches
+    caches = retry_cache_change(scan)
     # These are disposable caches of the verified private distribution. Clear
     # them before the probe and venv children can read an unchecked .pyc.
     for path in caches:

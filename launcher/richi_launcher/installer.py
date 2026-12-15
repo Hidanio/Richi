@@ -14,11 +14,11 @@ from . import releases, setup_files, agent_adapters, managed_runtime
 from .installation_files import MARKER, generation_owner, installer_owner as _owner
 
 
-def _run(command):
+def _run(command, *, timeout=300):
     try:
         result = subprocess.run([str(part) for part in command], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, timeout=300)
+                                text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ConfigError("Installation command failed: " + str(exc)) from exc
     if result.returncode:
@@ -53,7 +53,10 @@ def _install_python(prefix):
     with installation._locked(ctx):
         if (root / "state.json").exists():
             raise ConfigError("Previous installation metadata exists for this prefix. Choose a new --prefix")
-        python = managed_runtime.resolve(ctx)
+        try:
+            python = managed_runtime.resolve(ctx)
+        except installation._InstallationBusy as exc:
+            raise ConfigError(str(exc)) from exc
         if python is not None:
             # Agents and shells can use different XDG_DATA_HOME values before
             # the first update creates state.json. Keep the provisioning root.
@@ -124,7 +127,9 @@ def install(args):
                 update_args = [console, "update", "apply"]
                 if args.version:
                     update_args += ["--version", args.version]
-                update = json.loads(_run(update_args))
+                # Seven bounded transfers and two builds (four commands
+                # each) can exceed a single installation command's budget.
+                update = json.loads(_run(update_args, timeout=2400))
                 if update.get("status") not in {"updated", "already_current"}:
                     raise ConfigError("Update did not complete: " + str(update.get("status")) + ". Retry installation")
                 if args.version and (update.get("current") or {}).get("version") != args.version:

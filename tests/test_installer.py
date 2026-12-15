@@ -91,8 +91,10 @@ class FirstInstallFailureTests(unittest.TestCase):
                     self.run_install()
                 run.assert_called_once()
         ok = {"status": "already_current", "current": {"version": self.args.version}}
-        with patch.object(installer, "_run", side_effect=[json.dumps(ok), "{}"]):
+        with patch.object(installer, "_run", side_effect=[json.dumps(ok), "{}"]) as run:
             self.assertEqual(self.run_install()["status"], "configured")
+        self.assertGreater(run.call_args_list[0].kwargs["timeout"], 7 * installer.releases.TRANSFER_TIMEOUT + 8 * 180)
+        self.assertNotIn("timeout", run.call_args_list[1].kwargs)
 
     def test_online_rerun_preview_discloses_possible_switch_without_invoking_console(self):
         self.prefix.mkdir()
@@ -124,6 +126,31 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.assertFalse(any("--upgrade" in call.args[0] for call in run.call_args_list))
         provision.assert_called_once()
         self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text())["managed_python"], str(private))
+
+    def test_persistent_bytecode_contention_is_a_retryable_install_error(self):
+        import richi_bootstrap as bootstrap
+        from richi_launcher import installation_files
+        self.prefix.mkdir()
+        with patch.object(bootstrap, "installation_root", return_value=self.home / "installation"), \
+                patch.object(installer.managed_runtime, "resolve",
+                             side_effect=installation_files.InstallationBusy("cache busy")):
+            with self.assertRaisesRegex(ConfigError, "cache busy"):
+                installer._install_python(self.prefix)
+
+    def test_previous_installation_state_blocks_provisioning_before_download(self):
+        import richi_bootstrap as bootstrap
+        self.prefix.mkdir()
+        root = self.home / "installation"
+        root.mkdir()
+        state = root / "state.json"
+        state.write_bytes(b"existing metadata")
+        with patch.object(bootstrap, "installation_root", return_value=root), \
+                patch.object(installer.managed_runtime, "resolve") as provision:
+            with self.assertRaisesRegex(ConfigError, "Previous installation metadata"):
+                installer._install_python(self.prefix)
+            provision.assert_not_called()
+        self.assertEqual(state.read_bytes(), b"existing metadata")
+        self.assertFalse((self.prefix / bootstrap.OWNER_FILE).exists())
 
     def test_private_seed_keeps_initial_linux_data_root_before_first_activation(self):
         import sys

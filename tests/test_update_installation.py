@@ -712,6 +712,19 @@ class InstallationTests(unittest.TestCase):
             self.assertTrue(installation.files_pending(self.ctx))
             self.assertEqual(config.read_bytes(), b"half switched")
 
+    def test_busy_cache_during_provisioning_retries_without_quarantine(self):
+        from richi_launcher import runtime_transition
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            runtime_transition.provision.side_effect = installation._InstallationBusy("cache busy")
+            self.assertEqual(auto.run()["status"], "busy")
+            self.assertIsNone(auto.status()["quarantine"])
+            installation._stage.assert_not_called()
+            self.assertEqual(self.state(), before)
+            runtime_transition.provision.side_effect = None
+            with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+
     def test_revoke_during_provisioning_stops_before_staging(self):
         from richi_launcher import runtime_transition, update_scheduler
         with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):

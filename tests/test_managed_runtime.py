@@ -70,6 +70,10 @@ class RuntimeTests(unittest.TestCase):
     def _run(self, argv, **kwargs):
         executable = Path(argv[0])
         self.assertEqual(executable.read_bytes(), b"synthetic executable")
+        import ast
+        probe = ast.parse(argv[argv.index("-c") + 1])
+        modules = {alias.name for node in ast.walk(probe) if isinstance(node, ast.Import) for alias in node.names}
+        self.assertTrue({"ensurepip", "sqlite3", "ssl", "venv"}.issubset(modules))
         for option in ("-I", "-B", "-S", "-X"):
             self.assertIn(option, argv)
         key, separator, cache = argv[argv.index("-X") + 1].partition("=")
@@ -89,6 +93,33 @@ class RuntimeTests(unittest.TestCase):
         self._transfer_mock.assert_called_once()
         self.assertEqual(self.run_mock.call_count, 2)
         self.assertFalse((cache / "module.cpython-315.pyc").exists())
+
+    def test_bytecode_rename_during_reuse_rechecks_final_cache(self):
+        runtime.resolve(self.ctx)
+        cache = self.python.parent.parent / "lib/__pycache__"
+        cache.mkdir()
+        final = cache / "module.cpython-315.pyc"
+        partial = final.with_name(final.name + ".123456")
+        partial.write_bytes(b"partial")
+        original = Path.lstat
+        def finish(path):
+            if path == partial:
+                partial.rename(final)
+            return original(path)
+        with patch.object(Path, "lstat", finish):
+            self.assertEqual(runtime.resolve(self.ctx), self.python)
+        self.assertFalse(final.exists())
+        self._transfer_mock.assert_called_once()
+
+    def test_continuous_cache_race_is_transient_but_missing_source_is_not(self):
+        from richi_launcher import installation_files
+        runtime.resolve(self.ctx)
+        for name, transient in (("lib/__pycache__/module.cpython-315.pyc.123", True), ("lib/module.py", False)):
+            error = FileNotFoundError(2, "gone", str(self.python.parent.parent / name))
+            with patch.object(runtime, "_tree_digest", side_effect=error) as scan:
+                with self.assertRaises(installation_files.InstallationBusy if transient else ConfigError):
+                    runtime.resolve(self.ctx)
+            self.assertEqual(scan.call_count, 2 if transient else 1)
 
     def test_interrupted_bytecode_write_does_not_prevent_reuse_or_get_removed(self):
         runtime.resolve(self.ctx)
@@ -306,7 +337,8 @@ class PlatformTests(unittest.TestCase):
                     for other in (None, "musl 1.2"):
                         with patch.object(os, "confstr", return_value=other):
                             self.assertIsNone(runtime.target())
-                    with patch.object(os, "confstr", side_effect=ValueError):
-                        self.assertIsNone(runtime.target())
+                    for error in (ValueError, OSError):
+                        with patch.object(os, "confstr", side_effect=error):
+                            self.assertIsNone(runtime.target())
         with patch.object(runtime.platform, "machine", return_value="riscv64"):
             self.assertIsNone(runtime.target())
