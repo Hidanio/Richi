@@ -338,6 +338,7 @@ const words={
   taskRulesKeep:['Оставить отключёнными','Keep disabled'],taskRulesDelete:['Удалить текст','Delete text'],
   taskRulesDeleted:['Текст правил удалён.','Rule text deleted.'],
   taskRulesChanged:['Задача или набор правил изменились. Проверьте карточку ещё раз.','The task or its rules changed. Review the card again.'],
+  taskRuleDraftConflict:['Задача или правила изменились. Правило не сохранено. Скопируйте текст перед закрытием окна. Карточка обновится после закрытия.','The task or its rules changed. Your rule was not saved. Copy the text before closing this dialog. The card will refresh when you close it.'],
   taskRulesUnknown:['Не удалось подтвердить изменение. Проверьте текущий набор правил.','Could not confirm the change. Check the current rule set.'],
   taskFiles:['Разобрать файлы задачи','Review task files'],experimentFiles:['Эксперимент с файлами задачи (необязательно)','Experiment containing task files (optional)'],
   experimentHint:['Выберите эксперимент или вставьте его ID из cleanup start.','Select an experiment or paste its ID from cleanup start.'],
@@ -1406,7 +1407,7 @@ function openTaskRules(set){
   const error=node('p'),actions=node('div',undefined,'actions');
   error.setAttribute('role','alert');
   const confirm=button(t(removing?'taskRulesDelete':'taskRuleAdd'),async()=>{
-    if(!current()||!dialog.open||dialog.firstElementChild!==panel)return;
+    if(confirm.disabled||!current()||!dialog.open||dialog.firstElementChild!==panel)return;
     if(!removing&&!input.value.trim()){error.textContent=t('taskRuleRequired');input.focus();return;}
     // Textareas normalize line endings to LF. Count code points as rules.rule_text does.
     if(!removing&&Array.from(input.value).length>2000){error.textContent=t('taskRuleTooLong');input.focus();return;}
@@ -1423,6 +1424,11 @@ function openTaskRules(set){
     }catch(exc){
       if(data!==page)return;
       if(exc.http===400){error.textContent=exc.message;return;}
+      if(!removing&&exc.http===409&&exc.code==='conflict'){
+        // Keep the draft in this dialog only. Its version is stale, so never retry it.
+        confirm.disabled=true;error.textContent=t('taskRuleDraftConflict');
+        return;
+      }
       dialog.close();
       message(exc.http===409?t('taskRulesChanged'):exc.http===403?t('readonly'):t('taskRulesUnknown'),true);
       await load();
@@ -1438,6 +1444,7 @@ function openTaskRules(set){
   dialog.onclose=()=>{
     if(dialog.open)return;
     dialog.replaceChildren();dialog.onclose=dialog.oncancel=null;
+    if(confirm.disabled&&current())load();
   };
   dialog.showModal();
 }
@@ -1870,10 +1877,11 @@ async function load(quiet=false){
   if(project)query.set('project',project);if($('query').value.trim())query.set('query',$('query').value.trim());
   if(originTask&&view==='promoted')query.set('task_id',originTask);
   const live=Boolean(cardRef)||view==='board';
-  // A background response must not interrupt a newly opened editor or an ongoing write.
+  // Fragment navigation also refreshes the same card while its rule editor remains available.
   const startUrl=location.href;
   let snapshot;
-  const obsolete=()=>number!==readNumber||quiet&&(location.href!==startUrl||busy||modalOpen()||snapshot&&snapshot!==data);
+  const obsolete=()=>number!==readNumber||snapshot&&(snapshot!==data||$('task-rules-dialog').open)||
+    quiet&&(location.href!==startUrl||busy||modalOpen());
   try{
     if(sourceFilter)query.set('source_ref',sourceFilter);
     let endpoint='/api/tracker?'+query;

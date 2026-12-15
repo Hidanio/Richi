@@ -111,6 +111,55 @@ for(language of ['ru','en']){
 }
 """)
 
+    def test_conflicting_add_keeps_the_editor_until_explicit_dismissal(self):
+        self.run_rules("""
+buttonFor(section(),'taskRuleAdd').click();
+const input=nodes(modal).find(n=>n.tagName==='TEXTAREA');
+const draft='Keep this input until I close the dialog';
+input.value=draft;
+const add=dialogButton('taskRuleAdd');
+replies.push(respond({code:'conflict'},409));
+await add.click();
+assert.ok(modal.open);
+assert.ok(parts(modal).includes('taskRuleDraftConflict'));
+assert.equal(nodes(modal).find(n=>n.tagName==='TEXTAREA').value,draft);
+assert.ok(add.disabled);
+assert.equal(storage.size,0);assert.equal(pending,null);
+await add.click();
+assert.deepEqual(requests.map(r=>r.method),['POST']);
+const latest={...active,version:3,rules:[...rules,{text:'Other tab'}]};
+replies.push(respond(taskPage(latest)));
+dialogButton('cancel').click();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(modal.open,false);assert.equal(modal.children.length,0);
+assert.deepEqual(requests.map(r=>r.method),['POST','GET']);
+assert.ok(parts(section()).includes('Other tab'));
+assert.ok(!parts(section()).includes(draft));
+""")
+
+    def test_same_card_navigation_read_cannot_interrupt_or_undo_confirmation(self):
+        self.run_rules("""
+for(const timing of ['before','during','after']){
+  replies.push(respond(taskPage(done)));await load();
+  location.href='http://localhost/tracker?ref=entry%3Aa#'+timing;navigationChanged();
+  let complete;replies.push(new Promise(resolve=>{complete=resolve}));
+  const read=load();
+  buttonFor(section(),'taskRulesRemove').click();
+  if(timing==='before'){complete(respond(taskPage(done)));await read;}
+  const empty={...done,review_token:null,version:0,rules:[]};
+  let save;replies.push(new Promise(resolve=>{save=resolve}));
+  const write=dialogButton('taskRulesDelete').click();
+  if(timing==='during'){complete(respond(taskPage(done)));await read;}
+  save(respond(empty));await write;
+  if(timing==='after'){complete(respond(taskPage(done)));await read;}
+  assert.equal(modal.open,false);assert.equal(reading,false);
+  assert.equal(data.task_rules.version,0);
+  assert.ok(!parts(section()).includes(rules[0].text));
+  assert.ok(!buttonFor(section(),'taskRulesRemove'));
+}
+assert.deepEqual(requests.map(r=>r.method),Array(3).fill(['GET','GET','POST']).flat());
+""")
+
     def test_deletion_requires_the_visible_disabled_set_and_fresh_consent(self):
         self.run_rules("""
 data=taskPage(done);pollRead=true;
