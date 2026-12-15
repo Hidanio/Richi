@@ -398,7 +398,7 @@ class StorageReportTests(unittest.TestCase):
             fixture.setUp()
             fields = {field: "Read `a — b` · Count backticks (`)."}
             fixture.put(points.point("step", status="proposed", sources=[dict(reference="pkg/__init__.py")],
-                                     by="user/__owner__", **fields))
+                                     by="user/__owner__ — QA", stage="Check src/__init__.py — QA · run 2", **fields))
             for language in ("ru", "en"):
                 with self.subTest(field=field, language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
                     report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
@@ -417,7 +417,7 @@ class StorageReportTests(unittest.TestCase):
                       const codes=all(doc(),'code').map(n=>n.textContent);
                       assert.equal(codes.filter(t=>t==='pkg/__init__.py').length,2);
                       assert.ok(codes.includes('a — b'));
-                      assert.ok(doc().textContent.includes('user/__owner__'));
+                      assert.ok(doc().textContent.includes('user/__owner__ — QA · Check src/__init__.py — QA · run 2'));
                       assert.ok(doc().textContent.includes('Count backticks (`).'));
                       await button("Копировать").dispatchAsync("click");
                       assert.equal(copied,text);
@@ -487,6 +487,40 @@ class StorageReportTests(unittest.TestCase):
                       await button("Копировать").dispatchAsync("click");
                       assert.equal(copied,text);
                     """)
+
+    def test_repeated_separators_in_authors_and_stages_do_not_hide_identifiers(self):
+        fixture = points.CheckpointTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        rows = [("team/__owner__ — QA", "Check — src/__init__.py"),
+                ("team/__owner__", "Check src/__init__.py — QA · run 2"),
+                ("[demo](ra:x) — QA · A", "Check src/__init__.py — QA · run 2")]
+        fixture.put([points.point("run" + str(i), by=by, stage=stage, topic=str(i), status="in_progress",
+                                  summary="**Result** `a — b`", why="[Reason](https://example.test/) `x — y`",
+                                  next_step="~~~sql\nSELECT '[ref](ra:x)';\n~~~")
+                     for i, (by, stage) in enumerate(rows)])
+        for language in ("ru", "en"):
+            with self.subTest(language=language), closing(memory.connect(fixture.store.db, readonly=True)) as conn:
+                report = checkpoints.report(conn, fixture.task, "search", language=language, web=True)
+                data = "const report=" + json.dumps(report) + ";"
+                tracker.TrackerMarkdownTests().run_reader(data + r"""
+                  const view=reportPreview(report,'search');
+                  for(const row of report.open_items) assert.ok(text(view).includes(row.by+' · '+row.stage));
+                  assert.deepEqual(find(view,'A').map(text),Array(3).fill('Reason'));
+                """)
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  for(const row of report.open_items) assert.ok(doc().textContent.includes(row.by+' · '+row.stage));
+                  assert.deepEqual(all(doc(),'a').map(n=>n.textContent),Array(3).fill('Reason'));
+                  assert.equal(all(doc(),'button').length,0);
+                  assert.equal(all(doc(),'strong').filter(n=>n.textContent==='Result').length,3);
+                  for(const span of ['a — b','x — y']){
+                    assert.equal(all(doc(),'code').filter(n=>n.textContent===span).length,3);
+                  }
+                  await button("Копировать").dispatchAsync("click");
+                  assert.equal(copied,text);
+                """)
 
     def test_stage_names_in_history_are_not_block_markers(self):
         fixture = points.CheckpointTests()

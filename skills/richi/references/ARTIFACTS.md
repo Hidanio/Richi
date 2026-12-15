@@ -86,6 +86,8 @@ The viewer supports headings, emphasis, lists, quotes, code, tables and links. T
 
 Storage recognizes the standard English and Russian checkpoint reports by their document structure. It preserves literal values in the generated measurement table and source list. If you edit the structure or publish only an excerpt, surround paths and formulas with backticks to keep their punctuation visible.
 
+Exported open steps put the summary, rationale and signature on one line. A dash inside any of them can look like a field separator. When the signature boundary is ambiguous, Storage shows that part literally to keep names and file paths intact. Open **Final report** on the task card to see each field with its original formatting.
+
 Leave a blank line before the next paragraph or table. Inside a table, a plain line without pipes counts as a one-cell row and a row of dashes such as `| - | - |` counts as data. Keep the leading pipe in this example. Without it, `- | -` starts a list. If rows have different numbers of cells, the viewer shows the original table with a warning. Escape a pipe inside a cell as `\|`.
 
 The preview reads up to 65,536 bytes. For longer files, Storage shows the raw prefix with a warning. The last line can cut through a number or link. Choose **Скачать полную версию** to download the verified file from that version. Browser downloads are limited to 64 MiB. For larger files, run `richi artifact export FILE_URI ./report-copy.md` with the exact file URI from that version and a new destination path.

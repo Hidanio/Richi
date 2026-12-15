@@ -170,6 +170,30 @@
     }
   }
 
+  // The exporter puts summary and rationale before the signature. Both
+  // author and stage can contain the same dashes and middle dots. Keep
+  // an ambiguous suffix literal to preserve names and paths.
+  function signatureStart(text) {
+    const dot = text.lastIndexOf(' · ');
+    if (dot < 0) return -1;
+    const pairs = codeClosers(text.slice(0, dot));
+    const tokens = / — |`+/g;
+    let match, separators = 0;
+    while ((match = tokens.exec(text)) && match.index < dot) {
+      if (match[0] === ' — ') {
+        if (++separators === 3) return match.index;
+      } else {
+        const close = pairs.get(match.index);
+        if (close != null) tokens.lastIndex = close + match[0].length;
+      }
+    }
+    // Two unfinished spans in different fields can also look paired.
+    // In that case the separators still delimit a literal suffix.
+    const why = text.indexOf(' — ', 3);
+    const signature = why > 0 ? text.indexOf(' — ', why + 3) : -1;
+    return signature < dot ? signature : -1;
+  }
+
   function recapFields(text, rejected, references) {
     const pairs = codeClosers(text);
     if (rejected) {
@@ -196,9 +220,8 @@
         if (!references.has(value) || (end < text.length &&
             !/^ — (?:next step|следующий шаг|reconsider when|пересмотреть при): /.test(text.slice(end)))) continue;
         const fields = conditions?.end === match.index ? conditions.start : match.index;
-        const dot = text.lastIndexOf(' · ', fields);
-        const author = text.lastIndexOf(' — ', dot);
-        if (author <= 0 || dot < 0) continue;
+        const author = signatureStart(text.slice(0, fields));
+        if (author < 0) continue;
         return { prose: text.slice(0, author),
           metadata: ' — ' + reportLiteral(text.slice(author + 3, fields)) + text.slice(fields, end),
           followup: text.slice(end) };
