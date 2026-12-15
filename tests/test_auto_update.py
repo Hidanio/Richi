@@ -754,16 +754,26 @@ class AutoUpdateTests(unittest.TestCase):
             with patch.object(installation, "apply_release", side_effect=KeyboardInterrupt):
                 with self.assertRaises(KeyboardInterrupt):
                     auto_update.run()
-            self.assertTrue(self.state()["in_progress"]["python_transfer"])
+            self.assertEqual(self.state()["in_progress"]["phase"], "checking")
             self.assertEqual(auto_update.run()["status"], "interrupted_check")
             self.assertIsNone(self.state()["quarantine"])
             self.due()
             self.assertEqual(auto_update.run()["status"], "updated")
 
+    def test_recover_earlier_transfer_marker_without_quarantine(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        state = self.state()
+        state["in_progress"]["python_transfer"] = True
+        self.save(state)
+        self.assertEqual(auto_update.run()["status"], "interrupted_check")
+        self.assertIsNone(auto_update.status()["quarantine"])
+        installation.apply_release.assert_not_called()
+
     def test_interruption_after_runtime_transfer_quarantines_candidate(self):
         def stop_after_transfer(*args, **kwargs):
             self.assertTrue(kwargs["before_stage"]())
-            self.assertNotIn("python_transfer", self.state()["in_progress"])
+            self.assertEqual(self.state()["in_progress"]["phase"], "applying")
             raise KeyboardInterrupt
 
         auto_update.enable(auto_install=True)

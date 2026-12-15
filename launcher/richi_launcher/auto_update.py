@@ -340,15 +340,22 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         return result
 
 
-def _before_stage(ctx, attempt):
-    """Only an interrupted Python transfer is safe to retry as a check."""
+class _JournalError(ConfigError):
+    """The candidate has not yet been downloaded or tested."""
+
+
+def _before_stage(ctx, attempt, version, checksum):
+    """Recheck consent and mark the first candidate download under update.lock."""
     with _lock(ctx):
         state = _state(ctx)
         if state.get("in_progress") != attempt or not _allowed(ctx, attempt["policy_id"]):
             return False
-        attempt.pop("python_transfer", None)
+        attempt.update(phase="applying", version=version, wheel_sha256=checksum)
         state["in_progress"] = attempt
-        _write(ctx, "auto-state.json", state)
+        try:
+            _write(ctx, "auto-state.json", state)
+        except OSError as exc:
+            raise _JournalError(str(exc)) from exc
         return True
 
 
@@ -502,10 +509,9 @@ def run():
         if releases.version_tuple(version) < releases.version_tuple(current["version"]):
             return _finish(ctx, pending, "older_release", version=version)
         checksum = release["manifest"]["wheel"]["sha256"]
-        from . import runtime_transition
-        switching = config["auto_install"] and runtime_transition.pending(local)
         if version == current["version"] and checksum == current.get("wheel_sha256"):
-            if not switching:
+            from . import runtime_transition
+            if not config["auto_install"] or not runtime_transition.pending(local):
                 error = (local.get("previous") or {}).get("python_error")
                 if error:
                     return _finish(ctx, pending, "unsupported", version=version, error=error)
@@ -520,24 +526,16 @@ def run():
         with _lock(ctx):
             state = _state(ctx)
             quarantined = state.get("quarantine")
-            if quarantined and releases.version_tuple(version) <= releases.version_tuple(quarantined["version"]):
-                blocked = True
-            else:
-                blocked = False
-                active = state.get("in_progress")
-                if active and active.get("attempt_id") == pending["attempt_id"]:
-                    pending.update(phase="applying", version=version, wheel_sha256=checksum)
-                    if switching:
-                        pending["python_transfer"] = True
-                    state["in_progress"] = pending
-                    _write(ctx, "auto-state.json", state)
+            blocked = quarantined and releases.version_tuple(version) <= releases.version_tuple(quarantined["version"])
         if blocked:
             return _finish(ctx, pending, "quarantined", version=version)
         try:
             result = installation.apply_release(release, expected_generation=pending["expected_generation"],
                         blocking=False, before_apply=lambda: _allowed(ctx, pending["policy_id"]),
-                        before_stage=(lambda: _before_stage(ctx, pending)) if switching else None,
+                        before_stage=lambda: _before_stage(ctx, pending, version, checksum),
                         activation_guard=lambda: _activation_guard(ctx, pending), require_auto=True)
+        except _JournalError as exc:
+            return _finish(ctx, pending, "check_failed", version=version, error=exc, retry=True)
         except releases.TransientReleaseError as exc:
             return _finish(ctx, pending, "download_failed", version=version, error=exc, retry=True)
         except (ConfigError, OSError) as exc:

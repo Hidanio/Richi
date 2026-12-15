@@ -655,7 +655,8 @@ class InstallationTests(unittest.TestCase):
             if changed:
                 result["manifest"]["wheel"]["sha256"] = "0" * 64
             return result
-        with patch.object(runtime_transition, "needed", return_value=True), \
+        with patch("richi_launcher.managed_runtime.expected", return_value=target), \
+                patch.object(seed_switch, "eligible", return_value=True), \
                 patch.object(runtime_transition, "provision", return_value=target), \
                 patch.object(seed_switch, "operations", return_value=[]), \
                 patch("richi_launcher.releases.fetch_release", side_effect=release), \
@@ -665,7 +666,7 @@ class InstallationTests(unittest.TestCase):
     @contextmanager
     def scheduled_switch(self):
         """Keep the real policy, journal, activation and recovery on one disk."""
-        from richi_launcher import auto_update, releases, runtime_transition, seed_switch, setup_files, update_scheduler
+        from richi_launcher import auto_update, releases, seed_switch, setup_files, update_scheduler
         with self.transition() as (_, _, target):
             link = setup_files.change(self.prefix / "bin/python", {"kind": "link", "target": str(target)})
             config = setup_files.change(self.prefix / "pyvenv.cfg", setup_files.file_value(
@@ -678,7 +679,7 @@ class InstallationTests(unittest.TestCase):
                 return candidate
             with patch.object(installation, "_validate_layout"), patch.object(installation, "_run"), \
                     patch.object(update_scheduler, "install"), patch.object(update_scheduler, "status", return_value={}), \
-                    patch.object(runtime_transition, "pending", return_value=True), \
+                    patch.object(bootstrap, "context", return_value=self.ctx), \
                     patch.object(releases, "fetch_release", side_effect=fetch), \
                     patch.object(seed_switch, "operations", return_value=[config, link]):
                 auto_update.enable(auto_install=True)
@@ -739,6 +740,71 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(self.state(), before)
             self.assertFalse(auto.status()["auto_install"])
             self.assertIsNone(auto.status()["quarantine"])
+
+    def test_failed_stage_journal_write_retries_without_downloading(self):
+        from richi_launcher import releases
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            releases.download_wheel.reset_mock()
+            write = auto._write
+            for after_replace in (False, True):
+                def fail(ctx, name, state):
+                    attempt = state.get("in_progress") or {}
+                    if name == "auto-state.json" and attempt.get("phase") == "applying":
+                        if after_replace:
+                            write(ctx, name, state)
+                        raise OSError("journal sync failed")
+                    write(ctx, name, state)
+                with patch.object(auto, "_now", return_value=auto.status()["next_due"]), \
+                        patch.object(auto, "_write", side_effect=fail):
+                    result = auto.run()
+                self.assertEqual(result["status"], "check_failed")
+                self.assertIn("journal sync failed", result["error"])
+                self.assertIsNone(auto.status()["quarantine"])
+                self.assertIsNone(auto.status()["in_progress"])
+                releases.download_wheel.assert_not_called()
+                self.assertEqual(self.state(), before)
+            with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+
+    def test_interrupted_provision_without_previous_retries_before_staging(self):
+        from richi_launcher import releases, runtime_transition
+        with self.scheduled_switch() as auto:
+            before = dict(self.state(), previous=None)
+            installation._atomic_json(self.root / "state.json", before)
+            releases.download_wheel.reset_mock()
+            runtime_transition.provision.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                auto.run()
+            self.assertEqual(auto.run()["status"], "interrupted_check")
+            self.assertIsNone(auto.status()["quarantine"])
+            self.assertEqual(self.state(), before)
+            releases.download_wheel.assert_not_called()
+            runtime_transition.provision.side_effect = None
+            with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+            self.assertEqual(installation.status()["previous"]["version"], "0.3.0")
+
+    def test_disable_while_verifying_cached_python_skips_wheel_download(self):
+        from richi_launcher import releases, runtime_transition, update_scheduler
+        with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):
+            target = runtime_transition.provision.return_value
+            before = dict(self.state(), managed_python=str(target))
+            for key in ("current", "previous"):
+                self.link_interpreter(Path(before["generations"][before[key]]["prefix"]), target)
+            self.link_interpreter(self.prefix, target)
+            installation._atomic_json(self.root / "state.json", before)
+            releases.download_wheel.reset_mock()
+            def disable(ctx):
+                auto.disable()
+                return target
+            runtime_transition.provision.side_effect = disable
+            self.assertEqual(auto.run()["status"], "cancelled")
+            runtime_transition.provision.assert_called_once()
+            releases.download_wheel.assert_not_called()
+            installation._stage.assert_not_called()
+            self.assertEqual(self.state(), before)
+            self.assertFalse(auto.status()["enabled"])
 
     def test_revoke_while_staging_stops_before_backup_lookup(self):
         from richi_launcher import releases, update_scheduler
