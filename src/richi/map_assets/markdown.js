@@ -104,7 +104,7 @@
     const current = lines.indexOf(ru ? '## Действующие выводы по темам' : '## Current decisions by topic');
     const unfinished = /(?:не завершены|unfinished): (\d+)\)/.exec(project.tail);
     const settled = Number(topics[1]) - Number(unfinished?.[1] || 0);
-    sections.summaryEnds = summaryEnds(lines, current, settled, line =>
+    sections.summaryEnds = summaryEnds(lines, current, settled, sources, line =>
       references.has(codeField(line || '', ru ? '- **Источники:** ' : '- **Sources:** ')?.value));
 
     const heading = lines.lastIndexOf(ru ? '## Сводная таблица измерений' : '## Consolidated measurements', sources);
@@ -203,7 +203,7 @@
   // An exported file has no field offsets. A boundary requires a complete
   // group, a citation in this report and a valid following section. Find
   // them before reading code so a later topic cannot supply a missing close.
-  function summaryEnds(lines, current, settled, cited) {
+  function summaryEnds(lines, current, settled, sources, cited) {
     const ends = new Map();
     if (current < 0) return ends;
     // The total includes rejected topics and decisions awaiting recheck.
@@ -212,16 +212,9 @@
     for (let i = 4; i < current; i++) {
       if (/^- \*\*.+\*\* \(`.+`, `(?:accepted|done)`\): /.test(lines[i])) active--;
     }
-    const failed = Math.max(lines.lastIndexOf('## Rejected alternatives and failed attempts'),
-      lines.lastIndexOf('## Отклонённые варианты и неудачные попытки'));
-    if (failed > current) {
-      for (let i = failed + 2; i < lines.length && lines[i]; i++) {
-        if (/^- \*\*.+\*\* \(`.+?`, `rejected`, /.test(lines[i]) &&
-            !/^  - \*(?:Later outcome on topic|Дальнейший ход темы):\*/.test(lines[i + 2])) active--;
-      }
-    }
+    let lastSection;
     const nextSection = /^## (?:Rejected alternatives and failed attempts|Отклонённые варианты и неудачные попытки|Consolidated measurements|Сводная таблица измерений|Open steps and reconsideration triggers|Открытые шаги и условия пересмотра|Sources|Источники)$/;
-    for (let i = current + 1; i < lines.length; i++) {
+    for (let i = current + 1; i < sources; i++) {
       if (lines[i - 1] !== '' || !/^- \*\*(?:Why|Основание):\*\*/.test(lines[i])) continue;
       let next = i + 1;
       while (lines[next]?.startsWith('  ')) next++;
@@ -234,35 +227,60 @@
       }
       if (lines[next + 1] !== '' || !cited(lines[next])) continue;
       const heading = lines[next + 2];
-      const nextTopic = active > 1 && /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading);
-      if (nextTopic || nextSection.test(heading)) ends.set(i - 1, next + 2);
+      if (nextSection.test(heading)) lastSection = next + 2;
+      if (lastSection === next + 2 || /^### .+ \(`(?:accepted|done)`, `.+`\)$/.test(heading)) {
+        ends.set(i - 1, next + 2);
+      }
     }
-    if (ends.size <= active) return ends;
+    // Only the last field group leads into the outer report's appendices.
+    // The same heading in a quoted report can describe unrelated failures.
+    if (/^## (?:Rejected alternatives and failed attempts|Отклонённые варианты и неудачные попытки)$/.test(lines[lastSection])) {
+      for (let i = lastSection + 2; i < sources && lines[i]; i++) {
+        if (/^- \*\*.+\*\* \(`.+?`, `rejected`, /.test(lines[i]) &&
+            !/^  - \*(?:Later outcome on topic|Дальнейший ход темы):\*/.test(lines[i + 2])) active--;
+      }
+    }
+    if (ends.size <= active || !lastSection) return ends;
 
-    // A quoted report may reproduce even a real citation. Ignore only the
-    // surplus field groups inside closed examples. Prefer explicit Markdown
-    // examples over a possible pair of unfinished blocks in adjacent topics.
-    for (const explicit of [true, false]) {
-      let close;
-      const quoted = [];
-      for (let i = current + 2; i < lines.length && ends.size > active; i++) {
-        if (ends.has(i)) {
-          if (close) quoted.push(i);
-          i = ends.get(i);
-        } else if (close) {
-          if (!close.test(lines[i])) continue;
-          for (const index of quoted) {
-            if (ends.size > active) ends.delete(index);
-          }
-          quoted.length = 0;
-          close = null;
-        } else {
-          const marker = markdownFence.exec(lines[i]);
-          if (marker && (!explicit || /^(md|markdown)\b/i.test(lines[i].slice(marker[0].length).trim()))) {
-            close = closingFence(marker[1]);
-          }
+    // A heading repeated in the generated open steps identifies a real
+    // decision even when adjacent summaries both have unfinished fences.
+    const known = new Set();
+    for (let i = lastSection; i < sources; i++) {
+      const item = /^- \*\*(.+?)\*\* \((`.+?`), (`(?:accepted|done)`)\)(?: — |$)/.exec(lines[i]);
+      if (item) known.add('### ' + item[1] + ' (' + item[3] + ', ' + item[2] + ')');
+    }
+    // Collect complete examples first. A bare opener in a second summary
+    // can look like a close, so preserve corroborated boundaries and give
+    // priority to Markdown and plain-text examples over other languages.
+    const examples = [];
+    let fence, close, quoted = [];
+    for (let i = current + 2; i < lastSection; i++) {
+      if (ends.has(i)) {
+        if (close) quoted.push(i);
+        i = ends.get(i);
+      } else if (close) {
+        if (!close.test(lines[i])) continue;
+        const language = fence.language;
+        for (const index of quoted) {
+          examples.push({ index, confirmed: known.has(lines[ends.get(index)]),
+            example: /^(md|markdown|text|txt)\b/i.test(language) || !language,
+            exact: lines[i].trim() === fence.marker, length: fence.marker.length });
+        }
+        quoted = [];
+        close = null;
+      } else {
+        const marker = markdownFence.exec(lines[i]);
+        if (marker) {
+          fence = { language: lines[i].slice(marker[0].length).trim(), marker: marker[1] };
+          close = closingFence(marker[1]);
         }
       }
+    }
+    examples.sort((a, b) => a.confirmed - b.confirmed || b.example - a.example ||
+      b.exact - a.exact || b.length - a.length);
+    for (const { index } of examples) {
+      if (ends.size <= active) break;
+      ends.delete(index);
     }
     return ends;
   }
@@ -611,7 +629,7 @@
     let showSource = runs.length > 1;
     for (let i = 0; i < parts.length; i += 2) {
       if (i) body.push(element('p', null, parts[i - 1].trim()));
-      const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected):/m);
+      const start = parts[i].search(/^(?:Reviewer comment|Outcome \([^) \r\n]+\)|Confirmed via gate|Mitigation selected|Approved mitigation):/m);
       if (start < 0) {
         body.push(blocks(parts[i], element, options));
         showSource = true;

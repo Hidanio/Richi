@@ -124,6 +124,19 @@ assert.equal(formats(renderDetail()).length,0);
 assert.ok(text(renderDetail()).includes(answer));
 """)
 
+    def test_confirmed_incident_keeps_the_approved_mitigation_literal(self):
+        self.run_reader(r"""
+const answer='Approved mitigation: hotfix: keep /tmp/__scratch__/test.csv [sample](ra:sample)\n**verbatim**';
+const record={id:cardRef,native_id:'a',kind:'investigation',title:'Incident',project_ids:['demo'],sources:[],
+  tags:['scenario-record','scenario:incident-triage'],summary:'**Cause**\n\nReproduced: true\n'+answer};
+data={card:record,memberships:[]};
+location.href=cardUrl(cardRef,true).href;
+const body=formats(renderDetail())[0];
+assert.ok(text(body).endsWith(answer));
+assert.deepEqual(find(body,'STRONG').map(text),['Cause']);
+assert.equal(find(body,'A').length,0);
+""")
+
     def test_recorded_reports_keep_gate_paths_literal_even_in_the_full_legacy_summary(self):
         self.run_reader(r"""
 const comment='delete /tmp/__scratch__ only\r\nReviewer comment: **raw** [raw](ra:other)';

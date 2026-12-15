@@ -665,7 +665,7 @@ const sandbox = {
   history: historyObj,
   fetch: async (url, opts = {}) => {
     const u = String(url);
-    if (u.includes('step=work') || u.includes('step=save') || u.includes('step=record_rca')) {
+    if (u.includes('step=work') || u.includes('step=save') || u.includes('step=record_rca') || u.includes('step=record_confirmed_rca')) {
       return {ok:true, json:async()=>workResult};
     }
     if (u.includes('step=snapshot')) return {ok:true, json:async()=>({status:'done',attempts:1,data:{cards:[savedCard]}})};
@@ -1080,6 +1080,23 @@ function allText(el) {
     }
     sandbox.window.closeScenarioRunWindow({replaceUrl:true});
   }
+
+  const approved = 'Approved mitigation: hotfix: keep /tmp/__scratch__/test.csv [sample](ra:sample)\n**verbatim**';
+  const confirmed = '**Cause**\n\nReproduced: true\n'+approved;
+  recordRun.revision++;
+  recordRun.scope = 'builtin';
+  Object.assign(recordRun.steps[0], {answer:'hotfix',summary:approved.slice('Approved mitigation: '.length)});
+  Object.assign(recordRun.steps[1], {id:'record_confirmed_rca',key:'record_confirmed_rca',recorded_summary:confirmed});
+  workResult = {status:'done',attempts:1,data:{recorded_summary:confirmed}};
+  sandbox.window.openScenarioRunWindow('run-record', {lang:'en',fromUrlSync:true});
+  await new Promise(r => setImmediate(r));
+  for (const pane of [runDlg.querySelector('.rw-results'),await openData()]) {
+    const report = pane.querySelector('.richi-markdown');
+    assert.ok(allText(report).includes(approved));
+    assert.deepEqual(report.querySelectorAll('strong').map(n=>allText(n).trim()),['Cause']);
+    assert.equal(report.querySelector('a'),null);
+  }
+  sandbox.window.closeScenarioRunWindow({replaceUrl:true});
 
 })().catch(err => { console.error(err); process.exit(1); });
 """

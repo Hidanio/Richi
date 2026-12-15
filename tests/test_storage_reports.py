@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+from itertools import product
 import shutil
 import unittest
 
@@ -300,16 +301,21 @@ class StorageReportTests(unittest.TestCase):
         sample = ("Example\n\n- **Why:** [example](https://example.test/)\n"
                   "- **Author & stage:** fake · test\n- **Sources:** `trial.csv`\n\n"
                   "### Topic (`accepted`, `abc`)\n\nA paragraph")
-        quoted = "~~~~md\n" + sample + "\n~~~~\n\nExplanation"
-        for first in (True, False):
-            with self.subTest(quote_first=first):
+        variants = product(("~~~", "~~~~", "```"), ("md", "text", ""), (True, False), (True, False))
+        for fence, lang, first, recap in variants:
+            with self.subTest(fence=fence, language=lang, quote_first=first, recap=recap):
+                quoted = fence + lang + "\n" + sample + "\n" + fence + "\n\nExplanation"
                 fixture = points.CheckpointTests()
                 self.addCleanup(fixture.doCleanups)
                 fixture.setUp()
                 examples = ["~~~sql\nSELECT 1", "Notes\n~~~\n\nSELECT [code](ra:x)"]
                 examples.insert(0 if first else 2, quoted)
-                fixture.put([points.point("a" + str(i), topic=str(i), status="accepted", summary=body)
-                             for i, body in enumerate(reversed(examples))])
+                rows = [points.point("a" + str(i), topic=str(i), status="accepted", summary=body)
+                        for i, body in enumerate(reversed(examples))]
+                if not recap:
+                    for row in rows:
+                        row.pop("revisit_when")
+                fixture.put(rows)
                 report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", "en")
                 self.assertEqual([p["summary"] for p in report["active_decisions"]], examples)
                 data = "const report=" + json.dumps(report) + ", sample=" + json.dumps(sample) + ";"
@@ -321,6 +327,33 @@ class StorageReportTests(unittest.TestCase):
                   assert.equal(all(doc(),'h3').length,3);
                   assert.equal(all(doc(),'a').length+all(doc(),'button').length,0);
                   assert.ok(all(doc(),'p').some(n=>n.textContent==="Explanation"));
+                """)
+
+    def test_rejected_topics_in_a_quoted_report_do_not_change_outer_decisions(self):
+        for language in ("ru", "en"):
+            with self.subTest(language=language):
+                previous = points.CheckpointTests()
+                self.addCleanup(previous.doCleanups)
+                previous.setUp()
+                previous.put(points.point("old", status="rejected"))
+                old = previous.cli("checkpoint", "report", previous.task, "--project", "search", "--language", language)
+                quoted = old["markdown"].rstrip()
+                fixture = points.CheckpointTests()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                fixture.put([points.point("a1", topic="Previous", status="accepted",
+                                          summary="~~~~md\n" + quoted + "\n~~~~\n\nSee above."),
+                             points.point("b1", topic="Fresh", status="done", summary="~~~sql\n\nSELECT 2",
+                                          why="**Reason**")])
+                report = fixture.cli("checkpoint", "report", fixture.task, "--project", "search", "--language", language)
+                data = "const report=" + json.dumps(report) + ", expected=" + json.dumps(quoted) + ";"
+                storage.StorageMarkdownTests().run_markdown_viewer(data + r"""
+                  text=report.markdown;
+                  await RichiStorage.activate(route);
+                  assert.deepEqual(all(doc(),'pre').map(n=>n.textContent),['\nSELECT 2',expected]);
+                  assert.equal(all(doc(),'h3').length,2);
+                  assert.ok(all(doc(),'strong').some(n=>n.textContent==='Reason'));
+                  assert.ok(all(doc(),'p').some(n=>n.textContent==='See above.'));
                 """)
 
     def test_stage_names_in_history_are_not_block_markers(self):
