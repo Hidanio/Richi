@@ -328,19 +328,97 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.assertEqual(marker["phase"], "creating")
         self.assertNotIn("managed_python", marker)
 
+    def create_seed(self, managed=True):
+        manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
+        _, python = installer._create_seed(self.prefix, None, manifest, managed=managed)
+        return python
+
+    def test_scheduler_requires_confirmation_of_the_requested_interval(self):
+        for extra in ({}, {"interval_seconds": None}, {"interval_seconds": 900}):
+            answer = dict(extra, status="enabled", auto_install=True)
+            with self.subTest(extra=extra), patch.object(installer, "_run", return_value=json.dumps(answer)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                result = installer._schedule(self.prefix / "bin/python")
+                self.assertEqual(result["status"], "unconfirmed")
+
+    def test_missing_prefix_must_not_inherit_a_live_schedule_or_journal(self):
+        import richi_bootstrap as bootstrap
+        root = bootstrap.installation_root(self.prefix)
+        root.mkdir(parents=True)
+        for auto_install in (True, False):
+            policy = json.dumps({"format_version": 2, "enabled": True, "auto_install": auto_install,
+                                 "policy_id": "previous", "interval_seconds": 21600})
+            (root / "auto.json").write_text(policy)
+            for args in (["--no-auto-update"], ["--auto-update"], ["--yes"], ["--version", "1.5.1"],
+                         ["--wheel", "local.whl", "--manifest", "local.json"]):
+                with self.subTest(args=args, install=auto_install), \
+                        contextlib.redirect_stderr(io.StringIO()) as err, \
+                        patch.object(installer, "_confirm") as confirm, \
+                        patch.object(installer.releases, "fetch_release") as fetch:
+                    self.assertEqual(installer.main(["--prefix", str(self.prefix), *args]), 1)
+                    self.assertIn("previous update schedule", err.getvalue())
+                    confirm.assert_not_called()
+                    fetch.assert_not_called()
+                    self.assertFalse(self.prefix.exists())
+                    self.assertEqual((root / "auto.json").read_text(), policy)
+        (root / "auto.json").write_text(json.dumps({"format_version": 2, "enabled": False, "interval_seconds": 21600}))
+        journal = root / installer.setup_files.JOURNAL
+        journal.write_bytes(b"unfinished transaction")
+        with self.assertRaisesRegex(ConfigError, "Previous installation metadata"):
+            self.create_seed(managed=False)
+        self.assertEqual(journal.read_bytes(), b"unfinished transaction")
+        self.assertFalse(self.prefix.exists())
+
+    def test_policy_enabled_during_download_blocks_replacing_interrupted_prefix(self):
+        import richi_bootstrap as bootstrap
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "creating"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        manifest = {"version": "1.5.2", "wheel": {"sha256": "a" * 64}}
+        def download(*_):
+            root = bootstrap.installation_root(self.prefix)
+            root.mkdir(parents=True)
+            (root / "auto.json").write_text(json.dumps({"format_version": 2, "enabled": True,
+                "auto_install": True, "policy_id": "old", "interval_seconds": 21600}))
+            return self.home / "wheel"
+        with patch.object(installer.releases, "fetch_release", return_value={"manifest": manifest}), \
+                patch.object(installer.releases, "download_wheel", side_effect=download), \
+                patch("richi_launcher.installation._compatible"), \
+                patch.object(installer.managed_runtime, "target", return_value=None), \
+                patch.object(installer, "_run") as run:
+            with self.assertRaisesRegex(ConfigError, "previous update schedule"):
+                self.run_install()
+            run.assert_not_called()
+        self.assertEqual(json.loads((self.prefix / installer.MARKER).read_text()), marker)
+        self.assertFalse(list(self.home.glob("venv.interrupted-*")))
+
+    def test_unmanaged_seed_keeps_disabled_choice_across_linux_data_roots(self):
+        import sys
+        import richi_bootstrap as bootstrap
+        with patch.object(sys, "platform", "linux"), patch.dict(os.environ, XDG_DATA_HOME=str(self.home / "data")):
+            root = bootstrap.installation_root(self.prefix)
+            root.mkdir(parents=True)
+            policy = json.dumps({"format_version": 2, "enabled": False, "interval_seconds": 1800})
+            (root / "auto.json").write_text(policy)
+            self.create_seed(managed=False)
+            os.environ.pop("XDG_DATA_HOME")
+            self.assertNotEqual(root, bootstrap.installation_root(self.prefix))
+            with patch.object(sys, "prefix", str(self.prefix)), \
+                    patch.object(bootstrap, "__file__", str(self.prefix / "lib/richi_bootstrap.py")):
+                self.assertEqual(bootstrap.context()["root"], str(root))
+            self.assertEqual((root / "auto.json").read_text(), policy)
+
     def test_persistent_bytecode_contention_is_a_retryable_install_error(self):
         import richi_bootstrap as bootstrap
         from richi_launcher import installation_files
-        self.prefix.mkdir()
         with patch.object(bootstrap, "installation_root", return_value=self.home / "installation"), \
                 patch.object(installer.managed_runtime, "resolve",
                              side_effect=installation_files.InstallationBusy("cache busy")):
             with self.assertRaisesRegex(ConfigError, "cache busy"):
-                installer._install_python(self.prefix)
+                self.create_seed()
 
     def test_previous_installation_state_blocks_provisioning_before_download(self):
         import richi_bootstrap as bootstrap
-        self.prefix.mkdir()
         root = self.home / "installation"
         root.mkdir()
         state = root / "state.json"
@@ -348,7 +426,7 @@ class FirstInstallFailureTests(unittest.TestCase):
         with patch.object(bootstrap, "installation_root", return_value=root), \
                 patch.object(installer.managed_runtime, "resolve") as provision:
             with self.assertRaisesRegex(ConfigError, "Previous installation metadata"):
-                installer._install_python(self.prefix)
+                self.create_seed()
             provision.assert_not_called()
         self.assertEqual(state.read_bytes(), b"existing metadata")
         self.assertFalse((self.prefix / bootstrap.OWNER_FILE).exists())
@@ -356,13 +434,12 @@ class FirstInstallFailureTests(unittest.TestCase):
     def test_private_seed_keeps_initial_linux_data_root_before_first_activation(self):
         import sys
         import richi_bootstrap as bootstrap
-        self.prefix.mkdir()
         original = self.home / "custom data"
         private = self.home / "private/bin/python3.15"
         with patch.object(sys, "platform", "linux"), patch.dict(os.environ, XDG_DATA_HOME=str(original)):
             root = bootstrap.installation_root(self.prefix)
             with patch.object(installer.managed_runtime, "resolve", return_value=private):
-                self.assertEqual(installer._install_python(self.prefix), private)
+                self.assertEqual(self.create_seed(), private)
             self.assertFalse((root / "state.json").exists())
             os.environ.pop("XDG_DATA_HOME")
             self.assertNotEqual(root, bootstrap.installation_root(self.prefix))

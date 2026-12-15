@@ -47,6 +47,10 @@ Omitting `--agent` selects Codex.
   Use [the update commands](UPDATES.md#background-checks-and-installation-choice)
   to change it.
 
+If a previous environment was removed but its update schedule is still enabled
+or it left release metadata or an unfinished setup, choose a new `--prefix`.
+This prevents an old task from updating a replacement installation.
+
 If the installer cannot confirm the schedule, Richi remains installed. The
 installer prints a warning and reports `unconfirmed` in `auto_update.status`.
 Run `richi update auto status` to inspect registration. Once the

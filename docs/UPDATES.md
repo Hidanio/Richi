@@ -391,8 +391,9 @@ This clears the blocked release and resets the interval to six hours. Add
 `--interval` with your previous value to keep a custom interval.
 If an earlier official installer created your installation and you have never
 chosen an update mode, Richi offers automatic updates once after you upgrade.
-The first ordinary command in an interactive terminal, such as
-`richi project list`, prints a suggestion to standard error. Help, redirected
+The first workspace command such as `richi project list` in an interactive
+terminal prints a suggestion to standard error. Launcher commands such as
+`richi status`, `richi config show` and `richi workspace list`, help, redirected
 output and agent calls skip it. Run the suggested command to enable updates
 or ignore it to leave your settings unchanged.
 

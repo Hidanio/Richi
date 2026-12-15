@@ -49,23 +49,49 @@ def _confirm(plan, yes):
         raise ConfigError("Noninteractive installation requires --yes. Use --dry-run to inspect paths") from exc
 
 
-def _install_python(prefix):
+def _check_seed_root(root):
+    from . import auto_update
+    if any(os.path.lexists(root / name) for name in ("state.json", setup_files.JOURNAL)):
+        raise ConfigError("Previous installation metadata exists for this prefix. Choose a new --prefix")
+    # A scheduler can outlive a removed venv. Every new installation starts
+    # at generation "seed", so the old approval would still match.
+    if auto_update._config({"root": str(root)})["enabled"]:
+        raise ConfigError("A previous update schedule uses this prefix. Choose a new --prefix")
+
+
+def _create_seed(prefix, previous, manifest, *, managed):
     import richi_bootstrap
     from . import installation
     root = richi_bootstrap.installation_root(prefix)
     ctx = {"root": str(root), "original_prefix": str(prefix)}
     with installation._locked(ctx):
-        if (root / "state.json").exists():
-            raise ConfigError("Previous installation metadata exists for this prefix. Choose a new --prefix")
-        try:
-            python = managed_runtime.resolve(ctx)
-        except installation._InstallationBusy as exc:
-            raise ConfigError(str(exc)) from exc
-        if python is not None:
-            # Agents and shells can use different XDG_DATA_HOME values before
-            # the first update creates state.json. Keep the provisioning root.
-            _write(prefix / richi_bootstrap.OWNER_FILE, generation_owner(ctx, "seed"))
-        return python
+        _check_seed_root(root)
+        if prefix.is_symlink() or (_owner(prefix) if prefix.exists() else None) != previous:
+            raise ConfigError("Installation changed during download. Retry installation")
+        # Shebangs embed the prefix. Build in place and keep any interrupted
+        # environment as a backup.
+        if previous:
+            backup = prefix.with_name(prefix.name + ".interrupted-" + uuid.uuid4().hex[:12])
+            os.rename(prefix, backup)
+        prefix.mkdir(mode=0o700)
+        owner = {"format_version": 1, "prefix": str(prefix), "phase": "creating",
+                 "auto_update_offered": True,
+                 "version": manifest["version"], "wheel_sha256": manifest["wheel"]["sha256"]}
+        _write(prefix / MARKER, owner)
+        if managed:
+            try:
+                python = managed_runtime.resolve(ctx)
+            except installation._InstallationBusy as exc:
+                raise ConfigError(str(exc)) from exc
+            if python is None:
+                raise ConfigError("The managed Python target changed during installation")
+            owner["managed_python"] = str(python)
+        else:
+            python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+        # Even an offline seed must keep this root when a scheduler starts
+        # it with a different XDG_DATA_HOME before the first activation.
+        _write(prefix / richi_bootstrap.OWNER_FILE, generation_owner(ctx, "seed"))
+        return owner, python
 
 
 _PRESERVE = (
@@ -102,10 +128,12 @@ def _schedule(python):
         if isinstance(answer, dict):
             if answer.get("status") == "preserved":
                 return {"status": "preserved"}
-            if answer.get("status") == "enabled" and answer.get("auto_install") is True:
-                return {"status": "enabled", "interval_seconds": answer["interval_seconds"]}
+            interval = answer.get("interval_seconds")
+            if (answer.get("status") == "enabled" and answer.get("auto_install") is True
+                    and type(interval) is int and interval == 6 * 60 * 60):
+                return {"status": "enabled", "interval_seconds": interval}
         raise ConfigError("Unexpected scheduler response")
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError) as exc:
         # Setup is complete. A missing user session must not make a local CLI unusable.
         warning = ("Richi is installed. Could not confirm automatic updates. "
                    "Run richi update auto status and retry with richi update auto enable --install.")
@@ -141,6 +169,9 @@ def install(args):
                   "shell_path": not args.no_path, "replace_existing_skill": args.replace_skill,
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
     policy = _update_plan(args, owner)
+    if policy != "preserve":
+        import richi_bootstrap
+        _check_seed_root(richi_bootstrap.installation_root(prefix))
     setup_plan["auto_update"] = policy
     if policy == "preserve":
         setup_plan["settings"] = _PRESERVE
@@ -217,23 +248,7 @@ def install(args):
                 wheel = releases.download_wheel(release, Path(temporary))
             from .installation import _compatible
             _compatible(manifest)
-            # Venv paths are embedded in shebangs, so never rename a completed
-            # venv into place. Interrupted owned attempts are retained as backups.
-            if owner:
-                backup = prefix.with_name(prefix.name + ".interrupted-" + uuid.uuid4().hex[:12])
-                os.rename(prefix, backup)
-            prefix.mkdir(mode=0o700)
-            owner = {"format_version": 1, "prefix": str(prefix), "phase": "creating",
-                     "auto_update_offered": True,
-                     "version": manifest["version"], "wheel_sha256": manifest["wheel"]["sha256"]}
-            _write(prefix / MARKER, owner)
-            if build:
-                base_python = _install_python(prefix)
-                if base_python is None:
-                    raise ConfigError("The managed Python target changed during installation")
-                owner["managed_python"] = str(base_python)
-            else:
-                base_python = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+            owner, base_python = _create_seed(prefix, owner, manifest, managed=bool(build))
             _run([base_python, "-I", "-m", "venv", str(prefix)])
             python = prefix / "bin/python"
             if not args.wheel and not build:

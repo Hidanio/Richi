@@ -1090,6 +1090,8 @@ class LauncherHelpTests(unittest.TestCase):
                     (["--chat", "test", "recall", "q"], {}),
                     (["--compact-json", "recall", "q"], {}),
                     (["map"], {"RICHI_MAPS_PASSIVE": "1"}),
+                    (["map"], {"RICHI_MAP_LISTEN_FD": "7"}),
+                    (["map"], {"RICHI_MAP_PROBE": "1"}),
                     (["map", "serve"], {}),
                     (["scenario", "hook", "stop"], {}),
                     (["scenario", "--", "hook", "stop"], {}),
