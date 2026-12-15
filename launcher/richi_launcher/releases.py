@@ -7,6 +7,7 @@ are the trust boundary; checksums detect corruption, not a compromised publisher
 
 import ast
 from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
 import json
@@ -45,20 +46,36 @@ class TransientReleaseError(ConfigError):
     retry_at = 0
 
 
+def _retry_deadline(delay):
+    if re.fullmatch(r"[0-9]{1,10}", delay):
+        return int(time.time()) + int(delay) + 1
+    # A release mirror can also return an absolute HTTP date. Never
+    # interpret an unqualified local time in the user's time zone.
+    if not delay or len(delay) > 64:
+        return None
+    try:
+        date = parsedate_to_datetime(delay)
+        if date.tzinfo is not None:
+            return int(date.timestamp())
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return None
+
+
 def _http_failure(error):
     # GitHub can signal throttling with 403 as well as 429. An ordinary
     # permission denial must not be retried as a download interruption.
     headers = {key.lower(): value.strip() for key, value in (error.headers or {}).items()}
     delay = headers.get("retry-after", "")
     exhausted = headers.get("x-ratelimit-remaining") == "0"
-    seconds = int(delay) if re.fullmatch(r"[0-9]{1,10}", delay) else None
-    limited = error.code == 403 and (exhausted or seconds is not None)
+    deadline = _retry_deadline(delay)
+    limited = error.code == 403 and (exhausted or deadline is not None)
     message = "GitHub release request failed (HTTP " + str(error.code) + ")"
     if not (limited or error.code in {408, 429} or 500 <= error.code <= 599):
         return ConfigError(message)
     failure = TransientReleaseError(message)
-    if seconds is not None:
-        failure.retry_at = int(time.time()) + seconds + 1
+    if deadline is not None:
+        failure.retry_at = max(0, deadline)
     reset = headers.get("x-ratelimit-reset", "")
     if exhausted and re.fullmatch(r"[0-9]{1,10}", reset):
         failure.retry_at = max(failure.retry_at, int(reset))

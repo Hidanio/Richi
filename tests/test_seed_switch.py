@@ -4,6 +4,8 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -85,6 +87,21 @@ class SeedSwitchTests(unittest.TestCase):
             self.assertEqual((self.bin / name).resolve(strict=True), self.target)
         self.assertIn(str(self.target.parent), self.cfg.read_text())
 
+    def test_separate_bin_mount_is_ineligible_before_starting_a_journal(self):
+        from types import SimpleNamespace
+        self.seed()
+        stat = Path.stat
+        def mounted(path, *args, **kwargs):
+            info = stat(path, *args, **kwargs)
+            if path == self.bin:
+                return SimpleNamespace(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+            return info
+        with patch.object(Path, "stat", mounted):
+            self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+            with self.assertRaisesRegex(ConfigError, "cross-device"):
+                self.plan()
+        self.assertFalse(installation.files_pending(self.ctx))
+
     def test_seed_and_original_pip_command_survive_a_runtime_patch(self):
         self.seed()
         console = self.console.stat().st_ino
@@ -119,6 +136,55 @@ class SeedSwitchTests(unittest.TestCase):
             files.recover(self.ctx)
         for op in operations:
             self.assertEqual(files.snapshot(op["path"]), op["before"])
+        self.commit()
+
+    def interrupt(self, action, destination):
+        # Hard exit skips finally blocks, leaving the actual staged bytes on disk.
+        script = """
+import json, os, sys
+from pathlib import Path
+action, destination, ctx, state, operations, launcher = json.load(sys.stdin)
+sys.path.insert(0, launcher)
+from richi_launcher import setup_files, installation
+original = os.replace
+def stop(source, path):
+    if str(path) == destination:
+        os._exit(73)
+    original(source, path)
+os.replace = stop
+installation._state = lambda _: state
+if action == "begin":
+    setup_files.begin(ctx, operations, generation="new")
+elif action == "recover":
+    setup_files.recover(ctx)
+else:
+    installation._remove_seed(ctx, state, {"prefix": ctx["original_prefix"], "version": "1.0.1",
+                                          "site": str(Path(state["seed_bootstrap"]).parent)})
+"""
+        args = [action, str(destination), self.ctx, self.state, self.plan() if action == "begin" else [],
+                str(Path(files.__file__).parent.parent)]
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script], input=json.dumps(args),
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 73, result.stderr)
+
+    def test_hard_exit_before_file_and_link_rename_allows_retry(self):
+        self.seed()
+        for destination in (self.site / "richi_bootstrap.py", self.bin / "python"):
+            self.interrupt("begin", destination)
+            with patch.object(installation, "_state", return_value=self.state):
+                files.recover(self.ctx)
+            self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+        files.begin(self.ctx, self.plan(), generation="new")
+        self.interrupt("recover", self.bin / "python")
+        with patch.object(installation, "_state", return_value=self.state):
+            files.recover(self.ctx)
+        self.commit()
+
+    def test_hard_exit_before_pruning_allows_retry(self):
+        self.seed()
+        self.interrupt("prune", self.anchor.parent / "richi/__main__.py")
+        record = dict(prefix=str(self.prefix), site=str(self.anchor.parent), version="1.0.1")
+        installation._remove_seed(self.ctx, self.state, record)
         self.commit()
 
     def test_unregistered_script_sharing_the_seed_excludes_it_from_migration(self):

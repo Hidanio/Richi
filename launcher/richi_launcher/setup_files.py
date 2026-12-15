@@ -54,7 +54,7 @@ def managed_file(path, data, *, expected, label):
     return change(path, file_value(data, before.get("mode", 0o600)), before=before)
 
 
-def replace(path, expected, value):
+def replace(path, expected, value, *, staging=None):
     path = safe_path(path)
     if snapshot(path) != expected:
         raise ConfigError("File changed during setup; preserved it: " + str(path))
@@ -64,12 +64,15 @@ def replace(path, expected, value):
     if value["kind"] == "absent":
         path.unlink()
     elif value["kind"] in {"file", "link"}:
-        temporary = path.parent / (".richi-" + uuid.uuid4().hex)
+        temporary = (staging or path.parent) / (".richi-" + uuid.uuid4().hex)
+        created = False
         try:
             if value["kind"] == "link":
                 temporary.symlink_to(value["target"])
+                created = True
             else:
                 with temporary.open("xb") as stream:
+                    created = True
                     os.fchmod(stream.fileno(), value["mode"])
                     stream.write(contents(value))
                     stream.flush()
@@ -77,14 +80,18 @@ def replace(path, expected, value):
             if snapshot(path) != expected:
                 raise ConfigError("File changed during setup; preserved it: " + str(path))
             os.replace(temporary, path)
+            created = False
         finally:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
     else:
         raise ConfigError("Cannot replace a directory with file contents")
     _sync(path.parent)
+    if staging and staging != path.parent:
+        _sync(staging)
 
 
-def _apply(op, forward):
+def _apply(op, forward, ctx):
     path = Path(op["path"])
     if "backup" in op:
         backup = safe_path(op["backup"])
@@ -115,7 +122,12 @@ def _apply(op, forward):
     before, after = (op["before"], op["after"]) if forward else (op["after"], op["before"])
     if snapshot(path) == after:
         return
-    replace(path, before, after)
+    staging = None
+    if op.get("seed_edit"):
+        staging = Path(ctx["original_prefix"])
+        if not path.is_relative_to(staging):
+            raise ConfigError("Seed edit outside the original environment")
+    replace(path, before, after, staging=staging)
 
 
 def recover(ctx):
@@ -140,7 +152,7 @@ def recover(ctx):
         # Reverse only operations which were applied. Untouched operations
         # already match their before-state and are idempotently skipped.
         for op in operations if committed else reversed(operations):
-            _apply(op, committed)
+            _apply(op, committed, ctx)
     except (ValueError, KeyError, TypeError) as exc:
         raise ConfigError("Cannot recover setup journal; preserved files: " + str(exc)) from exc
     journal.unlink()
@@ -168,7 +180,7 @@ def begin(ctx, operations, generation=None):
     installation._atomic_json(journal, transaction)
     try:
         for op in operations:
-            _apply(op, True)
+            _apply(op, True, ctx)
     except BaseException:
         recover(ctx)
         raise

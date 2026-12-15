@@ -208,7 +208,9 @@ class InstallationTests(unittest.TestCase):
         from richi_launcher import installation_files
         with self.transition():
             before = self.state()
-            for directory in (self.root / "versions", self.root / "leases", self.root):
+            leases = self.root / "leases"
+            original = set(leases.iterdir())
+            for directory in (self.root / "versions", leases, self.root):
                 def fail(path):
                     if Path(path) == directory:
                         raise OSError("directory sync failed")
@@ -217,6 +219,28 @@ class InstallationTests(unittest.TestCase):
                         self.apply("0.4.0")
                 self.assertEqual(self.state(), before)
                 self.assertEqual({p.name for p in (self.root / "versions").iterdir()}, set(before["generations"]))
+                self.assertEqual(set(leases.iterdir()), original)
+
+    def test_failed_registration_preserves_collisions_and_replaced_lease(self):
+        from richi_launcher import installation_files
+        leases = self.root / "leases"
+        leases.mkdir(parents=True)
+        existing = leases / "previous.lock"
+        existing.write_bytes(b"keep")
+        with self.assertRaises(FileExistsError):
+            installation._register_leases(self.ctx, ["new", "previous"])
+        self.assertEqual(list(leases.iterdir()), [existing])
+        self.assertEqual(existing.read_bytes(), b"keep")
+
+        def fail(path):
+            (leases / "new.lock").unlink()
+            (leases / "new.lock").write_bytes(b"other")
+            raise OSError("sync")
+        with patch.object(installation_files, "sync_directory", side_effect=fail):
+            with self.assertRaisesRegex(OSError, "sync"):
+                installation._register_leases(self.ctx, ["new", "backup"])
+        self.assertEqual((leases / "new.lock").read_bytes(), b"other")
+        self.assertFalse((leases / "backup.lock").exists())
 
     def test_refuses_shared_or_editable_environment_without_creating_state(self):
         extra = self.site / "unrelated-1.dist-info"
@@ -701,6 +725,40 @@ class InstallationTests(unittest.TestCase):
             installation._stage.assert_not_called()
             self.assertEqual(self.state(), before)
             self.assertFalse(auto.status()["auto_install"])
+            self.assertIsNone(auto.status()["quarantine"])
+
+    def test_revoke_while_staging_stops_before_backup_lookup(self):
+        from richi_launcher import releases, update_scheduler
+        with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):
+            before = self.state()
+            stage = installation._stage.side_effect
+            def revoke(*args, **kwargs):
+                record = stage(*args, **kwargs)
+                auto.disable()
+                return record
+            installation._stage.side_effect = revoke
+            self.assertEqual(auto.run()["status"], "cancelled")
+            releases.fetch_release.assert_called_once_with()
+            self.assertEqual(installation._stage.call_count, 1)
+            installation._run.assert_not_called()
+            self.assertEqual(self.state(), before)
+            self.assertIsNone(auto.status()["quarantine"])
+
+    def test_revoke_during_backup_lookup_stops_before_backup_download(self):
+        from richi_launcher import releases, update_scheduler
+        with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):
+            before = self.state()
+            fetch = releases.fetch_release.side_effect
+            def revoke(version=None):
+                if version:
+                    auto.disable()
+                return fetch(version)
+            releases.fetch_release.side_effect = revoke
+            self.assertEqual(auto.run()["status"], "cancelled")
+            self.assertEqual(releases.fetch_release.call_count, 2)
+            self.assertEqual(installation._stage.call_count, 1)
+            installation._run.assert_not_called()
+            self.assertEqual(self.state(), before)
             self.assertIsNone(auto.status()["quarantine"])
 
     def test_revoke_after_both_stages_blocks_real_pointer_commit(self):

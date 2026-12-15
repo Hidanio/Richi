@@ -439,9 +439,16 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_rate_limit_during_rollback_lookup_waits_for_the_later_deadline(self):
         auto_update.enable(900, auto_install=True)
-        for headers, minimum in (({"retry-after": "1200"}, 1200),
-                                 ({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(self.clock + 6000)}, None)):
-            reset = headers.get("X-RateLimit-Reset")
+        from email.utils import formatdate
+        for delay, reset in ((1200, 0), (0, 6000), (7200, 6000), (6000, 7200), ("date", 3600)):
+            headers = {}
+            if reset:
+                headers.update({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(self.clock + reset)})
+            if delay == "date":
+                delay = 8000
+                headers["Retry-After"] = formatdate(self.clock + delay, usegmt=True)
+            elif delay:
+                headers["retry-after"] = str(delay)
             with self.subTest(headers=headers), patch.object(releases, "build_opener") as opener, \
                     patch.object(releases.time, "time", return_value=self.clock):
                 url = releases._API + "tags/v0.1.0"
@@ -452,7 +459,7 @@ class AutoUpdateTests(unittest.TestCase):
                 result = auto_update.run()
                 self.assertEqual(result["status"], "download_failed")
                 self.assertIsNone(self.state()["quarantine"])
-                deadline = int(reset) if reset else self.clock + minimum
+                deadline = self.clock + max(reset, delay)
                 self.assertGreaterEqual(result["next_due"], deadline)
                 self.clock = deadline - 1
                 self.assertEqual(auto_update.run()["status"], "not_due")

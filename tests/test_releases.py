@@ -94,6 +94,16 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_retry_after_date_and_malformed_permission_denial(self):
+        from email.utils import formatdate
+        date = formatdate(2000000000, usegmt=True)
+        for code in (403, 429, 503):
+            error = HTTPError(releases._API, code, "busy", {"Retry-After": date}, io.BytesIO())
+            self.assertEqual(releases._http_failure(error).retry_at, 2000000000)
+        for delay in ("", "never", "1234567890123", "Fri, 32 Dec 2027 02:00:00 GMT"):
+            error = HTTPError(releases._API, 403, "denied", {"Retry-After": delay}, io.BytesIO())
+            self.assertIs(type(releases._http_failure(error)), ConfigError)
+
     def open_responses(self, mapping):
         def open_request(request, timeout):
             self.assertEqual(timeout, releases.REQUEST_TIMEOUT)

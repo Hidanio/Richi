@@ -101,10 +101,10 @@ def _state(ctx):
     return bootstrap.read_state(ctx) if (Path(ctx["root"]) / "state.json").exists() else _seed_state(ctx)
 
 
-def _atomic_write(path, content):
+def _atomic_write(path, content, *, staging=None):
     temporary = None
     try:
-        fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
+        fd, temporary = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(staging or path.parent))
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(content)
@@ -112,11 +112,10 @@ def _atomic_write(path, content):
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         temporary = None
-        directory = os.open(str(path.parent), os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        from .installation_files import sync_directory
+        sync_directory(path.parent)
+        if staging and staging != path.parent:
+            sync_directory(staging)
     finally:
         if temporary is not None:
             Path(temporary).unlink(missing_ok=True)
@@ -348,7 +347,9 @@ def _remove_seed(ctx, state, record):
             raise ConfigError("Refusing to prune linked seed code")
     package = site / "richi"
     package.mkdir(exist_ok=True)
-    _atomic_write(package / "__main__.py", "from richi_bootstrap import main\nraise SystemExit(main())\n")
+    # A kill before rename must not leave an unrecorded file inside the package.
+    _atomic_write(package / "__main__.py", "from richi_bootstrap import main\nraise SystemExit(main())\n",
+                  staging=prefix)
     for path in package.iterdir():
         if path.name == "__main__.py":
             continue
@@ -496,12 +497,27 @@ def _register_leases(ctx, candidates):
     leases.mkdir(parents=True, exist_ok=True, mode=0o700)
     if leases.resolve() != leases:
         raise ConfigError("Managed leases directory cannot contain symlinks")
-    for generation in candidates:
-        fd = os.open(str(leases / (generation + ".lock")), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-        os.close(fd)
     from .installation_files import sync_directory
-    sync_directory(leases)
-    sync_directory(leases.parent)
+    created = {}
+    try:
+        for generation in candidates:
+            path = leases / (generation + ".lock")
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+            created[path] = fd
+        sync_directory(leases)
+        sync_directory(leases.parent)
+    except BaseException:
+        # Publication has not started. Only retire names we still own.
+        for path, fd in created.items():
+            try:
+                if os.path.samestat(path.lstat(), os.fstat(fd)):
+                    path.unlink()
+            except OSError:
+                pass
+        raise
+    finally:
+        for fd in created.values():
+            os.close(fd)
 
 
 def apply_release(release, *, expected_generation=None, blocking=True,
@@ -567,7 +583,11 @@ def apply_release(release, *, expected_generation=None, blocking=True,
                 # A runtime-only update must preserve the existing rollback
                 # target. A new application release retains today's current one.
                 old = state["generations"][state["previous"]] if same else current
+                if before_apply is not None and not before_apply():
+                    return dict(_summary(ctx, state), status="cancelled")
                 fallback = runtime_transition.rollback_release(ctx, old)
+                if before_apply is not None and not before_apply():
+                    return dict(_summary(ctx, state), status="cancelled")
                 previous, backup = _prepare(ctx, fallback, candidates, interpreter)
                 if bootstrap.generation_schemas(old) != backup["database_schemas"]:
                     raise ConfigError("Rollback release schema support changed during Python migration")

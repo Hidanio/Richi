@@ -169,6 +169,11 @@ def _inputs(ctx, state):
         links[alias] = files.snapshot(alias)
         _check(links[alias]["kind"] == "absent", "custom python3.15")
     site = prefix / "lib/python3.15/site-packages"
+    # Same-filesystem renames are required even when bin or lib is mounted.
+    device = prefix.stat().st_dev
+    for directory in (prefix / "bin", prefix / "lib", site.parent, site, site / "richi"):
+        if directory.exists():
+            _check(directory.stat().st_dev == device, "cross-device Python switch")
     if state.get("managed_python"):
         _check(str(base) == state["managed_python"] and name == "python3.15", "unexpected managed interpreter")
         if site != anchor.parent:
@@ -215,6 +220,10 @@ def operations(ctx, state, interpreter, record):
             if path.name in {"python", "python3", "python3.15"}:
                 dest = str(interpreter) if path.name == "python" else "python"
                 changes.append(files.change(path, {"kind": "link", "target": dest}, before=snapshot))
+        # A legacy launcher can replay and clear the v1 journal. Keep even
+        # interrupted writes outside the strict bin and site allowlists.
+        for op in changes:
+            op["seed_edit"] = True
         return changes
     except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError, csv.Error) as exc:
         raise ConfigError("Cannot prepare the Python switch: " + str(exc)) from exc
