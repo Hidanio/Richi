@@ -93,6 +93,20 @@ class ReminderTests(unittest.TestCase):
         self.context.update(assignment="next", revision="next-1")
         self.assertEqual(self.send("stop"), "none")
 
+    def test_late_event_cannot_reset_another_projects_current_turn(self):
+        previous = self.context
+        self.send("prompt", turn="first", id="p1")
+        current = dict(previous, assignment="another", revision="r2")
+        self.context = current
+        self.send("prompt", turn="second", id="p2")
+        self.send("result", turn="second")
+        self.context = previous
+        self.send("stop", turn="first")
+        self.send("prompt", turn="first", id="p1")
+        self.send("ack", explicit=True)
+        self.context = current
+        self.assertEqual(self.send("stop", turn="second"), "continue")
+
     def test_taskless_put_in_another_project_cannot_dismiss_a_review(self):
         self.context["task_id"] = None
         self.send("result")
@@ -219,7 +233,18 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertEqual(self.hook(chat=chat, agent="local-client", payload=event)["action"], "none")
         self.assertEqual(self.hook("--event", "stop", chat=chat, agent="local-client")["action"], "continue")
 
-    def native(self, agent, event, **fields):
+    def test_claude_restores_a_silent_child_result_without_a_task(self):
+        self.cli("--chat", "claude:sample", "chat", "bind", "--current")
+        self.native("claude", "UserPromptSubmit", prompt_id="first")
+        self.native("claude", "SubagentStop", agent_id="a1", agent_type="reviewer", prompt_id="first",
+                    stop_hook_active=False)
+        self.assertEqual(self.native("claude", "Stop", stop_hook_active=False, prompt_id="first", mode="remind"), {})
+        restored = self.native("claude", "SessionStart", source="resume")
+        self.assertIn("handoff", restored["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.native("claude", "UserPromptSubmit", prompt_id="next"), {})
+        self.assertEqual(self.native("claude", "Stop", stop_hook_active=False, prompt_id="next"), {})
+
+    def native(self, agent, event, *, mode="once", **fields):
         payload = dict(fields)
         if agent == "antigravity":
             payload.update(hookEventName=event, conversationId="sample", cwd=self.cwd)
@@ -227,7 +252,7 @@ class HookIntegrationTests(unittest.TestCase):
             payload.update(hook_event_name=event, conversation_id="sample", workspace_roots=[self.cwd])
         else:
             payload.update(hook_event_name=event, session_id="sample", cwd=self.cwd)
-        result = subprocess.run([sys.executable, "-I", checkpoint_bridge.__file__, "--agent", agent, "--mode", "once"],
+        result = subprocess.run([sys.executable, "-I", checkpoint_bridge.__file__, "--agent", agent, "--mode", mode],
                                 env=self.env, input=json.dumps(payload), text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")

@@ -303,7 +303,7 @@ def _signal(agent, data, chat, name):
 
 
 def _native(agent, mode, name, signal, reply):
-    if agent == "claude" and name == "SessionStart":
+    if agent == "claude" and name == "SessionStart" and reply.get("in_project_rules") is True:
         # The existing managed Claude startup hook already injects project rules.
         return {}
     if signal.get("silent") or signal["event"] in ("ack", "cancel"):

@@ -72,6 +72,17 @@ def _respond(state, event, context, mode, now):
     """Decide once per outcome, even when a host replays a Stop or invents a fresh turn ID."""
     kind = event["event"]
     assignment = context["assignment"]
+    turn = event.get("turn")
+    if (kind not in ("start", "resume", "prompt") and turn and state.get("turn")
+            and turn != state["turn"]):
+        # A late callback from another generation must not close this one.
+        return "none"
+    key = event.get("id")
+    duplicate = key and key in state.get("seen", ())
+    if duplicate and (kind == "prompt" or assignment != state.get("assignment")):
+        return "none"
+    if kind == "ack" and assignment != state.get("assignment"):
+        return "none"
     if state.get("assignment") != assignment:
         # Assignment changes discard evidence, not chat-level replay and loop guards.
         guard = {k: state[k] for k in ("continued", "turn", "seen", "closed") if k in state}
@@ -81,13 +92,6 @@ def _respond(state, event, context, mode, now):
     if state.get("revision") != context["revision"]:
         state.update(revision=context["revision"], pending=False, notified=False, restore=False, deferred=False)
 
-    turn = event.get("turn")
-    if (kind not in ("start", "resume", "prompt") and turn and state.get("turn")
-            and turn != state["turn"]):
-        # A late callback from another generation must not close this one.
-        return "none"
-    key = event.get("id")
-    duplicate = key and key in state["seen"]
     if key and not duplicate:
         state["seen"] = state["seen"][-31:] + [key]
     if kind == "ack":
@@ -205,7 +209,8 @@ def run(conn, project, args, event, workspace, *, open_journal, skip_reason):
         key = _identity(workspace, name, chat)
         if not context:
             # Crossing a scenario or ambiguous assignment cancels a stale review.
-            _advance(key, {"event": "cancel"}, dict(assignment="paused", revision="paused"), args.mode)
+            _advance(key, {"event": "cancel", "turn": event.get("turn")},
+                     dict(assignment="paused", revision="paused"), args.mode)
             return quiet
         action = _advance(key, event, context, args.mode)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -217,7 +222,7 @@ def run(conn, project, args, event, workspace, *, open_journal, skip_reason):
         return quiet
     hint = checkpoint_context.hint(context, project)
     if action == "restore":
-        return {"action": "remind", "message": hint}
+        return {"action": "remind", "message": hint, "in_project_rules": bool(context["task_id"])}
     dismiss = "richi --project-path PATH checkpoint hook --agent " + name
     message = ("Check whether this result changes a decision or rules out an approach. "
                "Do not repeat the experiment. Respect read-only requests. " + hint +

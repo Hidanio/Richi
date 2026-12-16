@@ -38,10 +38,10 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.cli = process.start()
         self.addCleanup(process.stop)
 
-    def invoke(self, agent, data, *, mode="remind", action="remind"):
+    def invoke(self, agent, data, *, mode="remind", action="remind", in_rules=False):
         self.cli.reset_mock()
         self.cli.return_value = subprocess.CompletedProcess([], 0, json.dumps(
-            {"action": action, "message": "Hint"}).encode())
+            {"action": action, "message": "Hint", "in_project_rules": in_rules}).encode())
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         return bridge.run(["--agent", agent, "--mode", mode], io.BytesIO(raw))
 
@@ -117,9 +117,11 @@ class CheckpointBridgeTests(unittest.TestCase):
             for name, event in (("SessionStart", "compact"), ("UserPromptSubmit", "prompt")):
                 data = payload(agent, name, source="compact", prompt="test_secret", turn_id="turn1", prompt_id="p1")
                 expected = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": "Hint"}}
-                self.assertEqual(self.invoke(agent, data), {} if (agent, name) == ("claude", "SessionStart") else expected)
+                answer = self.invoke(agent, data, in_rules=True)
+                self.assertEqual(answer, {} if (agent, name) == ("claude", "SessionStart") else expected)
                 self.assertIn("turn", self.signal(event))
-            self.invoke(agent, payload(agent, "SessionStart", source="resume"))
+            answer = self.invoke(agent, payload(agent, "SessionStart", source="resume"))
+            self.assertIn("hookSpecificOutput", answer)
             self.signal("resume")
             self.assertEqual(self.invoke(agent, payload(agent, "Interrupt"), mode="once", action="continue"), {})
             self.signal("cancel")
