@@ -73,12 +73,13 @@ def _respond(state, event, context, mode, now):
     kind = event["event"]
     assignment = context["assignment"]
     if state.get("assignment") != assignment:
-        # Keep the independent loop guard across switches, never the previous pending outcome.
-        last = state.get("continued")
+        # Assignment changes discard evidence, not chat-level replay and loop guards.
+        guard = {k: state[k] for k in ("continued", "turn", "seen", "closed") if k in state}
         state.clear()
-        state.update(assignment=assignment, continued=last, seen=[])
+        state.update(assignment=assignment, **guard)
+        state.setdefault("seen", [])
     if state.get("revision") != context["revision"]:
-        state.update(revision=context["revision"], pending=False, notified=False, restore=False, interrupted=False)
+        state.update(revision=context["revision"], pending=False, notified=False, restore=False, deferred=False)
 
     turn = event.get("turn")
     if (kind not in ("start", "resume", "prompt") and turn and state.get("turn")
@@ -92,33 +93,37 @@ def _respond(state, event, context, mode, now):
     if kind == "ack":
         # A command that looked like a put could be a replay or for another
         # task. Only the journal revision above proves a change to this task.
-        if not duplicate and (event.get("explicit") or not context["task_id"]):
-            state.update(pending=False, notified=False, restore=False, interrupted=False)
+        if event.get("explicit"):
+            state.update(pending=False, notified=False, restore=False, deferred=False)
         return "none"
     if kind == "cancel":
-        if not duplicate:
-            state.update(closed=True, interrupted=state["pending"])
+        if not duplicate and not state.get("closed"):
+            state.update(closed=True, restore=state["pending"] or state["restore"],
+                         pending=False, notified=False)
         return "none"
     if kind == "stop":
         if duplicate or state.get("closed"):
             return "none"
         state["closed"] = True
         pending = state["pending"]
+        deferred = pending and not state["notified"]
         state.update(pending=False, notified=False)
         if (mode == "once" and pending and not event.get("continuing") and not event.get("silent")
                 and (state.get("continued") is None or now - state["continued"] >= COOLDOWN)):
             state["continued"] = now
+            state["restore"] = False
             return "continue"
+        # A silent child event must reach the parent even in reminder-only mode.
+        if deferred:
+            state["deferred"] = True
         return "none"
 
-    if kind == "resume" and not duplicate:
-        state.update(closed=False, turn=turn)
-    if kind == "prompt" and not duplicate:
-        if event.get("turn") and event["turn"] == state.get("turn"):
+    if kind in ("start", "resume", "prompt") and not duplicate:
+        if kind == "prompt" and turn and turn == state.get("turn"):
             return "none"
-        state.update(closed=False, turn=event.get("turn"))
-        # Results from an interrupted turn are context, never a new reason to extend a turn.
-        if state.pop("interrupted", False) or state["pending"]:
+        state.update(closed=False, turn=turn)
+        # Reopening an interrupted session can restore context, never extend the next turn.
+        if state["pending"]:
             state.update(pending=False, notified=False, restore=True)
     if kind in ("start", "resume", "compact", "prompt") and not duplicate:
         if (context["task_id"] and (kind in ("resume", "compact") or
@@ -126,10 +131,12 @@ def _respond(state, event, context, mode, now):
             state["restore"] = True
     if kind in ("result", "failure") and not duplicate and not state.get("closed"):
         state["pending"] = True
+        if turn:
+            state["turn"] = turn
     if event.get("silent"):
         return "none"
-    if state["pending"] and not state["notified"]:
-        state.update(notified=True, restore=False, recalled=context["revision"])
+    if state.pop("deferred", False) or (state["pending"] and not state["notified"]):
+        state.update(notified=state["pending"], restore=False, recalled=context["revision"])
         return "remind"
     if state["restore"]:
         state.update(restore=False, recalled=context["revision"])
@@ -175,37 +182,50 @@ def _check_reference(conn, project, context, args, open_journal, skip_reason):
 def run(conn, project, args, event, workspace, *, open_journal, skip_reason):
     chat = os.environ.get("RICHI_CHAT_ID")
     quiet = {"action": "none"}
+    explicit = event and event.get("explicit")
+    if explicit and (not chat or not project):
+        raise MemoryError("Use a bound chat and global --project-path PATH to dismiss a review")
     if not event or not chat or not project or os.environ.get("RICHI_CHECKPOINT_HOOKS") == "off":
         return quiet
     settings = agents.read_settings()
     known = agents.registry(entries=settings.entries)
     name = args.agent or agents.detect(entries=settings.entries)
-    if name not in {a.id for a in known}:
-        return quiet
     prefix, sep, _ = chat.partition(":")
-    if sep and any(a.id == prefix for a in known) and name != prefix:
+    ids = {a.id for a in known}
+    if name not in ids or (sep and prefix in ids and name != prefix):
+        if explicit:
+            raise MemoryError("Specify the registered --agent for this chat")
         return quiet
     context = checkpoint_context.inspect(conn, project, chat)
-    if not context:
-        return quiet
-    _check_reference(conn, project, context, args, open_journal, skip_reason)
+    if explicit:
+        if not context:
+            raise MemoryError("Cannot confirm the active checkpoint context")
+        _check_reference(conn, project, context, args, open_journal, skip_reason)
     try:
-        action = _advance(_identity(workspace, name, chat), event, context, args.mode)
+        key = _identity(workspace, name, chat)
+        if not context:
+            # Crossing a scenario or ambiguous assignment cancels a stale review.
+            _advance(key, {"event": "cancel"}, dict(assignment="paused", revision="paused"), args.mode)
+            return quiet
+        action = _advance(key, event, context, args.mode)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         # A full disk, locked cache or unsupported client cannot block the host.
+        if explicit:
+            raise MemoryError("The checkpoint reminder cache is unavailable")
         return quiet
     if action == "none":
         return quiet
     hint = checkpoint_context.hint(context, project)
     if action == "restore":
         return {"action": "remind", "message": hint}
+    dismiss = "richi --project-path PATH checkpoint hook --agent " + name
     message = ("Check whether this result changes a decision or rules out an approach. "
                "Do not repeat the experiment. Respect read-only requests. " + hint +
-               " To dismiss this review in this project, use checkpoint hook --covered ID "
-               "for a current point or checkpoint hook --skip REASON if nothing changed.")
+               " If nothing changed, use " + dismiss + " --skip REASON.")
+    if context["task_id"]:
+        message += " For a current point use " + dismiss + " --covered ID."
     if action == "continue":
         message = ("One checkpoint review before finishing. " + message +
-                   " Save a new finding only with permission, cite a current checkpoint, or explain briefly "
-                   "why no checkpoint is needed. If no task is selected, leave a short handoff in your reply. "
+                   " Save only with permission, cite an existing decision or explain the skip briefly. "
                    "Do not start more work.")
     return {"action": action, "message": message}

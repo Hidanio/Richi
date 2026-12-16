@@ -121,7 +121,14 @@ def plan(ctx, args, current, *, files):
         if args.status:
             return dict(result, status="not_configured"), []
         raise ConfigError("Connect this agent first with richi setup --agent " + agent + " --yes")
-    profile, _, _ = agent_adapters.get(agent).paths(current)
+    adapter = agent_adapters.get(agent)
+    if agent == "codex" and (requested == "off" or args.status):
+        # Even shadowed instructions must not prevent disabling an installed hook.
+        profile = files.safe_path(adapter.profile_dir() / "hooks.json").parent
+        if Path(current["instructions"]).parent != profile:
+            raise ConfigError("Setup belongs to another CODEX_HOME; use its original profile")
+    else:
+        profile, _, _ = adapter.paths(current)
     settings = profile / ("settings.json" if agent == "claude" else "hooks.json")
     script = profile / "richi" / SCRIPT
     python = Path(ctx["original_prefix"]) / "bin/python"

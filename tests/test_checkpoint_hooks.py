@@ -58,6 +58,47 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(self.send("prompt"), "restore")
         self.assertEqual(self.send("stop"), "none")
 
+    def test_cancelled_resume_and_uninterrupted_compaction(self):
+        for kind in ("cancel", "resume"):
+            self.send("prompt")
+            self.send("result")
+            self.send(kind)
+            self.assertEqual(self.send("resume"), "restore")
+            self.assertEqual(self.send("stop"), "none")
+        self.send("prompt")
+        self.send("result")
+        self.assertEqual(self.send("compact"), "restore")
+        self.assertEqual(self.send("stop"), "continue")
+
+    def test_silent_child_reaches_parent_without_continuation(self):
+        self.send("prompt")
+        self.send("result", silent=True)
+        self.assertEqual(self.send("stop", mode="remind"), "none")
+        self.assertEqual(self.send("prompt", silent=True), "none")
+        self.assertEqual(self.send("tick"), "remind")
+        self.assertEqual(self.send("tick"), "none")
+        self.assertEqual(self.send("stop"), "none")
+
+    def test_turn_can_start_before_binding_and_replay_cannot_change_assignment(self):
+        self.assertEqual(self.send("failure", id="tool", turn="t"), "remind")
+        self.assertEqual(self.send("stop", turn="old"), "none")
+        self.assertTrue(self.state["pending"])
+        self.context.update(assignment="next", revision="next-1")
+        self.assertEqual(self.send("failure", id="tool", turn="t"), "none")
+        self.assertEqual(self.send("stop", turn="t"), "none")
+        self.send("prompt", turn="new")
+        self.send("result", turn="new")
+        self.context.update(assignment="paused", revision="paused")
+        self.send("cancel")
+        self.context.update(assignment="next", revision="next-1")
+        self.assertEqual(self.send("stop"), "none")
+
+    def test_taskless_put_in_another_project_cannot_dismiss_a_review(self):
+        self.context["task_id"] = None
+        self.send("result")
+        self.send("ack")
+        self.assertEqual(self.send("stop"), "continue")
+
     def test_continuation_can_only_follow_a_pending_result(self):
         for terminal in ("ack", "cancel", "remind", "continuing", "put", "reclaim"):
             with self.subTest(terminal=terminal):
@@ -152,6 +193,9 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertEqual(self.hook("--event", "prompt")["action"], "none")
         message = self.hook("--event", "result")["message"]
         self.assertIn("Do not guess", message)
+        self.assertNotIn("--covered", message)
+        self.assertIn("--project-path", message)
+        self.cli("--chat", "sample", "checkpoint", "hook", "--agent", "codex", "--skip", "routine", ok=False)
         self.hook("--skip", "No change to the result")
         self.assertEqual(self.hook("--event", "stop")["action"], "none")
         self.env["RICHI_CHECKPOINT_HOOKS"] = "off"

@@ -356,7 +356,9 @@ richi setup --agent codex --checkpoint-hooks off --yes
 Use the first two commands for reminders only. The third inspects the installed
 mode. The fourth allows one extra review before the agent finishes a turn,
 which can cost another model call. The last removes the managed hooks for
-that agent. Do this before uninstalling Richi or returning to a launcher
+that agent. A brief reminder remains in project rules for an active assignment.
+Set `RICHI_CHECKPOINT_HOOKS=off` to silence that too.
+Remove hooks before uninstalling Richi or returning to a launcher
 without the option. Repeat the chosen mode after upgrading to refresh the
 bridge and its event list. Ordinary setup leaves this choice alone.
 

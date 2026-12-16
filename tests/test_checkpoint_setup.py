@@ -236,6 +236,8 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertTrue(Path(result["script"]).exists())
         with patch.dict("os.environ", {"CODEX_HOME": str(Path(result["settings"]).parent)}):
             Path(base["instructions"]).write_text("edited")
+            Path(base["instructions"]).with_name("AGENTS.override.md").write_text("Another profile rule")
+            self.assertEqual(self.hooks("codex", action="--status")["status"], "configured")
             with self.assertRaises(ConfigError):
                 self.hooks("codex", "once")
             self.hooks("codex", "off")

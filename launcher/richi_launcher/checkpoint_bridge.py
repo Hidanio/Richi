@@ -246,11 +246,12 @@ def _signal(agent, data, chat, name):
         if name not in ("SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "Interrupt", "SubagentStop") and not (
                 agent == "claude" and name == "PostToolUseFailure"):
             return
-        turn = data.get("turn_id") if agent == "codex" else None
+        turn = data.get("turn_id" if agent == "codex" else "prompt_id")
     identity = None
     silent = continuing = False
     if name in ("SessionStart", "sessionStart"):
-        event = "resume" if data.get("source") in ("resume", "compact") else "start"
+        source = data.get("source")
+        event = source if source in ("resume", "compact") else "start"
     elif name in ("UserPromptSubmit", "beforeSubmitPrompt"):
         event = "prompt"
         silent = agent == "cursor"
@@ -273,6 +274,9 @@ def _signal(agent, data, chat, name):
             count = data.get("loop_count")
             if data.get("status") not in ("completed", "error") or type(count) is not int or count != 0:
                 return
+        elif agent == "claude" and not data.get("agent_type"):
+            # Claude's internal prompt suggestions can also emit SubagentStop.
+            return
         elif not _technical(identity) or data.get("stop_hook_active") is not False:
             return
         event = "failure" if data.get("status") == "error" else "result"
@@ -299,6 +303,9 @@ def _signal(agent, data, chat, name):
 
 
 def _native(agent, mode, name, signal, reply):
+    if agent == "claude" and name == "SessionStart":
+        # The existing managed Claude startup hook already injects project rules.
+        return {}
     if signal.get("silent") or signal["event"] in ("ack", "cancel"):
         return {}
     action, message = reply.get("action"), reply.get("message")

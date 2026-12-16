@@ -98,7 +98,8 @@ def hint(context, project):
     task = context["task_id"]
     if task is None:
         return ("If a decision, failed experiment or pause needs a checkpoint, confirm the project and existing "
-                "task first. Do not guess or create a task. Use checkpoint put only when authorized. Skip routine edits.")
+                "task first. Do not guess or create a task. Use checkpoint put only when authorized. "
+                "Without a task, leave a short handoff in your reply when useful. Skip routine edits.")
     # Only simple identifiers belong in a runnable example in agent context.
     command = "checkpoint list"
     if all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}", value) for value in (task, project)):

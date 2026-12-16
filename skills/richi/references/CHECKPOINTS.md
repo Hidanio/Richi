@@ -13,7 +13,7 @@ before switching runtimes.
 
 ## Ordinary chat events
 
-After [setup](../../../docs/SETUP.md), use a bound chat in one registered
+After setup (see `richi help setup`), use a bound chat in one registered
 project. With a single active assignment, read `checkpoint_reminder` in
 project rules and check the suggested journal before retrying work.
 A running scenario, several assignments or an uncertain claim suppress the

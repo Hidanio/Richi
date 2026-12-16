@@ -114,11 +114,13 @@ class CheckpointBridgeTests(unittest.TestCase):
 
     def test_codex_and_claude_restore_and_interrupt(self):
         for agent in ("codex", "claude"):
-            for name, event in (("SessionStart", "resume"), ("UserPromptSubmit", "prompt")):
-                data = payload(agent, name, source="compact", prompt="test_secret", turn_id="turn1")
-                self.assertEqual(self.invoke(agent, data), {
-                    "hookSpecificOutput": {"hookEventName": name, "additionalContext": "Hint"}})
-                self.assertEqual("turn" in self.signal(event), agent == "codex")
+            for name, event in (("SessionStart", "compact"), ("UserPromptSubmit", "prompt")):
+                data = payload(agent, name, source="compact", prompt="test_secret", turn_id="turn1", prompt_id="p1")
+                expected = {"hookSpecificOutput": {"hookEventName": name, "additionalContext": "Hint"}}
+                self.assertEqual(self.invoke(agent, data), {} if (agent, name) == ("claude", "SessionStart") else expected)
+                self.assertIn("turn", self.signal(event))
+            self.invoke(agent, payload(agent, "SessionStart", source="resume"))
+            self.signal("resume")
             self.assertEqual(self.invoke(agent, payload(agent, "Interrupt"), mode="once", action="continue"), {})
             self.signal("cancel")
 
@@ -166,6 +168,8 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.signal("failure")
         self.ignored("claude", dict(data, is_interrupt=True))
         child = payload("claude", "SubagentStop", agent_id="a1", agent_type="reviewer", stop_hook_active=False)
+        for internal in ("", None):
+            self.ignored("claude", dict(child, agent_type=internal))
         self.assertEqual(self.invoke("claude", child), {})
         event = self.signal("result")
         self.assertTrue(event["silent"])
