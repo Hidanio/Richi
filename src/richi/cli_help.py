@@ -210,6 +210,8 @@ agent chats:
   RICHI_CHAT_ID     stable chat identity for workspace binding; Claude Code
                     setup provides it through its SessionStart hook, and
                     CLAUDECODE=1 marks its shells
+  RICHI_CHECKPOINT_HOOKS
+                    set to off to silence checkpoint hooks and rules hints
   CODEX_THREAD_ID   chat identity supplied by Codex
   ANTIGRAVITY_CONVERSATION_ID
                     chat identity supplied by Antigravity (used as

@@ -267,7 +267,8 @@ def add_checkpoint_commands(commands, bounded):
     hook.add_argument("--mode", choices=("remind", "once"), default="remind",
                       help="Remind only, or allow one final review after a result (default: %(default)s)")
     event = hook.add_mutually_exclusive_group()
-    event.add_argument("--event", choices=EVENTS, help="Event name instead of a normalized JSON object on stdin")
+    event.add_argument("--event", choices=EVENTS, metavar="EVENT",
+                       help="Event instead of JSON on stdin. Choose from %(choices)s.")
     event.add_argument("--skip", metavar="REASON", help="Acknowledge this outcome without recording a checkpoint")
     event.add_argument("--covered", metavar="ID", help="Acknowledge an existing current checkpoint for the assignment")
     listing = actions.add_parser("list", help="Read the current checkpoint for each topic, newest first")
