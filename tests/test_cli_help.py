@@ -1131,12 +1131,10 @@ class LauncherHelpTests(unittest.TestCase):
             if file == "/dev/tty":
                 raise OSError(6, "Device not configured")
             return opened(file, *args, **kwargs)
-        record = {"skill": "skill", "skill_target": "/synthetic/skill", "instructions": "instructions",
-                  "command": "richi", "profiles": []}
-        change = {"path": "/synthetic/AGENTS.md", "before": None, "after": "text"}
+        preview = {"status": "planned", "changes": ["/synthetic/AGENTS.md"], "checkpoint_hooks": "remind"}
         with mock.patch("builtins.open", no_terminal), \
                 mock.patch("richi_launcher.installation._context", return_value={"root": str(self.root)}), \
-                mock.patch.object(agent_setup, "plan", return_value=(record, [change])), \
+                mock.patch.object(agent_setup, "_setup_plan", return_value=(preview, [])), \
                 mock.patch.object(agent_setup, "_records", return_value={}):
             for argv, target in ((["setup"], "richi help setup"), (["agents"], "richi help agents")):
                 with self.subTest(argv=argv):

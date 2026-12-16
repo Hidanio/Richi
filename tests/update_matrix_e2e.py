@@ -317,6 +317,9 @@ class Home:
         """Connect additional agents once the active release supports them."""
         new = [agent for agent in self.offered_agents() if agent not in self.agents]
         for agent in new:
+            if agent == "claude":
+                # Only a fresh connection made by a hook-aware launcher enables reminders.
+                self.claude_reminders = "--checkpoint-hooks" in self.cli("setup", "--help").stdout
             self.cli("setup", "--agent", agent, "--yes", "--no-path")
             self.agents.append(agent)
         return bool(new)
@@ -378,12 +381,18 @@ class Home:
 
     def verify_claude_hook(self):
         starts = json.loads((self.profile / "settings.json").read_text())["hooks"]["SessionStart"]
-        assert FOREIGN_HOOK in starts and len(starts) == 2, starts
-        command = [item for item in starts if item != FOREIGN_HOOK][0]["hooks"][0]["command"]
+        assert starts.count(FOREIGN_HOOK) == 1, starts
+        commands = [shlex.split(item["hooks"][0]["command"]) for item in starts if item != FOREIGN_HOOK]
+        if self.claude_reminders:
+            bridge = [str(self.python), "-I", str(self.profile / "richi/checkpoint_bridge.py"),
+                      "--agent", "claude", "--mode", "remind"]
+            assert bridge in commands, starts
+            commands.remove(bridge)
+        command, = commands
         env_file = self.root / "claude-env"
         if env_file.exists():
             env_file.unlink()
-        run(shlex.split(command), dict(self.env, CLAUDE_ENV_FILE=str(env_file)),
+        run(command, dict(self.env, CLAUDE_ENV_FILE=str(env_file)),
             stdin=json.dumps({"hook_event_name": "SessionStart", "session_id": "matrix-session"}))
         assert env_file.read_text() == "export RICHI_CHAT_ID=claude:matrix-session\n", env_file.read_text()
 

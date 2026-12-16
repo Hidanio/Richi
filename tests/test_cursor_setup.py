@@ -64,7 +64,11 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         configuration = json.loads(self.settings.read_text())
         self.assertEqual(configuration["version"], 1)
         self.assertEqual(configuration["custom"], "kept")
-        self.assertEqual(configuration["hooks"]["stop"], stop)
+        personal, checkpoint = configuration["hooks"]["stop"]
+        self.assertEqual(personal, stop[0])
+        self.assertEqual(shlex.split(checkpoint["command"]),
+                         [str(self.prefix / "bin/python"), "-I", str(self.profile / "richi/checkpoint_bridge.py"),
+                          "--agent", "cursor", "--mode", "remind"])
         existing, installed = configuration["hooks"]["sessionStart"]
         self.assertEqual(existing, user_start)
         self.assertEqual(shlex.split(installed["command"]), [str(self.prefix / "bin/python"), "-I", str(self.script)])

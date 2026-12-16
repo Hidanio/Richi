@@ -1,4 +1,4 @@
-"""Opt-in checkpoint hooks, separate from ordinary agent setup and release activation."""
+"""Plan checkpoint hooks in the same file transaction as the agent connection."""
 
 import json
 from pathlib import Path
@@ -113,16 +113,18 @@ def _encoded(data):
     return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
 
 
-def plan(ctx, args, current, *, files):
-    """Plan a separate transaction, leaving the frozen setup manifest intact."""
-    agent, requested = args.agent, args.checkpoint_hooks
-    result = {"agent": agent, "scope": "user", "mode": "off", "requested_mode": requested, "changes": []}
-    if not current:
-        if args.status:
-            return dict(result, status="not_configured"), []
-        raise ConfigError("Connect this agent first with richi setup --agent " + agent + " --yes")
+def plan(ctx, agent, current, operations, *, files, requested=None, status=False):
+    """Keep hook ownership separate from the rollback-compatible agent manifest."""
+    if agent not in EVENTS:
+        if requested and requested != "off":
+            raise ConfigError("Checkpoint hooks are unavailable for " + agent)
+        return {}, operations
+    result = {"agent": agent, "scope": "user", "mode": "off", "checkpoint_hooks": "off",
+              "requested_mode": "off", "events": [], "changes": []}
+    if not current and status:
+        return dict(result, status="not_configured"), operations
     adapter = agent_adapters.get(agent)
-    if agent == "codex" and (requested == "off" or args.status):
+    if current and agent == "codex" and (requested == "off" or status):
         # Even shadowed instructions must not prevent disabling an installed hook.
         profile = files.safe_path(adapter.profile_dir() / "hooks.json").parent
         if Path(current["instructions"]).parent != profile:
@@ -135,7 +137,18 @@ def plan(ctx, args, current, *, files):
     root = Path(ctx["root"])
     receipt = root / ("checkpoint-hooks-" + agent + ".json")
     ownership = files.snapshot(receipt)
-    before = files.snapshot(settings)
+    if ownership["kind"] == "absent":
+        # No receipt means disabled for existing connections, including legacy
+        # installs. Never touch unrelated hook files while connecting with off.
+        if status or requested == "off" or (current and not requested):
+            return dict(result, status="disabled" if status else "planned"), operations
+    elif not current:
+        raise ConfigError("Checkpoint hooks already exist for an unregistered agent: " + agent)
+
+    # Claude and Cursor already staged their session starter in this file.
+    # Merge into that version, keeping the original snapshot for rollback.
+    staged = next((op for op in operations if op["path"] == str(settings)), None)
+    before = staged["after"] if staged else files.snapshot(settings)
     try:
         record = {} if ownership["kind"] == "absent" else _object(files.contents(ownership))
         raw = b"{}" if before["kind"] == "absent" else files.contents(before)
@@ -158,7 +171,7 @@ def plan(ctx, args, current, *, files):
         mode = record.get("mode", "off")
         created = record.get("created_settings", before["kind"] == "absent")
         old = _entries(agent, python, script, mode, events)
-        target = mode if args.status else requested
+        target = mode if status else requested or (mode if current else "remind")
         new = _entries(agent, python, script, target, EVENTS[agent])
         # Empty lists and an empty hooks object can belong to the user.
         hooks = data.get("hooks")
@@ -191,14 +204,16 @@ def plan(ctx, args, current, *, files):
                                            "events": list(new), "script_sha256": files.digest(bridge)}))
     else:
         script_op["after"] = {"kind": "absent"}
-    settings_op = files.change(settings, after, before=before)
-    ops = [script_op, settings_op] if new else [settings_op, script_op]
+    settings_op = files.change(settings, after, before=staged["before"] if staged else before)
+    ops = [op for op in operations if op is not staged]
+    ops.extend([script_op, settings_op] if new else [settings_op, script_op])
     ops.append(files.change(receipt, owner, before=ownership))
     changes = [op["path"] for op in ops if op["before"] != op["after"]]
-    result.update(mode=mode, settings=str(settings), script=str(script), changes=changes,
-                  events=list(old if args.status else new), backups=str(root / "setup-backups"))
-    if args.status:
-        return dict(result, status="configured" if old else "disabled"), []
+    result.update(mode=mode, checkpoint_hooks=target, requested_mode=target,
+                  settings=str(settings), script=str(script), changes=changes,
+                  events=list(old if status else new), backups=str(root / "setup-backups"))
+    if status:
+        return dict(result, status="configured" if old else "disabled"), ops
     result["next_step"] = ("Review and trust the hooks in /hooks or Settings > Hooks before starting a new chat."
                            if agent == "codex" and new else "Start a new chat to pick up the configuration.")
     return dict(result, status="planned"), ops

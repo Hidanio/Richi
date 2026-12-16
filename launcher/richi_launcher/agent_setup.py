@@ -1162,8 +1162,8 @@ def setup_parser():
     parser.add_argument("--agent", choices=tuple(agent_adapters.AGENTS), default="codex",
                         help="Agent to connect (default: %(default)s)")
     parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
-                        help="After connecting the agent, manage its checkpoint reminders separately. "
-                             "Use remind for hints, once for up to one continuation, or off to remove them.")
+                        help="Use remind for hints (new connections), once for up to one extra review, "
+                             "or off to disable. Omit to keep the current mode.")
     parser.add_argument("--replace-skill", action="store_true", help="Back up an existing skill outside skill discovery before replacing its directory or link")
     parser.add_argument("--no-path", action="store_true", help="Do not add PATH instructions to shell profiles on first setup")
     return document(parser, "Connect this installation to an AI agent.", """
@@ -1172,28 +1172,31 @@ def setup_parser():
         are preserved and changed files are backed up. Without --yes an
         interactive terminal asks for confirmation; preview with --dry-run first.
         Setup is installation-wide: workspace and storage options are rejected.
-        Checkpoint hooks are opt-in. Run setup for your agent first. Preview
-        hooks with --dry-run, inspect them with --status or apply with --yes.""",
+        First setup enables checkpoint reminders for supported agents. Repeat
+        setup keeps the current mode. Older connections without hooks stay off.
+        Use --status to check the mode. In Codex, review trust in /hooks.""",
                     examples=(("Preview, then apply for Codex", ("richi setup --dry-run", "richi setup --yes")),
                               ("Connect Claude Code", "richi setup --agent claude --yes"),
                               ("Connect Cursor", "richi setup --agent cursor --yes"),
                               ("Connect Antigravity", "richi setup --agent antigravity --yes"),
                               ("Is the integration intact?", "richi setup --status --agent claude"),
-                              ("Preview checkpoint reminders", "richi setup --agent codex --checkpoint-hooks remind --dry-run")),
+                              ("Connect without checkpoint hooks", "richi setup --agent codex --checkpoint-hooks off --yes"),
+                              ("Allow a final review", "richi setup --agent claude --checkpoint-hooks once --dry-run")),
                     see=("agents", "start"), guide="docs/SETUP.md")
 
 
 def _setup_plan(ctx, args):
-    if args.checkpoint_hooks:
-        from . import checkpoint_setup
-        current = _load(ctx, args.agent)
-        if current and args.checkpoint_hooks != "off" and not args.status:
-            if _status(ctx, args.agent, current, False)["status"] != "configured":
-                raise ConfigError("Repair the agent setup before enabling checkpoint hooks")
-        return checkpoint_setup.plan(ctx, args, current, files=files)
+    from . import checkpoint_setup
+    current = _load(ctx, args.agent)
+    if args.status or (current and args.checkpoint_hooks == "off" and args.agent in checkpoint_setup.EVENTS
+                       and not (args.no_path or args.replace_skill)):
+        # Removal must work even when unrelated agent instructions need repair.
+        return checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
+                                     requested=args.checkpoint_hooks, status=args.status)
     record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
+    hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, ops, files=files, requested=args.checkpoint_hooks)
     changed = [op["path"] for op in ops if op["before"] != op["after"]]
-    result = {"status": "planned", "agent": args.agent, "scope": "user",
+    result = {**hooks, "status": "planned", "agent": args.agent, "scope": "user",
               "changes": changed, "skill": record["skill"], "skill_link": _link_target(record),
               "skill_mode": _mode(record),
               "instructions": record["instructions"],
@@ -1201,6 +1204,8 @@ def _setup_plan(ctx, args):
               "skill_backups": [op["backup"] for op in ops if "backup" in op],
               "next_step": "Open a new " + agent_adapters.get(args.agent).LABEL + " chat and choose its workspace. Open a new terminal for PATH changes.",
               "path_configured": bool(record["profiles"])}
+    if args.agent == "codex" and hooks.get("checkpoint_hooks") in ("remind", "once"):
+        result["next_step"] = hooks["next_step"] + " " + result["next_step"]
     return result, ops
 
 
@@ -1210,11 +1215,15 @@ def _status(ctx, agent, record, pending):
     if record is None:
         return {"status": "not_configured"}
     # Replanning also detects shadowed/edited instructions and broken links.
+    from . import checkpoint_setup
     _, operations = plan(ctx, agent=agent, inspect_only=True)
+    hooks, operations = checkpoint_setup.plan(ctx, agent, record, operations, files=files, status=True)
     drift = [op["path"] for op in operations if op["before"] != op["after"]]
     result = dict(record, status="repair_required" if drift else "configured", changes=drift,
                   pending_recovery=False, skill_mode=_mode(record),
                   skill_link=_link_target(record))
+    if hooks:
+        result["checkpoint_hooks"] = hooks["checkpoint_hooks"]
     if record.get("dev_source"):
         try:
             dev_skill(record["dev_source"], Path(record["skill"]).name)
@@ -1253,12 +1262,6 @@ def _preview(ctx, inspect, *args):
 def command(argv):
     from . import installation
     args = setup_parser().parse_args(argv)
-    if args.checkpoint_hooks:
-        from .cli import usage
-        if args.no_path or args.replace_skill:
-            raise usage("Use --no-path and --replace-skill only during ordinary setup.", "richi help setup")
-        if not (args.status or args.dry_run or args.yes):
-            raise usage("Use --checkpoint-hooks with --status, --dry-run or --yes.", "richi help setup")
     ctx = installation._context()
     if args.status or args.dry_run:
         return _preview(ctx, _inspect, args)
@@ -1273,25 +1276,43 @@ def command(argv):
                 # The plan is shown to someone who can answer; without a
                 # terminal stderr holds only the error object.
                 print(json.dumps(result, indent=2), file=sys.stderr)
-                terminal.write("Connect Richi to " + args.agent + " for this user? [y/N] ")
+                question = "Connect Richi to " + args.agent + " for this user? [y/N] "
+                choose = "checkpoint_hooks" in result and args.checkpoint_hooks is None
+                if choose:
+                    terminal.write("Checkpoint hooks: " + result["checkpoint_hooks"] +
+                                   ". Type remind, once (extra model call) or off to select another mode.\n")
+                terminal.write(question)
                 terminal.flush()
-                accepted = terminal.readline().strip().lower() in {"y", "yes"}
+                answer = terminal.readline().strip().lower()
+                if choose and answer in ("remind", "once", "off"):
+                    args.checkpoint_hooks = answer
+                    result = _preview(ctx, _inspect, args)
+                    if result.get("pending_recovery"):
+                        raise ConfigError("A setup transaction was interrupted; rerun setup to recover it")
+                    print(json.dumps(result, indent=2), file=sys.stderr)
+                    terminal.write("Apply this revised plan? [y/N] ")
+                    terminal.flush()
+                    answer = terminal.readline().strip().lower()
+                accepted = answer in {"y", "yes"}
         except OSError:
             from .cli import usage
             raise usage("Setup needs a terminal or explicit --yes; use --dry-run to inspect the plan.",
                         "richi help setup")
         if not accepted:
             return dict(result, status="cancelled")
+    confirmed = None if args.yes else result
     with installation._locked(ctx), installation._locked(ctx, state=True):
         files.recover(ctx)
         result, ops = _setup_plan(ctx, args)
+        if confirmed is not None and (confirmed.get("checkpoint_hooks"), confirmed["changes"]) != (
+                result.get("checkpoint_hooks"), result["changes"]):
+            raise ConfigError("Setup plan changed during confirmation; inspect it again")
         if result["changes"]:
             transaction = files.begin(ctx, ops)
             files.finish(ctx, transaction)
-    if args.checkpoint_hooks:
-        return dict(result, status="disabled" if args.checkpoint_hooks == "off" else "configured",
-                    mode=args.checkpoint_hooks)
-    return dict(result, status="configured")
+    if "checkpoint_hooks" in result:
+        result["mode"] = result["checkpoint_hooks"]
+    return dict(result, status="configured" if "skill" in result else "disabled")
 
 
 def agents_parser():

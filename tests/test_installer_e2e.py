@@ -58,6 +58,9 @@ class InstallerLifecycleTests(unittest.TestCase):
             # Retry the same owned installation; adopt only with explicit consent.
             configured = json.loads(self.run_process([*command, "--yes", "--replace-skill"]).stdout)
             self.assertEqual(configured["status"], "configured")
+            self.assertEqual(configured["checkpoint_hooks"], "remind")
+            self.assertTrue(Path(plan["checkpoint_script"]).is_file())
+            self.assertIn("--mode remind", Path(plan["checkpoint_settings"]).read_text())
             backup = list((home / ".agents/richi-skill-backups").glob("richi-*"))
             self.assertEqual(len(backup), 1)
             self.assertEqual((backup[0] / "SKILL.md").read_bytes(), b"My customized existing skill")
@@ -73,6 +76,11 @@ class InstallerLifecycleTests(unittest.TestCase):
             repeated = json.loads(self.run_process([*command, "--yes"]).stdout)
             self.assertEqual(repeated["changes"], [])
             self.assertEqual(instructions.read_bytes(), installed_instructions)
+            disabled = json.loads(self.run_process([*command, "--yes", "--checkpoint-hooks", "off"]).stdout)
+            self.assertEqual(disabled["checkpoint_hooks"], "off")
+            self.assertFalse(Path(plan["checkpoint_script"]).exists())
+            repeated = json.loads(self.run_process([*command, "--yes"]).stdout)
+            self.assertEqual((repeated["checkpoint_hooks"], repeated["changes"]), ("off", []))
             self.run_process([console, "setup", "--agent", "claude", "--yes", "--no-path"])
             claude_skill = home / ".claude/skills/richi"
             self.assertEqual(claude_skill.resolve(), skill.resolve())
@@ -132,7 +140,9 @@ class InstallerLifecycleTests(unittest.TestCase):
                               "--output", archive])
             configured = json.loads(self.run_process([
                 sys.executable, "-I", archive, "--agent", "cursor", "--yes", "--no-path", "--wheel", wheels["0.1.0"],
-                "--manifest", self.root / "0.1.0-manifest.json"]).stdout)
+                "--manifest", self.root / "0.1.0-manifest.json", "--checkpoint-hooks", "once"]).stdout)
+            self.assertEqual(configured["checkpoint_hooks"], "once")
+            self.assertIn("--mode once", (home / ".cursor/hooks.json").read_text())
             console, python = home / ".local/bin/richi", Path(configured["prefix"]) / "bin/python"
             for agent in ("codex", "claude", "antigravity"):
                 self.run_process([console, "setup", "--agent", agent, "--yes", "--no-path"])

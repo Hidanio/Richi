@@ -69,6 +69,8 @@ class AgentAdapterTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         self.assertEqual(agent_setup.command(["--agent", "demo", "--status"])["status"], "configured")
         self.assertEqual(set(agent_setup._records(self.ctx)), {"codex", "demo"})
         self.assertEqual((self.profile / "session.cfg").read_text(), "seed")
+        self.assertFalse((self.profile / "hooks.json").exists())
+        self.assertFalse((self.profile / "richi/checkpoint_bridge.py").exists())
 
     def test_extra_adapter_activation_and_rollback_include_its_files(self):
         self.catalog(self.site, "seed")

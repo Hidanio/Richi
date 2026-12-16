@@ -1,5 +1,6 @@
-"""Opt-in checkpoint hooks in disposable agent profiles and installation generations."""
+"""Automatic checkpoint hooks in disposable agent profiles and installation generations."""
 
+import io
 import json
 from pathlib import Path
 import shlex
@@ -9,7 +10,6 @@ from unittest.mock import patch
 
 import test_agent_setup
 from richi_launcher import agent_adapters, agent_setup, checkpoint_setup, installation, setup_files
-from richi_launcher.cli import UsageError
 from richi_launcher.config import ConfigError
 
 
@@ -24,17 +24,111 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
     def hooks(self, agent, mode="remind", action="--yes"):
         return agent_setup.command(["--agent", agent, "--checkpoint-hooks", mode, action])
 
-    def test_explicit_opt_in_requires_connected_agent(self):
-        before = self.paths()
+    def test_first_connection_defaults_to_reminders_and_preserves_a_later_choice(self):
         for agent in agent_adapters.AGENTS:
-            self.assertEqual(self.hooks(agent, action="--status")["status"], "not_configured")
-            for action in ("--dry-run", "--yes"):
-                with self.assertRaisesRegex(ConfigError, "Connect this agent"):
-                    self.hooks(agent, action=action)
-        for extra in ([], ["--yes", "--no-path"], ["--dry-run", "--replace-skill"]):
-            with self.assertRaises(UsageError):
-                agent_setup.command(["--checkpoint-hooks", "once", *extra])
+            with self.subTest(agent=agent):
+                before = self.paths()
+                self.assertEqual(self.hooks(agent, action="--status")["status"], "not_configured")
+                preview = agent_setup.command(["--agent", agent, "--dry-run", "--no-path"])
+                self.assertEqual(preview["checkpoint_hooks"], "remind")
+                self.assertIn(preview["script"], preview["changes"])
+                self.assertEqual(preview["changes"].count(preview["settings"]), 1)
+                self.assertEqual(self.paths(), before)
+                result = self.configure("--agent", agent, "--no-path")
+                self.assertEqual(result["status"], "configured")
+                self.assertEqual(result["checkpoint_hooks"], "remind")
+                self.assertEqual(result["changes"], preview["changes"])
+                self.assertFalse(result["path_configured"])
+                for mode in ("remind", "once", "off"):
+                    if mode != "remind":
+                        self.hooks(agent, mode)
+                    status = agent_setup.command(["--agent", agent, "--status"])
+                    self.assertEqual(status["checkpoint_hooks"], mode)
+                    self.assertEqual(status["changes"], [])
+                    self.assertEqual(self.configure("--agent", agent)["changes"], [])
+                    self.assertEqual(Path(result["script"]).exists(), mode != "off")
+
+    def test_first_connection_can_request_once_without_a_second_setup(self):
+        for agent in agent_adapters.AGENTS:
+            with self.subTest(agent=agent):
+                result = self.configure("--agent", agent, "--checkpoint-hooks", "once",
+                                        "--no-path", "--replace-skill")
+                self.assertEqual(result["checkpoint_hooks"], "once")
+                self.assertTrue(Path(result["skill"]).is_symlink())
+                self.assertIn("--mode once", Path(result["settings"]).read_text())
+                self.assertEqual(self.configure("--agent", agent)["checkpoint_hooks"], "once")
+
+    def test_first_off_and_legacy_setup_ignore_unmanaged_files(self):
+        for agent, relative in (("codex", ".codex"), ("antigravity", ".gemini/config")):
+            with self.subTest(agent=agent):
+                profile = self.home / relative
+                script = profile / "richi/checkpoint_bridge.py"
+                script.parent.mkdir(parents=True)
+                script.write_text("custom")
+                settings = profile / "hooks.json"
+                settings.write_text("unrelated syntax")
+                before = self.paths()
+                with self.assertRaises(ConfigError):
+                    self.configure("--agent", agent)
+                self.assertEqual(self.paths(), before)
+                fresh = self.configure("--agent", agent, "--checkpoint-hooks", "off")
+                self.assertEqual(fresh["checkpoint_hooks"], "off")
+                self.assertTrue(Path(fresh["skill"]).is_symlink())
+                self.assertEqual(self.configure("--agent", agent)["changes"], [])
+                self.assertEqual(agent_setup.command(["--agent", agent, "--status"])["checkpoint_hooks"], "off")
+                self.assertEqual(script.read_text(), "custom")
+                self.assertEqual(settings.read_text(), "unrelated syntax")
+
+    def test_terminal_uses_the_confirmed_mode_and_cancellation_writes_nothing(self):
+        def answer(replies):
+            normal_open = open
+            terminal = unittest.mock.MagicMock()
+            terminal.__enter__.return_value = terminal
+            terminal.readline.side_effect = replies
+
+            def intercept(path, *args, **kwargs):
+                return terminal if path == "/dev/tty" else normal_open(path, *args, **kwargs)
+
+            with patch("builtins.open", intercept), patch("sys.stderr", io.StringIO()):
+                return agent_setup.command([])
+
+        before = self.paths()
+        self.assertEqual(answer(["once", "n"])["status"], "cancelled")
         self.assertEqual(self.paths(), before)
+        self.assertEqual(answer(["off", "y"])["checkpoint_hooks"], "off")
+        self.assertEqual(self.configure()["checkpoint_hooks"], "off")
+        self.assertFalse((self.home / ".codex/hooks.json").exists())
+
+    def test_unregistered_receipt_rejects_reconnecting_over_managed_files(self):
+        result = self.configure()
+        (self.root / agent_setup.MANIFEST).unlink()
+        original = Path(result["settings"]).read_bytes()
+        with self.assertRaisesRegex(ConfigError, "unregistered agent"):
+            self.configure()
+        self.assertEqual(Path(result["settings"]).read_bytes(), original)
+
+    def test_interrupted_first_setup_restores_the_original_shared_settings(self):
+        for agent, relative in (("claude", ".claude/settings.json"), ("cursor", ".cursor/hooks.json")):
+            with self.subTest(agent=agent):
+                settings = self.home / relative
+                settings.parent.mkdir(parents=True, exist_ok=True)
+                original = b'{"version":1,"hooks":{},"custom":"keep"}'
+                settings.write_bytes(original)
+                settings.chmod(0o640)
+                args = agent_setup.setup_parser().parse_args(["--agent", agent, "--yes"])
+                with installation._locked(self.ctx), installation._locked(self.ctx, state=True):
+                    result, ops = agent_setup._setup_plan(self.ctx, args)
+                    self.assertEqual(len([o for o in ops if o["path"] == str(settings)]), 1)
+                    setup_files.begin(self.ctx, ops)
+                    self.assertTrue(Path(result["script"]).is_file())
+                    self.assertIn("checkpoint_bridge.py", settings.read_text())
+                    self.assertIn("session_start.py", settings.read_text())
+                    setup_files.recover(self.ctx)
+                self.assertEqual(settings.read_bytes(), original)
+                self.assertEqual(settings.stat().st_mode & 0o777, 0o640)
+                self.assertFalse(Path(result["script"]).exists())
+                self.assertIsNone(agent_setup._load(self.ctx, agent))
+                self.assertFalse((self.root / ("checkpoint-hooks-" + agent + ".json")).exists())
 
     def test_native_entries_preserve_unrelated_hooks_and_ordinary_setup(self):
         profiles = {"codex": ".codex/hooks.json", "claude": ".claude/settings.json",
@@ -49,7 +143,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertEqual(set(profiles), set(agent_adapters.AGENTS))
         for agent, relative in profiles.items():
             with self.subTest(agent=agent):
-                self.configure("--agent", agent)
+                self.configure("--agent", agent, "--checkpoint-hooks", "off")
                 settings = self.home / relative
                 script = settings.parent / "richi/checkpoint_bridge.py"
                 manifest = self.root / agent_setup.MANIFEST
@@ -137,7 +231,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertEqual(json.loads(settings.read_bytes()), {"hooks": {"Stop": [user]}})
 
     def test_malformed_or_conflicting_entries_are_never_adopted(self):
-        self.configure()
+        self.configure("--checkpoint-hooks", "off")
         settings = self.home / ".codex/hooks.json"
         script = self.home / ".codex/richi/checkpoint_bridge.py"
         for raw in ('[]', '{', '{"hooks": {}, "hooks": {}}', '{"hooks": []}', '{"hooks":{"Stop":1}}',
@@ -195,7 +289,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             self.assertEqual(path.read_text(), change)
             self.assertEqual(self.paths(), before)
             path.write_text(original)
-        self.configure("--agent", "antigravity")
+        self.configure("--agent", "antigravity", "--checkpoint-hooks", "off")
         collision = self.home / ".gemini/config/hooks.json"
         collision.write_text('{"richi-checkpoints":{}}')
         with self.assertRaises(ConfigError):
@@ -203,7 +297,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertEqual(collision.read_text(), '{"richi-checkpoints":{}}')
 
     def test_setup_backup_concurrent_edit_and_interrupted_transaction(self):
-        self.configure()
+        self.configure("--checkpoint-hooks", "off")
         settings = self.home / ".codex/hooks.json"
         script = self.home / ".codex/richi/checkpoint_bridge.py"
         args = agent_setup.setup_parser().parse_args(["--checkpoint-hooks", "once", "--yes"])
@@ -243,7 +337,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             self.hooks("codex", "off")
             self.assertFalse(Path(result["script"]).exists())
 
-    def test_activation_and_rollback_preserve_optional_hooks(self):
+    def test_activation_and_rollback_preserve_checkpoint_hooks(self):
         saved = {}
         for agent in agent_adapters.AGENTS:
             self.configure("--agent", agent)

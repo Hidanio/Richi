@@ -35,9 +35,59 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.args.dry_run = True
         result = self.run_install()
         self.assertEqual(result["agent"], "claude")
+        self.assertEqual(result["checkpoint_hooks"], "auto")
+        self.assertIn("remind", result["checkpoint_policy"])
+        self.assertIn("off", result["checkpoint_policy"])
+        self.assertEqual(result["checkpoint_settings"], str(self.home / ".claude/settings.json"))
         self.assertEqual(result["instructions"], str(self.home / ".claude/CLAUDE.md"))
         self.assertFalse(self.prefix.exists())
         self.assertFalse((self.home / ".claude").exists())
+
+    def test_hook_modes_are_previewed_before_confirmation_without_running_setup(self):
+        for mode, explanation in (("off", "remove"), ("remind", "without extending"), ("once", "model call")):
+            with self.subTest(mode=mode), patch.object(installer, "_run") as run:
+                self.args.checkpoint_hooks = mode
+                self.args.dry_run = True
+                plan = self.run_install()
+                self.assertEqual(plan["checkpoint_hooks"], mode)
+                self.assertIn(explanation, plan["checkpoint_policy"])
+                self.assertEqual("checkpoint_trust" in plan, mode != "off")
+                self.args.dry_run = False
+                with patch.object(installer, "_confirm", return_value=False) as confirm:
+                    self.assertEqual(self.run_install()["status"], "cancelled")
+                    confirm.assert_called_once_with({k: v for k, v in plan.items() if k != "status"}, self.args.yes)
+                run.assert_not_called()
+                self.assertFalse(self.prefix.exists())
+
+    def test_existing_install_passes_an_explicit_mode_to_setup_only(self):
+        self.prefix.mkdir()
+        marker = {"format_version": 1, "prefix": str(self.prefix), "phase": "configured"}
+        (self.prefix / installer.MARKER).write_text(json.dumps(marker))
+        self.args.agent = "cursor"
+        self.args.replace_skill = True
+        self.args.checkpoint_hooks = "off"
+        console = self.prefix / "bin/richi"
+        with patch.object(installer, "_run", side_effect=["", "--checkpoint-hooks {remind,once,off}",
+                                                         '{"status":"disabled","checkpoint_hooks":"off"}']) as run:
+            self.assertEqual(self.run_install()["checkpoint_hooks"], "off")
+            self.assertEqual([item.args[0] for item in run.call_args_list], [
+                [console, "update", "apply"], [console, "setup", "--help"],
+                [console, "setup", "--yes", "--agent", "cursor", "--replace-skill", "--no-path",
+                 "--checkpoint-hooks", "off"],
+            ])
+
+    def test_old_release_uses_ordinary_setup_unless_mode_was_requested(self):
+        console = self.prefix / "bin/richi"
+        with patch.object(installer, "_run", return_value='{"status":"configured"}') as run:
+            installer._connect(console, self.args, "codex", None)
+            run.assert_called_once_with([console, "setup", "--yes", "--no-path"])
+        with patch.object(installer, "_run", return_value="usage: richi setup [--yes]") as run:
+            with self.assertRaisesRegex(ConfigError, "does not support --checkpoint-hooks"):
+                installer._connect(console, self.args, "codex", "once")
+            run.assert_called_once_with([console, "setup", "--help"])
+        with patch.object(installer, "_run", side_effect=["--checkpoint-hooks", '{"checkpoint_hooks":"remind"}']):
+            with self.assertRaisesRegex(ConfigError, "did not confirm --checkpoint-hooks once"):
+                installer._connect(console, self.args, "codex", "once")
 
     def test_pinned_release_preview_does_not_guess_the_target_skill_name(self):
         self.args.version = "1.2.0"

@@ -13,12 +13,18 @@ before switching runtimes.
 
 ## Ordinary chat events
 
-After setup (see `richi help setup`), use a bound chat in one registered
-project. With a single active assignment, read `checkpoint_reminder` in
-project rules and check the suggested journal before retrying work.
-A running scenario, several assignments or an uncertain claim suppress the
-hook. Without a task, leave a brief handoff in the reply when useful. Never
-invent a task, save a transcript or repeat an experiment to satisfy a hook.
+Setup enables `remind` by default for a new Codex, Claude Code, Cursor or
+Antigravity connection. Running setup again preserves the current mode,
+including `off`, unless the user specifies `--checkpoint-hooks` with `remind`,
+`once` or `off` (see `richi help setup`). Existing connections without checkpoint
+hooks stay on `off`. In Codex the user must approve the hooks before use.
+
+Use a bound chat in one registered project. With a single active assignment,
+read `checkpoint_reminder` in project rules and check the suggested journal
+before retrying work. A running scenario, several assignments or an uncertain
+claim suppress the hook. Without a task, leave a brief handoff in the reply
+when useful. Never invent a task, save a transcript or repeat an experiment
+to satisfy a hook.
 
 A direct test or benchmark such as `pytest` or `go test` with a known outcome,
 or a supported subagent completion, can trigger a review. Routine file edits,
