@@ -192,7 +192,7 @@ class AgentSetupTests(AgentSetupFixture, unittest.TestCase):
         result = agent_setup.command(["--dry-run"])
         self.assertEqual(result["status"], "planned")
         self.assertIn(str(self.home / ".codex/hooks.json"), result["changes"])
-        self.assertIn(str(self.home / ".codex/richi/checkpoint_bridge.py"), result["changes"])
+        self.assertIn(str(self.home / ".codex/richi/codex/checkpoint_bridge.py"), result["changes"])
         self.assertEqual(self.paths(), before)
 
     def test_readers_wait_for_first_setup_and_report_an_interrupted_transaction(self):

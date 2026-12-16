@@ -73,7 +73,7 @@ class AgentAdapterTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "unavailable"):
                 agent_setup.command(["--agent", "demo", "--checkpoint-hooks", mode, "--status"])
         self.assertFalse((self.profile / "hooks.json").exists())
-        self.assertFalse((self.profile / "richi/checkpoint_bridge.py").exists())
+        self.assertFalse((self.profile / "richi/demo/checkpoint_bridge.py").exists())
 
     def test_extra_adapter_activation_and_rollback_include_its_files(self):
         self.catalog(self.site, "seed")

@@ -62,7 +62,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         for agent, relative in (("codex", ".codex"), ("antigravity", ".gemini/config")):
             with self.subTest(agent=agent):
                 profile = self.home / relative
-                script = profile / "richi/checkpoint_bridge.py"
+                script = profile / "richi" / agent / "checkpoint_bridge.py"
                 script.parent.mkdir(parents=True)
                 script.write_text("custom")
                 settings = profile / "hooks.json"
@@ -153,6 +153,42 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertEqual(saved["hooks"]["Stop"], [{"hooks": other}])
         self.assertTrue(checkpoint_setup._uses_bridge({"command": "sh -c 'python -I /x/richi/checkpoint_bridge.py'"}))
 
+    def _shared_profile(self, first, second):
+        with patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(self.home / ".codex")}):
+            initial = self.configure("--agent", first)
+            extra = self.hooks(second, "once")
+            self.assertNotEqual(initial["script"], extra["script"])
+            self.assertEqual(Path(initial["settings"]).parent, Path(extra["settings"]).parent)
+            self.hooks(first, "off")
+            self.assertFalse(Path(initial["script"]).exists())
+            self.assertTrue(Path(extra["script"]).is_file())
+            self.assertEqual(self.configure("--agent", second)["checkpoint_hooks"], "once")
+            self.hooks(first, "remind")
+            self.hooks(second, "off")
+            self.assertFalse(Path(extra["script"]).exists())
+            self.assertTrue(Path(initial["script"]).is_file())
+            self.assertEqual(self.configure("--agent", first)["changes"], [])
+
+    def test_shared_profile_codex_first(self):
+        self._shared_profile("codex", "claude")
+
+    def test_shared_profile_claude_first(self):
+        self._shared_profile("claude", "codex")
+
+    def test_first_layout_keeps_its_script_until_explicit_removal(self):
+        legacy = self.home / ".codex/richi/checkpoint_bridge.py"
+        with patch.object(checkpoint_setup, "script_path", return_value=legacy):
+            self.hooks("codex", "once")
+        receipt = self.root / "checkpoint-hooks-codex.json"
+        record = json.loads(receipt.read_text())
+        record["format_version"] = 1
+        receipt.write_text(json.dumps(record, indent=2) + "\n")
+        self.assertEqual(self.configure()["changes"], [])
+        self.assertEqual(self.hooks("codex", "remind")["script"], str(legacy))
+        self.hooks("codex", "off")
+        self.assertFalse(legacy.exists())
+        self.assertNotEqual(self.configure("--checkpoint-hooks", "remind")["script"], str(legacy))
+
     def test_interrupted_first_setup_restores_the_original_shared_settings(self):
         for agent, relative in (("claude", ".claude/settings.json"), ("cursor", ".cursor/hooks.json")):
             with self.subTest(agent=agent):
@@ -191,7 +227,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             with self.subTest(agent=agent):
                 self.configure("--agent", agent, "--checkpoint-hooks", "off")
                 settings = self.home / relative
-                script = settings.parent / "richi/checkpoint_bridge.py"
+                script = settings.parent / "richi" / agent / "checkpoint_bridge.py"
                 manifest = self.root / agent_setup.MANIFEST
                 original = manifest.read_bytes()
                 self.assertFalse(script.exists())
@@ -280,7 +316,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
     def test_malformed_or_conflicting_entries_are_never_adopted(self):
         self.configure("--checkpoint-hooks", "off")
         settings = self.home / ".codex/hooks.json"
-        script = self.home / ".codex/richi/checkpoint_bridge.py"
+        script = self.home / ".codex/richi/codex/checkpoint_bridge.py"
         for raw in ('[]', '{', '{"hooks": {}, "hooks": {}}', '{"hooks": []}', '{"hooks":{"Stop":1}}',
                     '{"value":NaN}', '{"hooks":{"Stop":[{"command":"python -I richi/checkpoint_bridge.py"}]}}',
                     json.dumps({"hooks": {"Stop": [{"command": 'python -I "$HOME/.codex/richi"/checkpoint_bridge.py'}]}})):
@@ -297,7 +333,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             self.hooks("codex")
         self.assertTrue(settings.is_symlink())
         settings.unlink()
-        script.parent.mkdir()
+        script.parent.mkdir(parents=True)
         script.write_text("custom")
         with self.assertRaises(ConfigError):
             self.hooks("codex")
@@ -349,7 +385,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
     def test_setup_backup_concurrent_edit_and_interrupted_transaction(self):
         self.configure("--checkpoint-hooks", "off")
         settings = self.home / ".codex/hooks.json"
-        script = self.home / ".codex/richi/checkpoint_bridge.py"
+        script = self.home / ".codex/richi/codex/checkpoint_bridge.py"
         args = agent_setup.setup_parser().parse_args(["--checkpoint-hooks", "once", "--yes"])
         _, operations = agent_setup._setup_plan(self.ctx, args)
         settings.write_text('{"hooks":{}}')

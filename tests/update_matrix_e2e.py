@@ -384,7 +384,7 @@ class Home:
         assert starts.count(FOREIGN_HOOK) == 1, starts
         commands = [shlex.split(item["hooks"][0]["command"]) for item in starts if item != FOREIGN_HOOK]
         if self.claude_reminders:
-            bridge = [str(self.python), "-I", str(self.profile / "richi/checkpoint_bridge.py"),
+            bridge = [str(self.python), "-I", str(self.profile / "richi/claude/checkpoint_bridge.py"),
                       "--agent", "claude", "--mode", "remind"]
             assert bridge in commands, starts
             commands.remove(bridge)

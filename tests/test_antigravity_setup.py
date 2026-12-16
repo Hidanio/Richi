@@ -98,7 +98,7 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.assertTrue(self.skill.is_symlink())
         self.assertTrue((self.skill / "SKILL.md").is_file())
         stored = {p: p.read_bytes() for p in (self.rule, self.root / agent_setup.MANIFEST,
-                                               self.profile / "hooks.json", self.profile / "richi/checkpoint_bridge.py")}
+                                               self.profile / "hooks.json", self.profile / "richi/antigravity/checkpoint_bridge.py")}
         self.connect()
         for path, data in stored.items():
             self.assertEqual(path.read_bytes(), data, str(path))
@@ -142,7 +142,7 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
 
         # Even with an edited instruction, the user can still disable hook delivery.
         self.connect("--checkpoint-hooks", "off")
-        self.assertFalse((self.profile / "richi/checkpoint_bridge.py").exists())
+        self.assertFalse((self.profile / "richi/antigravity/checkpoint_bridge.py").exists())
         # Competing richi skill inside an enabled Antigravity plugin blocks setup until reconciled.
         self.rule.unlink()
         self.skill.unlink()

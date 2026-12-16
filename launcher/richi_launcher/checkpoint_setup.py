@@ -19,6 +19,15 @@ EVENTS = {
 }
 GROUP = "richi-checkpoints"
 SCRIPT = "checkpoint_bridge.py"
+_AGENT_NAMES = "|".join(map(re.escape, EVENTS))
+BRIDGE_PATH = re.compile(
+    rf"""(?:^|[/\s'"])richi/(?:(?:{_AGENT_NAMES})/)?{re.escape(SCRIPT)}(?=$|[\s'";|&)<>])"""
+)
+
+
+def script_path(profile, agent):
+    # CODEX_HOME and CLAUDE_CONFIG_DIR can legitimately be the same directory.
+    return profile / "richi" / agent / SCRIPT
 
 
 def _entries(agent, python, script, mode, events):
@@ -58,12 +67,12 @@ def _uses_bridge(value):
     command = value.get("command")
     if isinstance(command, str) and SCRIPT in command:
         # A shell wrapper may quote the whole invocation as one argument.
-        if re.search(r"""(?:^|[/\s'"])richi/""" + re.escape(SCRIPT) + r"""(?=$|[\s'";|&)<>])""", command):
+        if BRIDGE_PATH.search(command):
             return True
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         try:
-            if any(Path(arg).parts[-2:] == ("richi", SCRIPT) for arg in lexer):
+            if any(BRIDGE_PATH.search(str(Path(arg))) for arg in lexer):
                 return True
         except ValueError:
             return True
@@ -150,7 +159,6 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
     else:
         profile, _, _ = adapter.paths(current)
     settings = profile / ("settings.json" if agent == "claude" else "hooks.json")
-    script = profile / "richi" / SCRIPT
     python = Path(ctx["original_prefix"]) / "bin/python"
     root = Path(ctx["root"])
     receipt = root / ("checkpoint-hooks-" + agent + ".json")
@@ -176,8 +184,9 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
         # A later release may add or remove events. Match the set that was
         # actually installed before writing the new registrations.
         events = record.get("events", [])
+        version = 2 if ownership["kind"] == "absent" else record.get("format_version")
         if ownership["kind"] != "absent" and (
-                type(record.get("format_version")) is not int or record["format_version"] != 1
+                type(version) is not int or version not in (1, 2)
                 or record.get("settings") != str(settings)
                 or not isinstance(events, list) or not events
                 or not all(isinstance(e, str) and e.isidentifier() for e in events)
@@ -187,6 +196,8 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
                 or not isinstance(record.get("script_sha256"), str)
                 or not isinstance(record.get("created_settings"), bool)):
             raise ValueError("invalid checkpoint hook ownership record")
+        # Continue managing an earlier installation at its recorded layout.
+        script = profile / "richi" / SCRIPT if version == 1 else script_path(profile, agent)
         mode = record.get("mode", "off")
         created = record.get("created_settings", before["kind"] == "absent")
         old = _entries(agent, python, script, mode, events)
@@ -218,7 +229,7 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
                                    label="Richi checkpoint bridge")
     owner = {"kind": "absent"}
     if new:
-        owner = files.file_value(_encoded({"format_version": 1, "settings": str(settings),
+        owner = files.file_value(_encoded({"format_version": version, "settings": str(settings),
                                            "created_settings": created, "mode": target, "preserved": preserved,
                                            "events": list(new), "script_sha256": files.digest(bridge)}))
     else:

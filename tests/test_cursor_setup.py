@@ -67,7 +67,7 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         personal, checkpoint = configuration["hooks"]["stop"]
         self.assertEqual(personal, stop[0])
         self.assertEqual(shlex.split(checkpoint["command"]),
-                         [str(self.prefix / "bin/python"), "-I", str(self.profile / "richi/checkpoint_bridge.py"),
+                         [str(self.prefix / "bin/python"), "-I", str(self.profile / "richi/cursor/checkpoint_bridge.py"),
                           "--agent", "cursor", "--mode", "remind"])
         existing, installed = configuration["hooks"]["sessionStart"]
         self.assertEqual(existing, user_start)

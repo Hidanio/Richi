@@ -33,7 +33,7 @@ class ClaudeSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         self.assertEqual(shlex.split(identity['hooks'][0]['command']),
                          [python, '-I', str(profile / 'richi/session_start.py')])
         self.assertEqual(shlex.split(checkpoint['hooks'][0]['command']),
-                         [python, '-I', str(profile / 'richi/checkpoint_bridge.py'),
+                         [python, '-I', str(profile / 'richi/claude/checkpoint_bridge.py'),
                           '--agent', 'claude', '--mode', 'remind'])
         self.assertEqual(codex, (self.home / '.codex/AGENTS.md').read_bytes())
         self.assertEqual(agent_setup.command(['--status', '--agent', 'claude'])['status'], 'configured')
