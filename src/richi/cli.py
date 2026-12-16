@@ -44,6 +44,11 @@ def run_rules(conn, args, api, workspace=None, checked_project=None, unmatched_p
                 result["note"] += " Pass task_rules.finish_token to tracker finish as --task-rules-token."
         elif args.revision is not None or args.claim_id is not None:
             raise api.MemoryError("Select --task together with --revision and --claim-id")
+        if args.task is None and project_id and os.environ.get("RICHI_CHECKPOINT_HOOKS") != "off":
+            from .checkpoint_data import context as checkpoint_context
+            context = checkpoint_context.inspect(conn, project_id, os.environ.get("RICHI_CHAT_ID"))
+            if context and context["task_id"]:
+                result["checkpoint_reminder"] = checkpoint_context.hint(context, project_id)
         review = preference_review.notice(conn, project_id)
         if review:
             result["preference_review"] = review

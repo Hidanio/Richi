@@ -270,6 +270,12 @@ conditions, sources, next step and when to reconsider. Include
 `cleanup_experiment` for a trial using `cleanup start`. Attribute approval or
 rejection to the user only when explicit. Never write on read-only requests.
 
+Treat a native checkpoint hint or `checkpoint_reminder` in project rules as
+a cue to check the selected task. Honor read-only requests. Never repeat a
+trial for a reminder. Use `checkpoint hook --covered ID` or `--skip REASON`
+with the project path for a result already covered or unchanged. Without a
+task, leave a short handoff in the reply when useful.
+
 On linked scenario steps, read `step.checkpoint_capture` before reporting.
 When required, include the point, its current ID or a concrete reason to skip
 in the top-level `checkpoint` of `scenario report`. Check the returned status.

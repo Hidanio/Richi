@@ -1,0 +1,197 @@
+"""Opt-in checkpoint hooks, separate from ordinary agent setup and release activation."""
+
+import json
+from pathlib import Path
+import shlex
+
+from . import agent_adapters
+from .config import ConfigError, _unique_object
+
+
+EVENTS = {
+    "codex": ("SessionStart", "UserPromptSubmit", "PostToolUse", "SubagentStop", "Stop", "Interrupt"),
+    "claude": ("SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure",
+               "SubagentStop", "Stop", "Interrupt"),
+    # Cursor already has a sessionStart handler that supplies the chat identity.
+    "cursor": ("beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "stop", "subagentStop", "preCompact"),
+    "antigravity": ("SessionStart", "PreInvocation", "PostToolUse", "Stop"),
+}
+GROUP = "richi-checkpoints"
+SCRIPT = "checkpoint_bridge.py"
+
+
+def _entries(agent, python, script, mode, events):
+    if mode == "off":
+        return {}
+    command = shlex.join([str(python), "-I", str(script), "--agent", agent, "--mode", mode])
+    result = {}
+    for event in events:
+        action = {"command": command, "timeout": 3 if event == "Interrupt" else 5}
+        if agent == "cursor":
+            if event in {"stop", "subagentStop"}:
+                action["loop_limit"] = 1
+        else:
+            action["type"] = "command"
+            if agent == "antigravity":
+                if event == "PostToolUse":
+                    action = {"matcher": ".*", "hooks": [action]}
+            else:
+                action = {"hooks": [action]}
+        result[event] = [action]
+    return result
+
+
+def _object(raw):
+    data = json.loads(raw, object_pairs_hook=_unique_object)
+    if not isinstance(data, dict):
+        raise ValueError("expected an object")
+    return data
+
+
+def _uses_bridge(value):
+    """Check command arguments, leaving comments and unrelated settings alone."""
+    if isinstance(value, list):
+        return any(_uses_bridge(item) for item in value)
+    if not isinstance(value, dict):
+        return False
+    command = value.get("command")
+    if isinstance(command, str) and SCRIPT in command:
+        if "richi/" + SCRIPT in command:
+            return True
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            if any(Path(arg).parts[-2:] == ("richi", SCRIPT) for arg in lexer):
+                return True
+        except ValueError:
+            return True
+    return any(_uses_bridge(item) for item in value.values())
+
+
+def _merge(data, agent, old, new, preserved):
+    # First detach only the exact managed entries. Never adopt another
+    # installation's script or append a duplicate of an edited registration.
+    indices = {}
+    if agent == "antigravity":
+        if old and data.pop(GROUP, None) != old:
+            raise ValueError("managed checkpoint hook group was edited or removed")
+        if GROUP in data:
+            raise ValueError("another hook owns " + GROUP)
+        hooks = data
+    else:
+        if agent == "cursor":
+            version = data.setdefault("version", 1)
+            if type(version) is not int or version != 1:
+                raise ValueError("unsupported Cursor hooks version")
+        hooks = data.setdefault("hooks", {})
+        if not isinstance(hooks, dict):
+            raise ValueError("hooks must be an object")
+        for event, (entry,) in old.items():
+            group = hooks.get(event)
+            if not isinstance(group, list) or group.count(entry) != 1:
+                raise ValueError("managed " + event + " checkpoint hook was edited, removed or duplicated")
+            indices[event] = group.index(entry)
+            group.pop(indices[event])
+            if not group and event not in preserved:
+                del hooks[event]
+    if _uses_bridge(hooks):
+        raise ValueError("unmanaged Richi checkpoint hook already exists")
+    if agent == "antigravity":
+        if new:
+            data[GROUP] = new
+    else:
+        for event, (entry,) in new.items():
+            group = hooks.setdefault(event, [])
+            if not isinstance(group, list):
+                raise ValueError(event + " must be an array")
+            group.insert(indices.get(event, len(group)), entry)
+        if not hooks and "hooks" not in preserved:
+            del data["hooks"]
+
+
+def _encoded(data):
+    return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
+
+
+def plan(ctx, args, current, *, files):
+    """Plan a separate transaction, leaving the frozen setup manifest intact."""
+    agent, requested = args.agent, args.checkpoint_hooks
+    result = {"agent": agent, "scope": "user", "mode": "off", "requested_mode": requested, "changes": []}
+    if not current:
+        if args.status:
+            return dict(result, status="not_configured"), []
+        raise ConfigError("Connect this agent first with richi setup --agent " + agent + " --yes")
+    profile, _, _ = agent_adapters.get(agent).paths(current)
+    settings = profile / ("settings.json" if agent == "claude" else "hooks.json")
+    script = profile / "richi" / SCRIPT
+    python = Path(ctx["original_prefix"]) / "bin/python"
+    root = Path(ctx["root"])
+    receipt = root / ("checkpoint-hooks-" + agent + ".json")
+    ownership = files.snapshot(receipt)
+    before = files.snapshot(settings)
+    try:
+        record = {} if ownership["kind"] == "absent" else _object(files.contents(ownership))
+        raw = b"{}" if before["kind"] == "absent" else files.contents(before)
+        data = _object(raw)
+        preserved = record.get("preserved")
+        # A later release may add or remove events. Match the set that was
+        # actually installed before writing the new registrations.
+        events = record.get("events", [])
+        if ownership["kind"] != "absent" and (
+                type(record.get("format_version")) is not int or record["format_version"] != 1
+                or record.get("settings") != str(settings)
+                or not isinstance(events, list) or not events
+                or not all(isinstance(e, str) and e.isidentifier() for e in events)
+                or len(set(events)) != len(events)
+                or not isinstance(preserved, list) or not all(isinstance(k, str) for k in preserved)
+                or record.get("mode") not in ("remind", "once")
+                or not isinstance(record.get("script_sha256"), str)
+                or not isinstance(record.get("created_settings"), bool)):
+            raise ValueError("invalid checkpoint hook ownership record")
+        mode = record.get("mode", "off")
+        created = record.get("created_settings", before["kind"] == "absent")
+        old = _entries(agent, python, script, mode, events)
+        target = mode if args.status else requested
+        new = _entries(agent, python, script, target, EVENTS[agent])
+        # Empty lists and an empty hooks object can belong to the user.
+        hooks = data.get("hooks")
+        if preserved is None:
+            preserved = ["hooks"] if isinstance(hooks, dict) else []
+        if isinstance(hooks, dict):
+            preserved.extend(e for e in new if e not in old and e in hooks and e not in preserved)
+        _merge(data, agent, old, new, preserved)
+        encoded = _encoded(data)
+        if not new and created and not data:
+            after = {"kind": "absent"}
+        elif not (old or new) or data == _object(raw):
+            after = before
+        else:
+            after = files.file_value(encoded, before.get("mode", 0o600))
+    except (ValueError, RecursionError) as exc:
+        raise ConfigError("Cannot safely merge checkpoint hooks in " + str(settings) + ": " + str(exc)) from exc
+
+    # A previous seed may not contain the bridge module. A standalone copy
+    # uses its permanent Python and delegates to the active Richi release.
+    if new and not python.is_file():
+        raise ConfigError("The permanent Richi Python interpreter is missing")
+    bridge = Path(__file__).with_name(SCRIPT).read_bytes() if new else b""
+    script_op = files.managed_file(script, bridge, expected=record.get("script_sha256"),
+                                   label="Richi checkpoint bridge")
+    owner = {"kind": "absent"}
+    if new:
+        owner = files.file_value(_encoded({"format_version": 1, "settings": str(settings),
+                                           "created_settings": created, "mode": target, "preserved": preserved,
+                                           "events": list(new), "script_sha256": files.digest(bridge)}))
+    else:
+        script_op["after"] = {"kind": "absent"}
+    settings_op = files.change(settings, after, before=before)
+    ops = [script_op, settings_op] if new else [settings_op, script_op]
+    ops.append(files.change(receipt, owner, before=ownership))
+    changes = [op["path"] for op in ops if op["before"] != op["after"]]
+    result.update(mode=mode, settings=str(settings), script=str(script), changes=changes,
+                  events=list(old if args.status else new), backups=str(root / "setup-backups"))
+    if args.status:
+        return dict(result, status="configured" if old else "disabled"), []
+    result["next_step"] = ("Review and trust the hooks in /hooks or Settings > Hooks before starting a new chat."
+                           if agent == "codex" and new else "Start a new chat to pick up the configuration.")
+    return dict(result, status="planned"), ops

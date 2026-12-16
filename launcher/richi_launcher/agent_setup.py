@@ -1161,6 +1161,9 @@ def setup_parser():
     mode.add_argument("--status", action="store_true", help="Inspect the installed integration without writing")
     parser.add_argument("--agent", choices=tuple(agent_adapters.AGENTS), default="codex",
                         help="Agent to connect (default: %(default)s)")
+    parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
+                        help="After connecting the agent, manage its checkpoint reminders separately. "
+                             "Use remind for hints, once for up to one continuation, or off to remove them.")
     parser.add_argument("--replace-skill", action="store_true", help="Back up an existing skill outside skill discovery before replacing its directory or link")
     parser.add_argument("--no-path", action="store_true", help="Do not add PATH instructions to shell profiles on first setup")
     return document(parser, "Connect this installation to an AI agent.", """
@@ -1168,16 +1171,26 @@ def setup_parser():
         user, so every new chat of that agent can use Richi. Existing instructions
         are preserved and changed files are backed up. Without --yes an
         interactive terminal asks for confirmation; preview with --dry-run first.
-        Setup is installation-wide: workspace and storage options are rejected.""",
+        Setup is installation-wide: workspace and storage options are rejected.
+        Checkpoint hooks are opt-in. Run setup for your agent first. Preview
+        hooks with --dry-run, inspect them with --status or apply with --yes.""",
                     examples=(("Preview, then apply for Codex", ("richi setup --dry-run", "richi setup --yes")),
                               ("Connect Claude Code", "richi setup --agent claude --yes"),
                               ("Connect Cursor", "richi setup --agent cursor --yes"),
                               ("Connect Antigravity", "richi setup --agent antigravity --yes"),
-                              ("Is the integration intact?", "richi setup --status --agent claude")),
+                              ("Is the integration intact?", "richi setup --status --agent claude"),
+                              ("Preview checkpoint reminders", "richi setup --agent codex --checkpoint-hooks remind --dry-run")),
                     see=("agents", "start"), guide="docs/SETUP.md")
 
 
 def _setup_plan(ctx, args):
+    if args.checkpoint_hooks:
+        from . import checkpoint_setup
+        current = _load(ctx, args.agent)
+        if current and args.checkpoint_hooks != "off" and not args.status:
+            if _status(ctx, args.agent, current, False)["status"] != "configured":
+                raise ConfigError("Repair the agent setup before enabling checkpoint hooks")
+        return checkpoint_setup.plan(ctx, args, current, files=files)
     record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
     changed = [op["path"] for op in ops if op["before"] != op["after"]]
     result = {"status": "planned", "agent": args.agent, "scope": "user",
@@ -1212,7 +1225,7 @@ def _status(ctx, agent, record, pending):
 
 def _inspect(ctx, args):
     pending = (Path(ctx["root"]) / files.JOURNAL).exists()
-    if args.status or pending:
+    if pending or (args.status and not args.checkpoint_hooks):
         return _status(ctx, args.agent, _load(ctx, args.agent), pending)
     return _setup_plan(ctx, args)[0]
 
@@ -1240,6 +1253,12 @@ def _preview(ctx, inspect, *args):
 def command(argv):
     from . import installation
     args = setup_parser().parse_args(argv)
+    if args.checkpoint_hooks:
+        from .cli import usage
+        if args.no_path or args.replace_skill:
+            raise usage("Use --no-path and --replace-skill only during ordinary setup.", "richi help setup")
+        if not (args.status or args.dry_run or args.yes):
+            raise usage("Use --checkpoint-hooks with --status, --dry-run or --yes.", "richi help setup")
     ctx = installation._context()
     if args.status or args.dry_run:
         return _preview(ctx, _inspect, args)
@@ -1269,6 +1288,9 @@ def command(argv):
         if result["changes"]:
             transaction = files.begin(ctx, ops)
             files.finish(ctx, transaction)
+    if args.checkpoint_hooks:
+        return dict(result, status="disabled" if args.checkpoint_hooks == "off" else "configured",
+                    mode=args.checkpoint_hooks)
     return dict(result, status="configured")
 
 

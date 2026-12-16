@@ -1,0 +1,264 @@
+"""Opt-in checkpoint hooks in disposable agent profiles and installation generations."""
+
+import json
+from pathlib import Path
+import shlex
+import shutil
+import unittest
+from unittest.mock import patch
+
+import test_agent_setup
+from richi_launcher import agent_adapters, agent_setup, checkpoint_setup, installation, setup_files
+from richi_launcher.cli import UsageError
+from richi_launcher.config import ConfigError
+
+
+class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
+    def package(self, site, version):
+        super().package(site, version)
+        launcher = site / "richi_launcher"
+        source = Path(agent_adapters.__file__).parent
+        for module in ["agent_adapters"] + [name for name, _ in agent_adapters.AGENTS.values()]:
+            shutil.copyfile(source / (module + ".py"), launcher / (module + ".py"))
+
+    def hooks(self, agent, mode="remind", action="--yes"):
+        return agent_setup.command(["--agent", agent, "--checkpoint-hooks", mode, action])
+
+    def test_explicit_opt_in_requires_connected_agent(self):
+        before = self.paths()
+        for agent in agent_adapters.AGENTS:
+            self.assertEqual(self.hooks(agent, action="--status")["status"], "not_configured")
+            for action in ("--dry-run", "--yes"):
+                with self.assertRaisesRegex(ConfigError, "Connect this agent"):
+                    self.hooks(agent, action=action)
+        for extra in ([], ["--yes", "--no-path"], ["--dry-run", "--replace-skill"]):
+            with self.assertRaises(UsageError):
+                agent_setup.command(["--checkpoint-hooks", "once", *extra])
+        self.assertEqual(self.paths(), before)
+
+    def test_native_entries_preserve_unrelated_hooks_and_ordinary_setup(self):
+        profiles = {"codex": ".codex/hooks.json", "claude": ".claude/settings.json",
+                    "cursor": ".cursor/hooks.json", "antigravity": ".gemini/config/hooks.json"}
+        expected = {
+            "codex": {"SessionStart", "UserPromptSubmit", "PostToolUse", "SubagentStop", "Stop", "Interrupt"},
+            "claude": {"SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure",
+                       "Stop", "SubagentStop", "Interrupt"},
+            "cursor": {"beforeSubmitPrompt", "postToolUse", "postToolUseFailure", "stop", "subagentStop", "preCompact"},
+            "antigravity": {"SessionStart", "PreInvocation", "PostToolUse", "Stop"},
+        }
+        self.assertEqual(set(profiles), set(agent_adapters.AGENTS))
+        for agent, relative in profiles.items():
+            with self.subTest(agent=agent):
+                self.configure("--agent", agent)
+                settings = self.home / relative
+                script = settings.parent / "richi/checkpoint_bridge.py"
+                manifest = self.root / agent_setup.MANIFEST
+                original = manifest.read_bytes()
+                self.assertFalse(script.exists())
+                data = json.loads(settings.read_bytes()) if settings.exists() else {}
+                foreign = {"command": "./user-hook", "type": "command"}
+                if agent == "antigravity":
+                    data["other"] = {"Stop": [dict(foreign, description="Not richi/checkpoint_bridge.py")]}
+                else:
+                    hooks = data.setdefault("hooks", {})
+                    hooks["stop" if agent == "cursor" else "Stop"] = [
+                        foreign if agent == "cursor" else {"hooks": [foreign]}]
+                    hooks["postToolUse" if agent == "cursor" else "PostToolUse"] = []
+                    data["unrelated"] = "untouched"
+                before = json.dumps(data).encode()
+                settings.write_bytes(before)
+                settings.chmod(0o640)
+                paths = self.paths()
+                self.assertEqual(self.hooks(agent, action="--status")["status"], "disabled")
+                plan = self.hooks(agent, action="--dry-run")
+                self.assertEqual(plan["status"], "planned")
+                self.assertEqual(set(plan["events"]), expected[agent])
+                self.assertEqual(paths, self.paths())
+                self.assertEqual(settings.read_bytes(), before)
+                self.assertEqual(plan["mode"], "off")
+                if agent == "codex":
+                    self.assertIn("trust", plan["next_step"])
+
+                for mode in ("remind", "once"):
+                    result = self.hooks(agent, mode)
+                    self.assertEqual((result["status"], result["mode"]), ("configured", mode))
+                    self.assertEqual((result["settings"], result["script"]), (str(settings), str(script)))
+                    self.assertEqual(script.read_bytes(), Path(checkpoint_setup.__file__).with_name(script.name).read_bytes())
+                    self.assertEqual(settings.stat().st_mode & 0o777, 0o640)
+                    config = json.loads(settings.read_bytes())
+                    group = config["richi-checkpoints" if agent == "antigravity" else "hooks"]
+                    if agent == "claude":
+                        self.assertEqual(group["SessionStart"][:-1], data["hooks"]["SessionStart"])
+                    if agent == "cursor":
+                        self.assertEqual(group["sessionStart"], data["hooks"]["sessionStart"])
+                        self.assertEqual(config["version"], 1)
+                    for event in expected[agent]:
+                        entry = group[event][-1]
+                        if agent in ("codex", "claude") or (agent == "antigravity" and event == "PostToolUse"):
+                            if agent == "antigravity":
+                                self.assertEqual(entry["matcher"], ".*")
+                            entry, = entry["hooks"]
+                        self.assertEqual(shlex.split(entry["command"]),
+                                         [str(self.prefix / "bin/python"), "-I", str(script),
+                                          "--agent", agent, "--mode", mode])
+                        self.assertEqual(entry["timeout"], 3 if event == "Interrupt" else 5)
+                        if agent != "cursor":
+                            self.assertEqual(entry["type"], "command")
+                        elif event in ("stop", "subagentStop"):
+                            self.assertEqual(entry["loop_limit"], 1)
+                    status = self.hooks(agent, action="--status")
+                    self.assertEqual((status["mode"], status["changes"]), (mode, []))
+                    after = self.paths()
+                    self.assertEqual(self.hooks(agent, mode)["changes"], [])
+                    self.assertEqual(self.configure("--agent", agent)["changes"], [])
+                    self.assertEqual(self.paths(), after)
+                    self.assertEqual(manifest.read_bytes(), original)
+                self.assertEqual(self.hooks(agent, "off")["status"], "disabled")
+                self.assertEqual(self.hooks(agent, "off")["changes"], [])
+                self.assertEqual(json.loads(settings.read_bytes()), data)
+                self.assertFalse(script.exists())
+                self.assertEqual(manifest.read_bytes(), original)
+                self.assertEqual(self.configure("--agent", agent)["changes"], [])
+
+    def test_preserve_edits_to_user_settings_while_disabling(self):
+        self.configure()
+        settings = self.home / ".codex/hooks.json"
+        self.hooks("codex")
+        self.hooks("codex", "off")
+        self.assertFalse(settings.exists())
+        self.hooks("codex")
+        data = json.loads(settings.read_bytes())
+        user = {"hooks": [{"type": "command", "command": "./new-hook"}]}
+        data["hooks"]["Stop"].append(user)
+        settings.write_text(json.dumps(data))
+        self.hooks("codex", "once")
+        self.assertEqual(json.loads(settings.read_bytes())["hooks"]["Stop"][-1], user)
+        self.hooks("codex", "off")
+        self.assertEqual(json.loads(settings.read_bytes()), {"hooks": {"Stop": [user]}})
+
+    def test_malformed_or_conflicting_entries_are_never_adopted(self):
+        self.configure()
+        settings = self.home / ".codex/hooks.json"
+        script = self.home / ".codex/richi/checkpoint_bridge.py"
+        for raw in ('[]', '{', '{"hooks": {}, "hooks": {}}', '{"hooks": []}', '{"hooks":{"Stop":1}}',
+                    '{"value":NaN}', '{"hooks":{"Stop":[{"command":"python -I richi/checkpoint_bridge.py"}]}}',
+                    json.dumps({"hooks": {"Stop": [{"command": 'python -I "$HOME/.codex/richi"/checkpoint_bridge.py'}]}})):
+            with self.subTest(raw=raw):
+                settings.write_text(raw)
+                before = self.paths()
+                with self.assertRaises(ConfigError):
+                    self.hooks("codex")
+                self.assertEqual(settings.read_text(), raw)
+                self.assertEqual(self.paths(), before)
+        settings.unlink()
+        settings.symlink_to(self.home / "other.json")
+        with self.assertRaises(ConfigError):
+            self.hooks("codex")
+        self.assertTrue(settings.is_symlink())
+        settings.unlink()
+        script.parent.mkdir()
+        script.write_text("custom")
+        with self.assertRaises(ConfigError):
+            self.hooks("codex")
+        self.assertEqual(script.read_text(), "custom")
+        self.assertFalse(settings.exists())
+
+    def test_hook_refresh_uses_the_previous_releases_event_list(self):
+        self.configure()
+        older = {"codex": ("SessionStart", "PostToolUse", "Stop")}
+        with patch.dict(checkpoint_setup.EVENTS, older):
+            result = self.hooks("codex")
+        settings = Path(result["settings"])
+        self.assertEqual(set(json.loads(settings.read_bytes())["hooks"]), set(older["codex"]))
+        self.assertEqual(self.hooks("codex", action="--status")["events"], list(older["codex"]))
+        self.hooks("codex")
+        self.assertIn("Interrupt", json.loads(settings.read_bytes())["hooks"])
+        with patch.dict(checkpoint_setup.EVENTS, older):
+            self.hooks("codex", "off")
+        self.assertFalse(settings.exists())
+
+    def test_edited_hook_script_or_duplicate_blocks_overwrite_and_removal(self):
+        self.configure("--agent", "claude")
+        result = self.hooks("claude")
+        settings, script = Path(result["settings"]), Path(result["script"])
+        edited = json.loads(settings.read_bytes())
+        edited["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 20
+        duplicate = json.loads(settings.read_bytes())
+        duplicate["hooks"]["PostToolUse"].extend(duplicate["hooks"]["Stop"])
+        for path, change in ((settings, json.dumps(edited)), (settings, json.dumps(duplicate)), (script, "local edits")):
+            original = path.read_text()
+            path.write_text(change)
+            before = self.paths()
+            for mode in ("once", "off"):
+                with self.subTest(path=path, mode=mode), self.assertRaises(ConfigError):
+                    self.hooks("claude", mode)
+            self.assertEqual(path.read_text(), change)
+            self.assertEqual(self.paths(), before)
+            path.write_text(original)
+        self.configure("--agent", "antigravity")
+        collision = self.home / ".gemini/config/hooks.json"
+        collision.write_text('{"richi-checkpoints":{}}')
+        with self.assertRaises(ConfigError):
+            self.hooks("antigravity")
+        self.assertEqual(collision.read_text(), '{"richi-checkpoints":{}}')
+
+    def test_setup_backup_concurrent_edit_and_interrupted_transaction(self):
+        self.configure()
+        settings = self.home / ".codex/hooks.json"
+        script = self.home / ".codex/richi/checkpoint_bridge.py"
+        args = agent_setup.setup_parser().parse_args(["--checkpoint-hooks", "once", "--yes"])
+        _, operations = agent_setup._setup_plan(self.ctx, args)
+        settings.write_text('{"hooks":{}}')
+        with self.assertRaisesRegex(ConfigError, "plan changed"):
+            setup_files.begin(self.ctx, operations)
+        self.assertFalse(script.exists())
+        original = settings.read_bytes()
+        backups = set((self.root / "setup-backups").glob("*.json"))
+        _, operations = agent_setup._setup_plan(self.ctx, args)
+        setup_files.begin(self.ctx, operations)
+        self.assertTrue(script.is_file())
+        backup, = set((self.root / "setup-backups").glob("*.json")) - backups
+        op, = [op for op in json.loads(backup.read_bytes())["operations"] if op["path"] == str(settings)]
+        self.assertEqual(setup_files.contents(op["before"]), original)
+        self.assertEqual(self.hooks("codex", action="--status")["status"], "recovery_required")
+        self.hooks("codex", "off")
+        self.assertEqual(settings.read_bytes(), original)
+        self.assertFalse(script.exists())
+
+    def test_profile_selection_and_normal_agent_drift(self):
+        with patch.dict("os.environ", {"CODEX_HOME": str(self.home / "profile with ' spaces")}):
+            base = self.configure()
+            result = self.hooks("codex")
+            command = json.loads(Path(result["settings"]).read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
+            self.assertEqual(shlex.split(command)[2], result["script"])
+        with self.assertRaisesRegex(ConfigError, "CODEX_HOME"):
+            self.hooks("codex", "off")
+        self.assertTrue(Path(result["script"]).exists())
+        with patch.dict("os.environ", {"CODEX_HOME": str(Path(result["settings"]).parent)}):
+            Path(base["instructions"]).write_text("edited")
+            with self.assertRaises(ConfigError):
+                self.hooks("codex", "once")
+            self.hooks("codex", "off")
+            self.assertFalse(Path(result["script"]).exists())
+
+    def test_activation_and_rollback_preserve_optional_hooks(self):
+        saved = {}
+        for agent in agent_adapters.AGENTS:
+            self.configure("--agent", agent)
+            output = self.hooks(agent)
+            for path in (Path(output["script"]), Path(output["settings"]), self.root / ("checkpoint-hooks-" + agent + ".json")):
+                saved[path] = path.read_bytes()
+        previous = installation._state(self.ctx)
+        candidate = self.next_state()
+        with patch.object(installation, "_collect", return_value={}):
+            installation._activate(self.ctx, candidate, "updated")
+            for path, data in saved.items():
+                self.assertEqual(path.read_bytes(), data)
+            previous["generations"].update(candidate["generations"])
+            previous["previous"] = candidate["current"]
+            installation._activate(self.ctx, previous, "rolled_back")
+        for path, data in saved.items():
+            self.assertEqual(path.read_bytes(), data)
+        for agent in agent_adapters.AGENTS:
+            self.assertEqual(self.hooks(agent, action="--status")["status"], "configured")
+            self.assertEqual(self.hooks(agent)["changes"], [])

@@ -11,6 +11,64 @@ checkpoint. Older releases can omit Git snapshots referenced only by checkpoints
 from a backup or flag a rebuilt search index as invalid. Take a full backup
 before switching runtimes.
 
+## Ordinary chat events
+
+After [setup](../../../docs/SETUP.md), use a bound chat in one registered
+project. With a single active assignment, read `checkpoint_reminder` in
+project rules and check the suggested journal before retrying work.
+A running scenario, several assignments or an uncertain claim suppress the
+hook. Without a task, leave a brief handoff in the reply when useful. Never
+invent a task, save a transcript or repeat an experiment to satisfy a hook.
+
+A direct test or benchmark such as `pytest` or `go test` with a known outcome,
+or a supported subagent completion, can trigger a review. Routine file edits,
+unknown command formats and background commands without a result can pass
+silently. Cursor may defer hints until a tool event. Antigravity can deliver
+them before the next invocation. Follow the normal checkpoint procedure even
+if the client misses an event. A human read-only request always wins. The
+bridge cannot infer it from prose.
+
+```sh
+richi --project-path . checkpoint hook --agent codex --event resume
+richi --project-path . checkpoint hook --agent codex --covered c1
+richi --project-path . checkpoint hook --agent codex --skip "No new evidence"
+```
+
+Use the first command to recover context. After a meaningful result, save an
+authorized checkpoint as usual. Alternatively cite a current point for this
+assignment with `--covered` or give a short reason with `--skip`. Both dismiss
+a pending review. Neither satisfies a mandatory scenario or task gate.
+`remind` never requests another turn. `once` can ask for one review on a normal
+stop with an outstanding result. Richi also limits this to once per ten minutes
+per workspace, agent and chat. Set `RICHI_CHECKPOINT_HOOKS=off` in the host
+environment to silence the bridge and the rules hint.
+
+### Other clients
+
+Register the agent with `richi skill-sources`. Supply its stable chat ID, a
+checked path and `--agent` to `checkpoint hook`. Without `--event`, send one JSON
+object on stdin. For example, a failed test can send this event.
+
+```json
+{"event":"failure","id":"a42a8c0b513b0959154bbe8294dc5c2608c1ac6ae22a622b680dcb4b810594ea"}
+```
+
+Send `start` or `resume`, then `prompt` for a new user turn, `result` or
+`failure` for evidence, `compact` for context loss and `stop` or `cancel` at
+the end. `ack` reports a successful checkpoint command. Richi checks the
+assigned journal for a new revision. For optional `id` and `turn`, use
+lowercase SHA-256 digests of technical IDs. Mark automatic continuations
+with `continuing: true`. Set `silent: true` to defer a hint to the next
+`tick`. Deliver `message` for `action: remind` as context. Honor
+`action: continue` only at normal stop in `--mode once`. Ignore `none`,
+errors and timeouts. Never send raw host payloads to the CLI.
+
+The bridge classifies events locally. Richi stores only digests and delivery
+state in a private `richi-checkpoint-hooks` directory under the user cache.
+It remembers up to 32 event IDs per chat and 512 chats, pruning entries
+older than 24 hours on the next event. It does not retain command lines,
+output, prompts or skip explanations. The hook cannot save checkpoints.
+
 ## Resume a task
 
 Follow [workspace and project checks](../SKILL.md) first. These examples assume

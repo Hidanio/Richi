@@ -338,6 +338,40 @@ release before activation. This applies to Cursor and Antigravity when rolling b
 that predates their adapters. Launcher changes require installing a new package,
 even with dev mode on.
 
+## Optional checkpoint reminders in ordinary chats
+
+Connect the agent first. Install a release whose launcher has the
+`--checkpoint-hooks` option. Switching the development runtime alone cannot
+add a launcher option. Preview the changes, then pick one mode for each agent.
+Replace `codex` with `claude`, `cursor` or `antigravity` as needed.
+
+```sh
+richi setup --agent codex --checkpoint-hooks remind --dry-run
+richi setup --agent codex --checkpoint-hooks remind --yes
+richi setup --agent codex --checkpoint-hooks remind --status
+richi setup --agent codex --checkpoint-hooks once --yes
+richi setup --agent codex --checkpoint-hooks off --yes
+```
+
+Use the first two commands for reminders only. The third inspects the installed
+mode. The fourth allows one extra review before the agent finishes a turn,
+which can cost another model call. The last removes the managed hooks for
+that agent. Do this before uninstalling Richi or returning to a launcher
+without the option. Repeat the chosen mode after upgrading to refresh the
+bridge and its event list. Ordinary setup leaves this choice alone.
+
+Review the paths reported by the preview. Setup installs a small Python
+bridge in the profile and updates Claude's `settings.json` or the other
+clients' `hooks.json`. Backups use the usual setup directory. An edited
+registration or bridge stops the change. Review those edits before retrying.
+Start a new chat. In Codex, review the commands and approve them in `/hooks`
+or Settings → Hooks. A configured file alone does not establish trust.
+
+Check the event support in your version of [Codex](https://learn.chatgpt.com/docs/hooks), [Claude Code](https://code.claude.com/docs/en/hooks),
+[Cursor](https://cursor.com/docs/agent/hooks) or [Antigravity](https://antigravity.google/docs/hooks/).
+See [checkpoint events and limits](../skills/richi/references/CHECKPOINTS.md)
+for custom clients, privacy and handling missed events.
+
 ## Adding another agent to Richi
 
 The menu rescans clients supported by the installed Richi package. Supporting a

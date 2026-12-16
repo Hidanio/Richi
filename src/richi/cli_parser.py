@@ -261,6 +261,15 @@ def add_cleanup_commands(commands):
 def add_checkpoint_commands(commands, bounded):
     actions = commands.add_parser("checkpoint", help="Record task decisions and check earlier attempts").add_subparsers(
         dest="action", required=True)
+    from .checkpoint_data.hooks import EVENTS
+    hook = actions.add_parser("hook", help="Process an ordinary chat event for a checked project")
+    hook.add_argument("--agent", help="Built-in or configured agent ID (defaults to the current agent)")
+    hook.add_argument("--mode", choices=("remind", "once"), default="remind",
+                      help="Remind only, or allow one final review after a result (default: %(default)s)")
+    event = hook.add_mutually_exclusive_group()
+    event.add_argument("--event", choices=EVENTS, help="Event name instead of a normalized JSON object on stdin")
+    event.add_argument("--skip", metavar="REASON", help="Acknowledge this outcome without recording a checkpoint")
+    event.add_argument("--covered", metavar="ID", help="Acknowledge an existing current checkpoint for the assignment")
     listing = actions.add_parser("list", help="Read the current checkpoint for each topic, newest first")
     check = actions.add_parser("check", help="Compare proposed conditions with the latest checkpoint for a topic")
     put = actions.add_parser("put", help="Append a task checkpoint with its reason and evidence")
