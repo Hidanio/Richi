@@ -343,6 +343,8 @@ def add_tracker_commands(commands, limit, positive_int):
     for action in (finish, release):
         action.add_argument("--claim-id", required=True, metavar="ID", help="Private ID in your successful claim receipt")
     finish.add_argument("--result", required=True, help="Actual outcome to record with completion")
+    finish.add_argument("--task-rules-token", metavar="TOKEN",
+                        help="For a chat with task rules, pass task_rules.finish_token from rules show --task")
     finish.add_argument("--experiment", metavar="EXPERIMENT",
                         help="Include the read-only cleanup report for this experiment before completing the task")
     finish.add_argument("--checkpoint-skip", metavar="REASON",

@@ -1,0 +1,131 @@
+/* Use the reader's own palette on both the map and the tracker. */
+.richi-markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.55;
+  text-align: start;
+}
+
+:is(.richi-markdown, .st-md-box) :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.2em 0 .45em;
+  line-height: 1.3;
+  text-wrap: balance;
+  letter-spacing: normal;
+  text-transform: none;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+:is(.richi-markdown, .st-md-box) h1 { font-size: 1.65em; }
+:is(.richi-markdown, .st-md-box) h2 { font-size: 1.35em; }
+:is(.richi-markdown, .st-md-box) h3 { font-size: 1.15em; }
+:is(.richi-markdown, .st-md-box) :is(h4, h5, h6) { font-size: 1em; }
+:is(.richi-markdown, .st-md-box) :is(h5, h6) { color: var(--st-muted, var(--muted)); }
+
+:is(.richi-markdown, .st-md-box) > :first-child {
+  margin-top: 0;
+}
+
+:is(.richi-markdown, .st-md-box) :is(p, ul, ol, pre, blockquote, .st-md-table) {
+  margin: 0 0 11px;
+}
+
+:is(.richi-markdown, .st-md-box) :is(p, ul, ol, blockquote) {
+  max-width: 78ch;
+}
+
+:is(.richi-markdown, .st-md-box) :is(ul, ol) {
+  padding-inline-start: min(1.8em, 11%);
+}
+
+:is(.richi-markdown, .st-md-box) li > :is(p, ul, ol) {
+  margin: 3px 0;
+}
+
+:is(.richi-markdown, .st-md-box) blockquote {
+  border-left: 3px solid var(--st-border-strong, var(--line));
+  color: var(--st-muted, var(--muted));
+  padding-inline-start: min(14px, 8%);
+}
+
+:is(.richi-markdown, .st-md-box) .st-md-link {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--st-accent, var(--accent));
+  font: inherit;
+  white-space: normal;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+  cursor: pointer;
+}
+
+.st-md-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.st-md-table table {
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: normal;
+}
+
+.st-md-table :is(th, td) {
+  border: 1px solid var(--st-border, var(--line));
+  padding: 6px 10px;
+  vertical-align: top;
+}
+
+.st-md-table th {
+  background: var(--st-card-soft, var(--panel-soft));
+}
+
+:is(.richi-markdown, .st-md-box) code {
+  white-space: pre-wrap;
+  font-family: var(--st-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--st-bg, var(--bg));
+}
+
+.st-md-table td { white-space: pre-wrap; }
+
+:is(.richi-markdown, .st-md-box) pre {
+  max-width: 100%;
+  white-space: pre;
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: var(--st-bg, var(--bg));
+  border: 1px solid var(--st-border, var(--line));
+  overflow-x: auto;
+}
+
+:is(.richi-markdown, .st-md-box) pre code {
+  white-space: inherit;
+  padding: 0;
+  background: none;
+}
+
+:is(.richi-markdown, .st-md-box) > :last-child { margin-bottom: 0; }
+
+.richi-markdown .st-banner.is-warn {
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-inline-start: 3px solid var(--muted);
+  background: var(--panel-soft);
+}
+
+:is(.richi-markdown, .st-md-box) hr {
+  margin: 1em 0;
+  border: none;
+  border-top: 1px solid var(--st-border, var(--line));
+}

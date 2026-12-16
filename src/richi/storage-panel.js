@@ -556,64 +556,28 @@
   const savedPrefs = loadLayoutPrefs();
 
   function renderSafeMarkdown(sourceText) {
-    const lines = String(sourceText || '').replace(/\r\n/g, '\n').split('\n');
-    const blocks = [];
-    let i = 0;
-    const inlineParts = (line) => {
-      const out = [];
-      const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
-      let last = 0;
-      let m;
-      while ((m = re.exec(line)) !== null) {
-        if (m.index > last) out.push(line.slice(last, m.index));
-        const tok = m[0];
-        if (tok.startsWith('`')) out.push(h('code', null, tok.slice(1, -1)));
-        else out.push(h('strong', null, tok.slice(2, -2)));
-        last = m.index + tok.length;
-      }
-      if (last < line.length) out.push(line.slice(last));
-      return out;
-    };
-    while (i < lines.length) {
-      const line = lines[i];
-      if (line.startsWith('```')) {
-        const codeLines = [];
-        i++;
-        while (i < lines.length && !lines[i].startsWith('```')) {
-          codeLines.push(lines[i]);
-          i++;
+    const body = globalThis.RichiMarkdown?.blocks(sourceText, h, { followLink: followMarkdownLink, checkpointReport: true })
+      ?? h('pre', null, sourceText);
+    return h('div', { key: 'viewer-md', className: 'st-md-box', tabindex: '0',
+      onScroll: event => rememberFilePosition(event.currentTarget) }, body);
+  }
+
+  function markdownPath(source, target) {
+    const parts = source.split('/').slice(0, -1);
+    try {
+      for (const raw of target.split('/')) {
+        const segment = decodeURIComponent(raw);
+        if (!segment || /[\/\\\x00-\x1f\x7f]/.test(segment)) return null;
+        if (segment === '..') {
+          if (!parts.pop()) return null;
+        } else if (segment !== '.') {
+          parts.push(segment);
         }
-        i++;
-        blocks.push(h('pre', null, h('code', null, codeLines.join('\n'))));
-        continue;
       }
-      const hm = /^(#{1,4})\s+(.*)$/.exec(line);
-      if (hm) {
-        blocks.push(h('h' + hm[1].length, null, inlineParts(hm[2])));
-        i++;
-        continue;
-      }
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push(h('li', null, inlineParts(lines[i].replace(/^\s*[-*]\s+/, ''))));
-          i++;
-        }
-        blocks.push(h('ul', null, items));
-        continue;
-      }
-      if (!line.trim()) {
-        i++;
-        continue;
-      }
-      const para = [];
-      while (i < lines.length && lines[i].trim() && !lines[i].startsWith('```') && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i])) {
-        para.push(lines[i]);
-        i++;
-      }
-      blocks.push(h('p', null, inlineParts(para.join(' '))));
+      return parts.join('/');
+    } catch {
+      return null;
     }
-    return h('div', { className: 'st-md-box' }, blocks);
   }
 
   function buildSandboxedSrcdoc(rawHtml) {
@@ -704,7 +668,8 @@
     taskPagesError: '',
 
     // Tag & Link Forms
-    newTagInput: '',
+    // Tags belong to the card. Versions and files share its draft in this tab.
+    tagDrafts: new Map(),
     linkTaskInput: '',
     linkTaskProject: '',
     linkTaskFilterQuery: '',
@@ -764,6 +729,7 @@
   let suggestTimer = null;
   let taskSearchTimer = null;
   let activationSeq = 0;
+  let markdownVisit = 0;
   let failedOpen = null;
   let clearingSecret = false;
 
@@ -1086,7 +1052,7 @@
       graphPages: new Map(), showData: null, selectedVersionUri: '', selectedFilePath: '', latestVersionUri: '',
       versionsList: [], fileContent: null, fileError: '', fileLoading: false, fileFindQuery: '',
       fileLinkPages: [], taskPages: [], taskPagesError: '', reasonModal: null,
-      newTagInput: '', linkTaskInput: '', linkTaskProject: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
+      linkTaskInput: '', linkTaskProject: '', linkTaskFilterQuery: '', linkTaskResults: [], linkTaskError: '',
     });
   }
 
@@ -1342,9 +1308,80 @@
     }
   }
 
+  // A refreshed card or a linked file can still be loading when a tag
+  // change is confirmed. Keep the receipts only for the overlapping read.
+  const tagReceipts = new WeakMap();
+
+  function applyTagReceipt(card, { saved, expected }) {
+    if (card && saved && card.artifact_id === saved.artifact_id && card.updated_at === expected) {
+      card.tags = saved.tags;
+      card.updated_at = saved.updated_at;
+    }
+  }
+
+  async function readVersionSelection(uri, project, signal, current) {
+    const tagWrites = [];
+    tagReceipts.set(signal, tagWrites);
+    const initial = await apiGet('/api/artifacts/show', { uri, project, limit: 200 }, signal);
+    if (!current()) return;
+    if (initial.file || initial.has_more) {
+      const firstPage = !initial.file && initial.files?.length ? initial : null;
+      initial.files = await fetchVersionSection(initial.version_uri, project, 'files', signal, firstPage);
+      if (!current()) return;
+    }
+    const versions = await fetchVersionSection(initial.version_uri, project, 'versions', signal);
+    return { initial, versions, tagWrites };
+  }
+
+  async function followMarkdownLink(target, isArtifact) {
+    const project = state.project;
+    const navigation = ++activationSeq;
+    const visit = markdownVisit;
+    const origin = location.hash;
+    detailController?.abort();
+    const ctrl = new AbortController();
+    detailController = ctrl;
+    const current = () => ctrl === detailController && navigation === activationSeq && visit === markdownVisit && !mountRoot.hidden && !state.storeFrozen &&
+      location.hash === origin && state.project === project && state.inspectorSubTab === 'files' && !state.fileViewRaw;
+    try {
+      // Keep the source visible until the destination's complete manifest and checked bytes are available.
+      const selection = isArtifact ? await readVersionSelection(target, project, ctrl.signal, current)
+        : { initial: { ...state.showData, file: null }, versions: state.versionsList };
+      if (!current()) return;
+      const { initial } = selection;
+      const path = isArtifact ? initial.file?.path || initial.entry_path || (initial.files.length === 1 && initial.files[0].path)
+        : markdownPath(state.selectedFilePath, target);
+      if (!path) throw new Error(isArtifact ? 'Укажите ссылку на конкретный файл комплекта.' : 'Некорректный путь: ' + target);
+      const file = initial.files.find(item => item.path === path);
+      if (!file) throw new Error(`В этой версии нет файла «${path}».`);
+      const uri = buildCanonicalFileUri(initial.version_uri, path);
+      const canonical = target.replace(/%[a-f0-9]{2}/gi, code => code.toUpperCase());
+      if (!uri || uri !== file.uri ||
+          (initial.file && (uri !== initial.file.uri || file.sha256 !== initial.file.sha256)) ||
+          (target.startsWith('richi://') && canonical !== (initial.file ? uri : initial.version_uri))) {
+        throw new Error('Ссылка не совпадает с полученной версией или файлом.');
+      }
+      if (typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+        throw new Error('В манифесте нет корректной контрольной суммы SHA-256 файла.');
+      }
+      selection.content = await readFileContent(uri, project, ctrl.signal);
+      if (!current()) return;
+      if (selection.content.sha256 !== file.sha256) throw new Error('SHA-256 файла не совпадает с манифестом.');
+      // An automatic preview has no file in its address yet. Pin it before adding the next history entry.
+      state.mobileDetailOpen = true;
+      syncUrlHash(false);
+      rememberFilePosition(mountRoot.querySelector('.st-md-box'));
+      return openUriInternal(initial.version_uri, { preferredFilePath: path, exactFile: true, selection });
+    } catch (err) {
+      if (current() && err.name !== 'AbortError') setToast('Не удалось открыть ссылку: ' + err.message, true);
+    } finally {
+      tagReceipts.delete(ctrl.signal);
+    }
+  }
+
   async function openUriInternal(
     uri,
-    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false, routeHash = '' } = {}
+    { pushHistory = true, explicitProject = null, preferredFilePath = null, exactFile = false, routeHash = '', selection = null } = {}
   ) {
     if (!uri) return;
     const previousVersion = state.selectedVersionUri;
@@ -1370,28 +1407,15 @@
     state.fileError = '';
     render();
     try {
-      const initial = await apiGet('/api/artifacts/show', { uri, project: scopeProj, limit: 200 }, ctrl.signal);
+      const result = selection || await readVersionSelection(uri, scopeProj, ctrl.signal, current);
       if (!current()) return;
-
+      const { initial, versions } = result;
       const versionUri = initial.version_uri;
       const requestedFile = initial.file?.path || preferredFilePath;
-      let manifestFiles = initial.files;
+      const manifestFiles = initial.files;
+      if (initial.file) state.inspectorSubTab = 'files';
 
-      if (initial.file) {
-        state.inspectorSubTab = 'files';
-        manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal);
-        if (!current()) return;
-        initial.files = manifestFiles;
-      } else if (initial.has_more) {
-        const firstPage = initial.files?.length ? initial : null;
-        manifestFiles = await fetchVersionSection(versionUri, scopeProj, 'files', ctrl.signal, firstPage);
-        if (!current()) return;
-        initial.files = manifestFiles;
-      }
-
-      const versions = await fetchVersionSection(versionUri, scopeProj, 'versions', ctrl.signal);
-      if (!current()) return;
-
+      for (const write of result.tagWrites || []) applyTagReceipt(initial.card, write);
       state.showData = initial;
       state.selectedVersionUri = versionUri;
       state.fileContent = null;
@@ -1441,7 +1465,7 @@
       if (state.inspectorSubTab === 'forks') await loadSelectedGraph();
       if (!current()) return;
       if (targetFile) {
-        await loadSelectedFileContent(versionUri, targetFile, scopeProj);
+        await loadSelectedFileContent(versionUri, targetFile, scopeProj, result.content);
       }
       if (current() && state.inspectorSubTab === 'tasks') {
         await loadVersionTasks(versionUri, scopeProj);
@@ -1461,6 +1485,8 @@
       state.mobileDetailOpen = false;
       const hint = failedOpen ? ' Для повтора нажмите «Обновить».' : '';
       setToast(`Не удалось открыть артефакт: ${err.message}${hint}`, true);
+    } finally {
+      tagReceipts.delete(ctrl.signal);
     }
   }
 
@@ -1521,7 +1547,7 @@
     return content;
   }
 
-  async function loadSelectedFileContent(versionUri, filePath, project = state.project) {
+  async function loadSelectedFileContent(versionUri, filePath, project = state.project, checkedContent = null) {
     fileController?.abort();
     const ctrl = new AbortController();
     fileController = ctrl;
@@ -1534,7 +1560,7 @@
     state.fileLinkPages = ['outgoing', 'incoming'].map((section) => newSectionPage(fileUri, project, section, 100));
     const links = Promise.all(state.fileLinkPages.map(readFileLinks));
     try {
-      const content = await readFileContent(fileUri, project, ctrl.signal);
+      const content = checkedContent || await readFileContent(fileUri, project, ctrl.signal);
       if (!ctrl.signal.aborted) state.fileContent = { ...content, fileUri };
     } catch (err) {
       if (!ctrl.signal.aborted) {
@@ -2194,8 +2220,9 @@
   }
 
   async function triggerDownload(uri) {
+    const project = state.project;
     try {
-      await apiGet('/api/artifacts/download', { uri, project: state.project, check: 1 });
+      await apiGet('/api/artifacts/download', { uri, project, check: 1 });
     } catch (err) {
       if (err.details?.export_command) {
         await copyToClipboard(err.details.export_command, `${err.message} Команда экспорта скопирована.`,
@@ -2206,7 +2233,7 @@
       return;
     }
     const qs = new URLSearchParams({ uri });
-    if (state.project) qs.set('project', state.project);
+    if (project) qs.set('project', project);
     const link = document.createElement('a');
     link.href = `/api/artifacts/download?${qs.toString()}`;
     link.target = '_blank';
@@ -2218,20 +2245,32 @@
 
   async function submitTagChange(addList, removeList) {
     const card = state.showData?.card;
-    if (!card) return;
-    const submittedInput = addList.length ? state.newTagInput : null;
-    const sameCard = () => state.showData?.artifact_id === card.artifact_id;
+    if (!card || card.artifact_id !== state.showData.artifact_id || !isCatalogWritable(state.overview)) return;
+    const submittedInput = addList.length ? state.tagDrafts.get(card.artifact_id) : null;
+    // A new selection can still be loading while the old card is visible.
+    const navigation = activationSeq;
+    const expected = card.updated_at;
+    const sameCard = () => navigation === activationSeq && state.showData?.artifact_id === card.artifact_id;
     try {
-      await apiPost('/api/artifacts/tag', {
+      const saved = await apiPost('/api/artifacts/tag', {
         id: card.artifact_id,
         project: (state.project && card.projects?.includes(state.project) ? state.project : card.projects?.[0]) || null,
         add: addList,
         remove: removeList,
-        expected_updated_at: card.updated_at,
+        expected_updated_at: expected,
       });
-      if (sameCard() && state.newTagInput === submittedInput) state.newTagInput = '';
+      if (state.tagDrafts.get(card.artifact_id) === submittedInput) state.tagDrafts.delete(card.artifact_id);
+      // A relative file link shares the same card. Apply the server's receipt
+      // without reloading the document or overwriting a more recent edit.
+      const complete = saved.artifact_id === card.artifact_id && saved.updated_at &&
+        Array.isArray(saved.tags) && !saved.tags_truncated;
+      if (complete) {
+        const write = { saved, expected };
+        tagReceipts.get(detailController?.signal)?.push(write);
+        applyTagReceipt(state.showData?.card, write);
+      }
       await Promise.all([
-        sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
+        !complete && sameCard() && openUriInternal(state.selectedVersionUri, { pushHistory: false, preferredFilePath: state.selectedFilePath }),
         loadOverview(false),
         loadCatalogList(false, { keepSelection: true }),
       ]);
@@ -3790,6 +3829,8 @@
       : files[0] || null;
     const fc = state.fileContent;
     const kind = activeFileObj ? detectFileKind(activeFileObj.path, fc?.binary) : 'text';
+    const partialMarkdown = kind === 'markdown' && fc?.truncated;
+    const showSource = state.fileViewRaw || partialMarkdown;
     const isTableKind = (kind === 'csv' || kind === 'tsv') && !state.fileViewRaw;
     const dataTableKey = `csv:${d.version_uri}:${activeFileObj?.path || ''}`;
 
@@ -3798,8 +3839,8 @@
       formattedText = formatJsonPreview(formattedText);
     }
 
-    const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || state.fileViewRaw);
-    const codeRender = fc && !fc.binary && !isTableKind && (kind === 'json' || kind === 'text' || state.fileViewRaw)
+    const canSearchInFile = fc && !fc.binary && (kind === 'json' || kind === 'text' || isTableKind || showSource);
+    const codeRender = canSearchInFile && !isTableKind
       ? renderCodeWithLineNumbers(formattedText, state.fileFindQuery)
       : null;
 
@@ -3820,10 +3861,8 @@
         h('p', { style: { fontSize: '12.5px' } }, `Размер: ${formatBytes(fc.size_bytes)}. Скачайте проверенную копию для локального открытия.`),
         h('button', { type: 'button', className: 'primary', onClick: () => triggerDownload(fc.fileUri) }, 'Скачать проверенный файл')
       );
-    } else if (kind === 'markdown' && !state.fileViewRaw) {
-      const mdNode = renderSafeMarkdown(fc.text);
-      mdNode.key = 'viewer-md';
-      bodyNode = mdNode;
+    } else if (kind === 'markdown' && !showSource) {
+      bodyNode = renderSafeMarkdown(fc.text);
     } else if (kind === 'html' && !state.fileViewRaw) {
       bodyNode = h('iframe', {
         key: 'viewer-html',
@@ -3922,7 +3961,7 @@
             onClick: () => handleCopyShortOrCanonical(buildCanonicalFileUri(d.version_uri, activeFileObj.path, files)) }, 'URI файла') : null,
           activeFileObj?.sha256 ? h('span', { title: `SHA-256: ${activeFileObj.sha256}` }, `sha256:${activeFileObj.sha256.slice(0, 10)}…`) : null,
           tableRowsTruncated ? h('span', { style: { color: 'var(--st-warn)' } }, 'показаны первые 300 строк') : null,
-          fc?.truncated ? h('span', { style: { color: 'var(--st-warn)' } },
+          fc?.truncated && !partialMarkdown ? h('span', { style: { color: 'var(--st-warn)' } },
             isTableKind ? 'Показаны только целые строки из начала файла' : 'первые 64 КБ') : null
         ),
         fc && !fc.binary
@@ -3981,7 +4020,7 @@
                       : null,
                   ]
                 : null,
-              ['markdown', 'html', 'csv', 'tsv', 'json'].includes(kind)
+              !partialMarkdown && ['markdown', 'html', 'csv', 'tsv', 'json'].includes(kind)
                 ? h(
                     'button',
                     {
@@ -3989,9 +4028,10 @@
                       type: 'button',
                       className: 'small',
                       onClick: () => {
+                        ++markdownVisit;
                         state.fileViewRaw = !state.fileViewRaw;
                         render();
-                        rememberFilePosition(mountRoot.querySelector('.st-code-scroll') || mountRoot.querySelector('.st-data-table-wrap'));
+                        rememberFilePosition(mountRoot.querySelector('.st-code-scroll, .st-data-table-wrap, .st-md-box'));
                       },
                     },
                     state.fileViewRaw
@@ -4005,7 +4045,7 @@
                       : 'Исходник'
                   )
                 : null,
-              !isTableKind && (kind === 'text' || kind === 'json' || state.fileViewRaw)
+              codeRender
                 ? h(
                     'button',
                     {
@@ -4034,6 +4074,13 @@
             )
           : null
       ),
+      partialMarkdown ? h('div', { key: 'partial-markdown', className: 'st-strip is-warn', role: 'status' },
+        h('span', null, 'Показано только начало исходника Markdown',
+          Number.isInteger(fc.returned_bytes) && Number.isInteger(fc.size_bytes)
+            ? ` (${fc.returned_bytes.toLocaleString('ru-RU')} из ${fc.size_bytes.toLocaleString('ru-RU')} байт)` : '',
+          '. Последняя строка может обрываться внутри числа или ссылки.'),
+        h('button', { type: 'button', className: 'small', onClick: () => triggerDownload(fc.fileUri) },
+          'Скачать полную версию')) : null,
       bodyNode
     );
   }
@@ -4261,6 +4308,7 @@
 
   function renderTasksAndTagsTab(d, writable, taskCorrections) {
     const card = d.card || {};
+    const tagDraft = writable || state.storeFrozen ? state.tagDrafts.get(d.artifact_id) || '' : '';
     const cardTags = card.tags || [];
     const cardProjects = card.projects || [d.project_id].filter(Boolean);
     const candidateTasks = linkTaskCandidates(cardProjects);
@@ -4309,7 +4357,8 @@
             style: { display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '420px' },
             onSubmit: (e) => {
               e.preventDefault();
-              const val = state.newTagInput.trim().replace(/^#+/, '');
+              if (!writable || state.showData?.artifact_id !== d.artifact_id) return;
+              const val = (state.tagDrafts.get(d.artifact_id) || '').trim().replace(/^#+/, '');
               if (val) submitTagChange([val], []);
             },
           },
@@ -4319,11 +4368,13 @@
             className: 'st-input',
             style: { flex: '1 1 200px' },
             placeholder: writable ? 'Новый тег (например, verified)…' : 'Изменение тегов доступно в режиме редактирования на схеме v7 или новее',
-            disabled: !writable && !(state.storeFrozen && state.newTagInput.trim()),
-            readOnly: state.storeFrozen && Boolean(state.newTagInput.trim()),
-            value: state.newTagInput,
+            disabled: !writable && !(state.storeFrozen && tagDraft.trim()),
+            readOnly: state.storeFrozen && Boolean(tagDraft.trim()),
+            value: tagDraft,
             onInput: (e) => {
-              state.newTagInput = e.target.value;
+              if (!writable || state.storeFrozen) return;
+              if (e.target.value) state.tagDrafts.set(d.artifact_id, e.target.value);
+              else state.tagDrafts.delete(d.artifact_id);
             },
           }),
           h('button', { type: 'submit', className: 'small primary', disabled: !writable }, 'Добавить тег')
@@ -4700,6 +4751,7 @@
                   tabindex: state.inspectorSubTab === tid ? '0' : '-1',
                   'aria-selected': String(state.inspectorSubTab === tid),
                   onClick: async () => {
+                    if (state.inspectorSubTab !== tid) ++markdownVisit;
                     state.inspectorSubTab = tid;
                     state.mobileDetailOpen = true;
                     syncUrlHash(false);
@@ -5499,6 +5551,12 @@
       'div',
       { className: 'st-root' },
       renderTopBar(),
+      state.storeFrozen && state.tagDrafts.size
+        ? h('div', { key: 'tag-drafts', className: 'st-banner', role: 'status' },
+            h('div', { style: { minWidth: '0', maxHeight: '25vh', overflow: 'auto', whiteSpace: 'pre-wrap' } },
+              h('strong', null, 'Скопируйте несохранённые теги перед перезагрузкой'),
+              [...state.tagDrafts].map(([id, value]) => h('p', { key: id }, id + ': ' + value))))
+        : null,
       state.databaseReplacedMessage
         ? h(
             'div',
@@ -5864,7 +5922,7 @@
   }
 
   function hasUnsavedDraft() {
-    return Boolean(state.newTagInput.trim() || (state.reasonModal && state.reasonModal.reason.trim()));
+    return [...state.tagDrafts.values()].some(value => value.trim()) || Boolean(state.reasonModal?.reason.trim());
   }
 
   function syncAuth(hasSecret) {

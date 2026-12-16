@@ -2,14 +2,16 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest.mock import patch
 
-from richi import checkpoints, graph, memory, project_page, tracker
+from richi import checkpoints, graph, memory, project_page, task_rules, tracker
 
 
 class TrackerBoardTests(unittest.TestCase):
@@ -186,6 +188,308 @@ class TrackerBoardTests(unittest.TestCase):
         self.write("finish", "finish-a", task_id=task, actor="chat:a", revision=2,
                    claim_id=claim["claim_id"], result="Done")
         check_public("done", "chat:a", 3, "Done")
+
+    def test_task_rule_review_is_bound_to_the_exact_project_task_store_and_set(self):
+        task = self.shared()
+        other = self.direct()
+        operator = "human:local"
+
+        def rules(action, task=task, project="a", workspace="test", actor=operator, **options):
+            with memory.transaction(self.conn):
+                return tracker.board_rules(self.conn, workspace, project, task, actor, action, **options)
+
+        with self.assertRaises(memory.NotFoundError):
+            rules("task-review")
+        for item in (task, other):
+            self.write("plan", "plan-" + item, task_id=item)
+        with self.assertRaises(memory.NotFoundError):
+            rules("task-review", project="c")
+        for item, project in ((task, "a"), (task, "b"), (other, "a")):
+            rules("task-add", item, project, revision=1, expected_version=0, text="Rule for " + project)
+            self.assertNotIn("review_token", rules("task-review", item, project))
+            with self.assertRaises(memory.MemoryError):
+                rules("task-delete", item, project, revision=1, expected_version=1, review_token="early")
+        for item in (task, other):
+            claim = self.write("claim", "claim-" + item, task_id=item, revision=1, actor="chat:a")
+            active = dict(actor="chat:a", revision=2, claim_id=claim["claim_id"])
+            if item == task:
+                for project in ("a", "b"):
+                    response = rules("show", project=project, **active)
+                    self.assertEqual([r["text"] for r in response["rules"]], ["Rule for " + project])
+                with self.assertRaises(task_rules.Conflict):
+                    rules("show", revision=2, actor=operator, claim_id=claim["claim_id"])
+            token = rules("show", item, **active)["finish_token"]
+            finished = self.write("finish", "finish-" + item, task_id=item, result="OK",
+                                  task_rules_token=token, **active)
+            self.assertTrue(finished["task_rules_disabled"])
+            self.assertEqual(finished.get("other_task_rules_disabled", False), item == task)
+            with self.assertRaises(memory.MemoryError):
+                rules("show", item, revision=3, actor="chat:a", claim_id=claim["claim_id"])
+        view = rules("task-review")
+        self.assertEqual((view["version"], view["revision"], view["applies"]), (1, 3, False))
+        params = dict(revision=3, expected_version=1, review_token=view["review_token"])
+        with closing(memory.connect(self.path.with_name("copy.db"), create=True)) as copy:
+            self.conn.backup(copy)
+            with self.assertRaises(task_rules.Conflict), memory.transaction(copy):
+                tracker.board_rules(copy, "test", "a", task, operator, "task-delete", **params)
+            self.assertTrue(task_rules.retained(copy, "a", task))
+        with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value=? WHERE key='artifact_generation'", (str(uuid.uuid4()),))
+            tracker.board_rules(self.conn, "test", "a", task, operator, "task-delete", **params)
+        with self.assertRaises(task_rules.Conflict), memory.transaction(self.conn):
+            key = task_rules._key("a", task)
+            record = json.loads(self.conn.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0])
+            record["uid"] = "0" * 32
+            self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(record), key))
+            tracker.board_rules(self.conn, "test", "a", task, operator, "task-delete", **params)
+        for changed in (dict(task=other), dict(project="b"), dict(workspace="another"),
+                        dict(revision=2), dict(expected_version=2), dict(review_token=None),
+                        dict(review_token="wrong"), dict(expected_version=True)):
+            with self.subTest(changed=changed), self.assertRaises(memory.MemoryError):
+                rules("task-delete", **{**params, **changed})
+        with self.assertRaises(memory.MemoryError):
+            rules("task-add", revision=3, expected_version=1, text="Late")
+        self.assertEqual(rules("task-review"), view)
+        self.assertEqual(rules("task-delete", **params)["rules"], [])
+        self.assertNotIn("review_token", rules("task-review"))
+        with self.assertRaises(memory.MemoryError):
+            rules("task-delete", **params)
+        self.assertEqual(rules("task-review", project="b")["rules"][0]["text"], "Rule for b")
+        self.assertEqual(rules("task-review", other)["rules"][0]["text"], "Rule for a")
+        self.assertNotIn("Rule for ", json.dumps(tracker.history(self.conn, task)))
+
+    def test_chat_finish_requires_the_exact_rules_read_for_this_project_and_claim(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        actor = "chat:owner"
+        claim = self.write("claim", "first", task_id=task, actor=actor, revision=1)
+        assignment = dict(revision=2, claim_id=claim["claim_id"])
+
+        def show(project="a"):
+            with memory.transaction(self.conn, write=False):
+                return tracker.board_rules(self.conn, "sandbox", project, task, actor, "show", **assignment)
+
+        def add(project, version, text):
+            with memory.transaction(self.conn):
+                response = tracker.board_rules(self.conn, "sandbox", project, task, "human:local", "task-add",
+                                               revision=2, expected_version=version, text=text)
+                self.assertNotIn("finish_token", response)
+
+        def finish(**params):
+            return self.write("finish", "finish", task_id=task, actor=actor, result="Checked", **assignment, **params)
+
+        def blocked(**params):
+            with self.assertRaises(memory.MemoryError) as caught:
+                finish(**params)
+            self.assertEqual(caught.exception.code, "task_rules_changed")
+            self.assertNotIn("private", str(caught.exception))
+            self.assertEqual(tracker.board_card(self.conn, task)["board_stage"], "in_progress")
+
+        self.assertNotIn("finish_token", show())
+        add("a", 0, "private instruction")
+        blocked()
+        first = show()["finish_token"]
+        add("b", 0, "private instruction")
+        self.assertEqual(show()["finish_token"], first)
+        blocked(task_rules_token=show("b")["finish_token"])
+        add("a", 1, "Recheck the result")
+        blocked(task_rules_token=first)
+        second = show()["finish_token"]
+        self.write("release", "release", task_id=task, actor=actor, **assignment)
+        claim = self.write("claim", "second", task_id=task, actor=actor, revision=3)
+        assignment.update(revision=4, claim_id=claim["claim_id"])
+        blocked(task_rules_token=second)
+        current = show()["finish_token"]
+        receipt = finish(task_rules_token=current)
+        self.assertEqual(receipt["board_stage"], "done")
+        self.assertNotIn(current, json.dumps(receipt))
+        self.assertNotIn("private", json.dumps(receipt))
+        self.assertEqual(finish(task_rules_token=current), receipt)
+        with self.assertRaises(tracker.TrackerConflict):
+            finish(task_rules_token=second)
+
+    def test_only_one_concurrent_deletion_can_consume_the_same_confirmation(self):
+        task = self.direct()
+        args = ("test", "a", task, "human:local")
+        self.write("plan", "plan", task_id=task)
+        with memory.transaction(self.conn):
+            tracker.board_rules(self.conn, *args, "task-add", text="Keep private", revision=1, expected_version=0)
+        claim = self.write("claim", "claim", task_id=task, actor="human:local", revision=1)
+        self.write("finish", "finish", task_id=task, actor="human:local", revision=2,
+                   claim_id=claim["claim_id"], result="Done")
+        with memory.transaction(self.conn):
+            token = tracker.board_rules(self.conn, *args, "task-review")["review_token"]
+        gate = threading.Barrier(2)
+
+        def delete():
+            with closing(memory.connect(self.path)) as conn:
+                gate.wait(timeout=10)
+                try:
+                    with memory.transaction(conn):
+                        deleted = tracker.board_rules(conn, *args, "task-delete", revision=3, expected_version=1,
+                                                      review_token=token)
+                    return deleted["deleted_version"]
+                except task_rules.Conflict:
+                    return "conflict"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(delete) for _ in range(2)]
+            self.assertCountEqual([request.result() for request in requests], [1, "conflict"])
+        self.assertFalse(task_rules.retained(self.conn, "a", task))
+
+    def test_task_rule_count_and_character_limits_apply_per_project(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        with memory.transaction(self.conn):
+            for project, count, text in (("a", 100, "Short"), ("b", 10, "🧭" * 2000)):
+                args = (self.conn, "test", project, task, "human:local")
+                for version in range(count):
+                    saved = tracker.board_rules(*args, "task-add", text=text, revision=1, expected_version=version)
+                self.assertEqual(saved["version"], count)
+                with self.assertRaisesRegex(memory.MemoryError, "at most 100 rules and 20000 characters"):
+                    tracker.board_rules(*args, "task-add", text="x", revision=1, expected_version=count)
+                self.assertEqual(tracker.board_rules(*args, "task-review"), saved)
+
+    def test_blob_keys_block_shadow_sets_without_hiding_retained_rules(self):
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            for as_utf8 in (False, True):
+                with self.subTest(encoding=encoding, as_utf8=as_utf8), closing(sqlite3.connect(":memory:")) as conn:
+                    conn.execute("PRAGMA encoding = '%s'" % encoding)
+                    conn.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                    board = {"stage": "planned", "revision": 1, "task_id": "sample", "title": "Review"}
+                    params = (conn, memory, "test", "a", board, "human:local", False)
+                    with memory.transaction(conn):
+                        task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Keep")
+                        board.update(stage="done", revision=3)
+                        review = task_rules.run(*params, "task-review")
+                        key, value = conn.execute("SELECT key, value FROM metadata").fetchone()
+                        if as_utf8:
+                            conn.execute("INSERT INTO metadata VALUES (?, ?)", (key.encode(), value))
+                        else:
+                            conn.execute("INSERT INTO metadata SELECT CAST(key AS BLOB), value FROM metadata")
+                        for version in (1, 0):
+                            if version == 0:
+                                conn.execute("DELETE FROM metadata WHERE key=?", (key,))
+                            self.assertTrue(task_rules.retained(conn, "a", "sample"))
+                            self.assertFalse(task_rules.retained(conn, "b", "sample"))
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-review")
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-delete", revision=3, expected_version=1,
+                                               review_token=review["review_token"])
+                            board.update(stage="planned", revision=1)
+                            with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+                                task_rules.run(*params, "task-add", revision=1, expected_version=version, text="New")
+                            board.update(stage="done", revision=3)
+                        self.assertEqual(conn.execute("SELECT value FROM metadata").fetchall(), [(value,)])
+
+    def test_task_rule_text_round_trips_in_the_database_encoding(self):
+        for encoding in ("UTF-16le", "UTF-16be"):
+            with self.subTest(encoding=encoding), closing(sqlite3.connect(":memory:")) as conn:
+                conn.execute("PRAGMA encoding = '%s'" % encoding)
+                conn.execute("CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                board = {"stage": "planned", "revision": 1, "task_id": "sample", "title": "Review"}
+                params = (conn, memory, "test", "a", board, "human:local", False)
+                with memory.transaction(conn):
+                    saved = task_rules.run(*params, "task-add", revision=1, expected_version=0, text="Проверка 😀")
+                    self.assertEqual(task_rules.run(*params, "task-review"), saved)
+                    board.update(stage="done", revision=3)
+                    conn.execute("PRAGMA user_version=5")
+                    legacy = task_rules.run(*params, "task-review")["review_token"]
+                    for schema in (6, 7):
+                        conn.execute("PRAGMA user_version=%d" % schema)
+                        with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                            task_rules.run(*params, "task-review")
+                    conn.executemany("INSERT INTO metadata VALUES (?, ?)",
+                                     [("artifact_store_uuid", str(uuid.uuid4())), ("artifact_generation", str(uuid.uuid4()))])
+                    token = task_rules.run(*params, "task-review")["review_token"]
+                    self.assertNotEqual(token, legacy)
+                    conn.execute("UPDATE metadata SET key=CAST(key AS BLOB) WHERE key='artifact_generation'")
+                    with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                        task_rules.run(*params, "task-delete", revision=3, expected_version=1, review_token=token)
+                    self.assertTrue(task_rules.retained(conn, "a", "sample"))
+
+    def test_restoring_the_same_path_invalidates_rule_deletion_since_schema_6(self):
+        task = self.direct()
+        self.write("plan", "plan", task_id=task)
+        params = (self.conn, "test", "a", task, "human:local")
+        with memory.transaction(self.conn):
+            tracker.board_rules(*params, "task-add", text="Keep", revision=1, expected_version=0)
+        claim = self.write("claim", "claim", task_id=task, revision=1, actor="human:local")
+        self.write("finish", "finish", task_id=task, revision=2, actor="human:local",
+                   claim_id=claim["claim_id"], result="Done")
+        for schema in (6, 7):
+            with self.subTest(schema=schema), memory.transaction(self.conn):
+                self.conn.execute("PRAGMA user_version=%d" % schema)
+                previous = tracker.board_rules(*params, "task-review")["review_token"]
+                consent = dict(revision=3, expected_version=1, review_token=previous)
+                for key in ("artifact_generation", "artifact_store_uuid"):
+                    for invalid in ("not-a-uuid", str(uuid.UUID(int=0, version=1))):
+                        self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (invalid, key))
+                        for action, args in (("task-review", {}), ("task-delete", consent)):
+                            with self.assertRaisesRegex(memory.MemoryError, "store identity"):
+                                tracker.board_rules(*params, action, **args)
+                    self.conn.execute("UPDATE metadata SET value=? WHERE key=?", (str(uuid.uuid4()), key))
+                    with self.assertRaises(task_rules.Conflict):
+                        tracker.board_rules(*params, "task-delete", **consent)
+                    self.assertTrue(task_rules.retained(self.conn, "a", task))
+                    consent["review_token"] = tracker.board_rules(*params, "task-review")["review_token"]
+
+    def test_finish_signals_other_projects_without_disclosing_their_rules(self):
+        task = self.shared()
+        self.write("plan", "plan", task_id=task)
+        actor = "chat:a"
+        with memory.transaction(self.conn):
+            tracker.board_rules(self.conn, "test", "b", task, "human:local", "task-add",
+                                revision=1, expected_version=0, text="Only for the second project")
+        for action, rev in (("release", 1), ("finish", 3)):
+            claim = self.write("claim", "claim-" + action, task_id=task, actor=actor, revision=rev)
+            params = dict(task_id=task, actor=actor, revision=rev + 1, claim_id=claim["claim_id"])
+            if action == "finish":
+                params["result"] = "Checked"
+            receipt = self.write(action, action, **params)
+            self.assertNotIn("task_rules_disabled", receipt)
+            self.assertEqual(receipt.get("other_task_rules_disabled", False), action == "finish")
+            self.assertNotIn("Only for the second project", json.dumps(receipt))
+            self.assertNotIn("review_token", receipt)
+            self.assertNotIn('"b"', json.dumps(receipt))
+        with memory.transaction(self.conn):
+            local = tracker.board_rules(self.conn, "test", "a", task, actor, "task-review")
+            other = tracker.board_rules(self.conn, "test", "b", task, actor, "task-review")
+            self.assertEqual(local["rules"], [])
+            self.assertFalse(other["applies"])
+            self.assertEqual(other["rules"][0]["text"], "Only for the second project")
+            tracker.board_rules(self.conn, "test", "b", task, actor, "task-delete", revision=5,
+                                expected_version=1, review_token=other["review_token"])
+        self.assertEqual(self.write("finish", "finish", **params), receipt)
+
+    def test_changed_task_rule_text_at_the_same_version_invalidates_consent(self):
+        task = self.direct()
+        self.write("plan", "plan", task_id=task)
+
+        def rules(action, **options):
+            with memory.transaction(self.conn):
+                return tracker.board_rules(self.conn, "test", "a", task, "human:local", action, **options)
+
+        for value in ("", " ", "a" * 2001, None):
+            with self.assertRaises(memory.MemoryError):
+                rules("task-add", revision=1, expected_version=0, text=value)
+        rules("task-add", revision=1, expected_version=0, text="One")
+        rules("task-add", revision=1, expected_version=1, text="Two")
+        claim = self.write("claim", "claim", task_id=task, revision=1, actor="human:local")
+        self.write("finish", "finish", task_id=task, result="Checked", revision=2, actor="human:local",
+                   claim_id=claim["claim_id"])
+        view = rules("task-review")
+        self.assertEqual([r["text"] for r in view["rules"]], ["One", "Two"])
+        with memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value=replace(value,'Two','New') WHERE key LIKE 'task-rules:%'")
+        with self.assertRaises(memory.MemoryError):
+            rules("task-delete", revision=3, expected_version=2, review_token=view["review_token"])
+        self.assertEqual(rules("task-review")["rules"][1]["text"], "New")
+        with memory.transaction(self.conn):
+            self.conn.execute("UPDATE metadata SET value='{}' WHERE key LIKE 'task-rules:%'")
+        with self.assertRaisesRegex(memory.MemoryError, "complete task rule set"):
+            rules("task-review")
 
     def test_global_projection_prefers_an_enrolled_project(self):
         with memory.transaction(self.conn):

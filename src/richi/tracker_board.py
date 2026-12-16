@@ -3,7 +3,7 @@
 import hmac
 import uuid
 
-from . import memory
+from . import memory, task_rules
 
 
 STAGES = ("planned", "in_progress", "done")
@@ -11,13 +11,13 @@ ACTIONS = {
     "plan": (("task_id",), ()),
     "claim": (("task_id", "actor", "revision"), ()),
     "release": (("task_id", "actor", "revision", "claim_id"), ()),
-    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ("checkpoint_skip",)),
+    "finish": (("task_id", "actor", "revision", "claim_id", "result"), ("checkpoint_skip", "task_rules_token")),
     "requeue": (("task_id", "actor", "revision"), ()),
 }
 
 
 def _enrolled(conn, task_id, project):
-    return conn.execute("""SELECT e.work_state FROM tracker_items ti JOIN entries e ON e.id = ti.entry_id
+    return conn.execute("""SELECT e.work_state, e.title FROM tracker_items ti JOIN entries e ON e.id = ti.entry_id
                            WHERE ti.entry_id = ? AND ti.role = 'task' AND (? IS NULL OR ti.project_id = ?)
                            AND NOT (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END)
                            LIMIT 1""", (task_id, project, project)).fetchone()
@@ -45,6 +45,23 @@ def _conflict(error_type, reason, task_id, row):
     error = error_type(reason)
     error.details = _public(task_id, row)
     return error
+
+
+def assignment(conn, task_id, project):
+    """Return the private board row only for an enrolled task in this project."""
+    member = _enrolled(conn, task_id, project)
+    if not member:
+        raise memory.NotFoundError("No such tracked task in this project: " + task_id)
+    row = conn.execute("SELECT task_id, stage, revision, owner, claim_id FROM tracker_board WHERE task_id = ?",
+                       (task_id,)).fetchone()
+    if not row:
+        raise memory.NotFoundError("Plan the task on the board first: " + task_id)
+    return dict(row, title=member["title"])
+
+
+def owns_claim(row, actor, claim_id):
+    return (row["stage"] == "in_progress" and row["owner"] == actor and isinstance(claim_id, str)
+            and hmac.compare_digest(row["claim_id"].encode(), claim_id.encode()))
 
 
 def _checkpoint_hint(values):
@@ -107,10 +124,13 @@ def transition(conn, action, values, conflict):
     else:
         if row["stage"] != "in_progress":
             raise _conflict(conflict, "The task has no active assignment", task_id, row)
-        if action != "requeue" and (row["owner"] != actor or not hmac.compare_digest(
-                row["claim_id"].encode(), values["claim_id"].encode())):
+        if action != "requeue" and not owns_claim(row, actor, values["claim_id"]):
             raise _conflict(conflict, "The active assignment belongs to a different claim", task_id, row)
         if action == "finish":
+            if actor.startswith("chat:"):
+                task_rules.check_finish(conn, memory, values["project"], row, values.get("task_rules_token"))
+            elif "task_rules_token" in values:
+                raise memory.MemoryError("--task-rules-token applies only to chat assignments")
             outcome = _experiment_outcome(conn, values)
             stage, status, owner, result = "done", "finished", actor, values["result"]
         else:
@@ -123,6 +143,11 @@ def transition(conn, action, values, conflict):
     if claim_id is not None:
         answer["claim_id"] = claim_id
     if actor.startswith("chat:"):
+        if action == "claim":
+            answer["task_rules_guidance"] = (
+                "Use rules show --task with this project, --revision and --claim-id before work and on resume. "
+                "Check again before consequential actions and finish. Pass task_rules.finish_token to "
+                "tracker finish as --task-rules-token if present.")
         answer["checkpoint_hint"] = _checkpoint_hint(values)
         answer["checkpoint_guidance"] = (
             "Read the current journal before retrying or handing off. When authorized, use checkpoint put "

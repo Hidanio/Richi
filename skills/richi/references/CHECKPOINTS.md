@@ -66,10 +66,15 @@ Switch to **Latest by topic** or **Full history**. Follow **Topic history** to
 see revisions of one decision. Use **Continue research** (also available from a task
 card on the map) to inspect interrupted topics, surviving temporary files and a
 plain-text continuation prompt with CLI verification commands. Use **Compare
-with previous** or **Select to compare** to diff two revisions, **Decision
-impact** to inspect downstream dependents, and **Final report** to assemble a
-Markdown summary. Expand **Sources and links** to see the evidence and
-dependencies.
+with previous** or **Select to compare** to compare the original text of two
+revisions. **Decision impact** shows downstream dependents. Expand **Sources
+and links** to see the evidence and dependencies.
+
+**Final report** opens a formatted summary of the task decisions. The
+consolidated table displays measurement values literally, including formulas
+such as `10*20*30`. Tables in your own text can use Markdown emphasis. Expand
+**Markdown source** to inspect the original text. **Copy Markdown** copies
+that source.
 
 Check `current`, `needs_recheck`, `recheck_reasons` and the cited evidence before
 using a result. Compare it with the current code, issue and target environment.
@@ -363,9 +368,9 @@ cite the same experiment or artifacts.
 
 ## Assemble a final task report
 
-Compile all topic conclusions, items requiring recheck, rejected alternatives
-and failed attempts, consolidated measurements and deduplicated sources into one
-JSON and Markdown deliverable:
+`checkpoint report` returns JSON with topic conclusions, items requiring recheck,
+rejected alternatives, failed attempts, consolidated measurements and deduplicated
+sources. The `markdown` field contains the report source.
 
 ```sh
 richi --project-path . checkpoint report task:EXAMPLE-17 --project demo
@@ -373,9 +378,10 @@ richi --project-path . checkpoint report task:EXAMPLE-17 --project demo --langua
 ```
 
 `ready_to_close` is `true` only when at least one topic exists and no current
-topic is unfinished or flagged with `needs_recheck`. When `--output` writes a
-new Markdown file for the owner only (existing files are never overwritten), publish it to the
-workspace store with [`artifact put`](ARTIFACTS.md) under `--type report` and
+topic is unfinished or flagged with `needs_recheck`. The `--output` option
+writes the `markdown` field to a new file accessible only to its owner.
+Existing files are never overwritten. Publish the report to the workspace
+store with [`artifact put`](ARTIFACTS.md) under `--type report` and
 `--task task:EXAMPLE-17`.
 
 ## What changes the next action

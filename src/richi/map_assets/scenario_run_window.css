@@ -86,11 +86,10 @@
 .rw-step-caret{font-size:11px;color:var(--muted);transition:transform .14s ease}
 .rw-step-card[open] .rw-step-caret{transform:rotate(90deg)}
 .rw-step-preview{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
-.rw-step-body{border-top:1px solid var(--line-subtle);padding:10px 13px;display:grid;gap:8px;background:var(--panel);font-size:12.5px}
+.rw-step-body{border-top:1px solid var(--line-subtle);padding:10px 13px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;background:var(--panel);font-size:12.5px}
 .rw-results,.rw-result-artifact,.rw-result-data>div{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;overflow-wrap:anywhere}
 .rw-results p{margin:0}.rw-result-artifact small{color:var(--muted)}
-.rw-observations{display:grid;gap:8px;margin:0;padding-inline-start:1.4em}
-.rw-observations small{color:var(--muted)}
+.rw-observations{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0;padding-inline-start:1.4em}
 .rw-result-data summary{width:fit-content;color:var(--accent);cursor:pointer}
 .rw-result-data ul{padding-inline-start:1.5em;margin:0}
 .rw-result-data>div{padding-block:8px;max-height:24em;overflow:auto}

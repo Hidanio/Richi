@@ -13,6 +13,8 @@ A to-do records a thought. A backlog task describes an expected outcome. Plannin
 5. To record an idea while working, open the task and choose **Capture a task thought**. The form fills in the source. Enter the thought and press **Capture**. It appears in To-do and as a sticker on the source task. If you later promote it, you can follow the links to both tasks.
 6. Return to the in-progress task. To complete it, choose **Finish**, enter the work result and confirm with **Finish**. The task moves to **Done**.
 
+Task cards render Markdown in full descriptions and results. If you see a plain-text excerpt, choose **Read more** to see the formatted text. The card displays task rules verbatim.
+
 The board previews the first two tasks awaiting planning. **Full backlog** opens the rest. **Workspace agents** lists integrations and custom agents. Each claim uses the identity of the caller. The editable map and regular terminal use the ID `human:local`, shown as **You (local)** on the board. A bound agent chat uses `chat:<chat ID>`.
 
 Use **Knowledge** to search the project's materials, concepts and tools. Filter by type or hypothesis and open a result to read its sources. If the tab reports a draft storage problem, copy your text before navigating away. If a command could not be sent, restore access to tab storage and submit it again.
@@ -41,6 +43,24 @@ richi --project-path . tracker claim TASK_ID --project demo --revision 1 --reque
 richi --project-path . tracker list --view in_progress --project demo
 ```
 
+[Load the task's local rules](RULES.md#instructions-for-one-task) in the
+registered project tracking it. Recheck on resume or switch. Apply only
+`task_rules.rules` from this check to the selected assignment alongside
+standing rules. Stop dependent actions if the check fails or the field is
+missing. Ask about conflicts.
+
+```sh
+richi --project-path . rules show --task TASK_ID --revision 2 --claim-id CLAIM_ID
+```
+
+Recheck after adding a rule, before consequential actions and before finishing.
+If the selected project has task rules, include `--task-rules-token TOKEN`
+in either `tracker finish` example below. Use `task_rules.finish_token` from
+the latest check for this claim and set. Omit the option for an empty set
+or a local operator. On `task_rules_changed`, the claim stays active. Reread
+the rules, apply them, recheck the result and retry with the new token.
+If replaying a successful request, keep all arguments unchanged.
+
 **Keep the next agent informed.** Chat receipts for `claim`, `release` and `finish` include `checkpoint_hint` and `checkpoint_guidance`. Read the current journal before retrying an experiment. When authorized, [save a checkpoint](CHECKPOINTS.md) for a decision, a changed assumption or an unsuccessful or paused trial. Before a handoff, record what remains to be checked. Skip routine edits. A board transition does not create a checkpoint.
 
 **Finish an experiment.** Add `--experiment EXPERIMENT` to the finish command below, using the ID from `richi cleanup start`. Richi builds a read-only inventory before marking the task done and includes it in `cleanup_report`. Show it to the user for separate approval of individual paths. [Experiment cleanup](CLEANUP.md)
@@ -60,6 +80,19 @@ richi --project-path . tracker capture "Compare memory across runs" --project de
 richi --project-path . tracker finish TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --result "Opened the saved report from a second chat" --request-id finish-demo-1
 richi --project-path . tracker list --project demo --view done
 ```
+
+**Review rules after completion.** Finishing disables all sets. On `finish`,
+`release` and `requeue`, `task_rules_disabled: true` covers only the selected
+project. Only `finish` can report `other_task_rules_disabled: true` when other
+projects tracking the task retain rules. The flag omits their names and text.
+Tell the user about each flag.
+
+Once the task reaches **Done**, the finishing chat or local operator can
+[review rules for deletion](RULES.md#instructions-for-one-task). Choose a
+project on the editable task card with the project filter cleared or pass its
+ID or path to `rules task-review`. Show the project, task ID, board revision,
+set version and all rules without applying them. Keep the text unless the user
+separately approves deleting that exact set and version.
 
 ## Reconstruct the work
 
@@ -105,7 +138,7 @@ richi --project-path . tracker add "Measure index memory" --project demo --outco
 richi --project-path . tracker promote OPEN_TODO_ID --project demo --task-id DESTINATION_ID --request-id link-demo-1
 ```
 
-**Release an active claim.** If the owner needs to stop before finishing, use `release` in the claiming chat. Substitute the ID, private claim ID and current revision of an **in-progress** assignment. This returns it to Planned.
+**Release an active claim.** If the owner needs to stop before finishing, use `release` in the claiming chat. Substitute the ID, private claim ID and current revision of an **in-progress** assignment. This returns it to Planned. Both `release` and `requeue` end the assignment and keep the rules for the next claim. Stop applying them immediately.
 
 ```sh
 richi --project-path . tracker release TASK_ID --project demo --revision 2 --claim-id CLAIM_ID --request-id release-demo-1
