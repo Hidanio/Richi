@@ -137,6 +137,22 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                         agent_setup.command(["--agent", agent, *args])
                     self.assertEqual(before, (settings.read_bytes(), script.read_bytes()))
 
+    def test_similar_paths_and_non_hook_commands_do_not_prevent_disabling(self):
+        settings = self.home / ".claude/settings.json"
+        settings.parent.mkdir(parents=True)
+        status = {"type": "command", "command": "ls ~/.claude/richi/checkpoint_bridge.py || echo disabled"}
+        other = [{"type": "command", "command": "python -I " + path} for path in
+                 ("/opt/not-richi/checkpoint_bridge.py", "/opt/richi/checkpoint_bridge.py.sample")]
+        settings.write_text(json.dumps({"statusLine": status, "hooks": {"Stop": [{"hooks": other}]}}))
+        self.hooks("claude", "off")
+        self.assertEqual(self.hooks("claude", action="--status")["status"], "disabled")
+        self.hooks("claude", "once")
+        self.assertEqual(self.hooks("claude", "off")["checkpoint_hooks"], "off")
+        saved = json.loads(settings.read_text())
+        self.assertEqual(saved["statusLine"], status)
+        self.assertEqual(saved["hooks"]["Stop"], [{"hooks": other}])
+        self.assertTrue(checkpoint_setup._uses_bridge({"command": "sh -c 'python -I /x/richi/checkpoint_bridge.py'"}))
+
     def test_interrupted_first_setup_restores_the_original_shared_settings(self):
         for agent, relative in (("claude", ".claude/settings.json"), ("cursor", ".cursor/hooks.json")):
             with self.subTest(agent=agent):

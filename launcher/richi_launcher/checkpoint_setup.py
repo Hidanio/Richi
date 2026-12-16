@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import shlex
 
 from . import agent_adapters
@@ -56,7 +57,8 @@ def _uses_bridge(value):
         return False
     command = value.get("command")
     if isinstance(command, str) and SCRIPT in command:
-        if "richi/" + SCRIPT in command:
+        # A shell wrapper may quote the whole invocation as one argument.
+        if re.search(r"""(?:^|[/\s'"])richi/""" + re.escape(SCRIPT) + r"""(?=$|[\s'";|&)<>])""", command):
             return True
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
@@ -113,13 +115,14 @@ def _encoded(data):
     return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
 
 
-def _check_unowned(settings, receipt, files):
+def _check_unowned(agent, settings, receipt, files):
     value = files.snapshot(settings)
     if value["kind"] != "file":
         return
     raw = files.contents(value)
     try:
-        registered = _uses_bridge(_object(raw))
+        data = _object(raw)
+        registered = _uses_bridge(data if agent == "antigravity" else data.get("hooks"))
     except (ValueError, RecursionError):
         registered = SCRIPT.encode() in raw
     if registered:
@@ -156,7 +159,7 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
         if status or requested == "off" or (current and not requested):
             # Legacy connections have no receipt. A restored profile can also
             # have active commands but no receipt to prove ownership.
-            _check_unowned(settings, receipt, files)
+            _check_unowned(agent, settings, receipt, files)
             return dict(result, status="disabled" if status else "planned"), operations
     elif not current:
         raise ConfigError("Checkpoint hooks already exist for an unregistered agent: " + agent)
