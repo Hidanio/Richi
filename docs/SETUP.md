@@ -392,7 +392,10 @@ Check the paths in the preview. With hooks enabled, setup installs a small
 Python script in the agent profile and updates Claude's `settings.json` or
 the other clients' `hooks.json`. Backups use the usual setup directory.
 An edited registration or script stops the change. Review those edits
-before retrying. In Codex, review the commands and approve them in `/hooks`
+before retrying. If Codex and Claude share a profile directory, each keeps
+its own script. Codex, Cursor and Antigravity use different formats for
+`hooks.json`. Use separate files or enable checkpoint hooks for just one
+agent per file. In Codex, review the commands and approve them in `/hooks`
 or Settings → Hooks. Start a new chat to pick up the changes.
 
 Before uninstalling Richi or rolling back to a launcher without this option,

@@ -120,8 +120,14 @@ def install(args):
             "off": "Skip checkpoint hooks or remove this agent's managed checkpoint hooks.",
         }
         setup_plan.update(checkpoint_hooks=hooks or "auto", checkpoint_policy=detail[hooks],
-                          checkpoint_settings=str(profile / ("settings.json" if agent == "claude" else "hooks.json")),
-                          checkpoint_script=str(checkpoint_setup.script_path(profile, agent)))
+                          checkpoint_settings=str(profile / ("settings.json" if agent == "claude" else "hooks.json")))
+        if owner:
+            setup_plan["checkpoint_directory"] = str(profile / "richi")
+            setup_plan["checkpoint_path_selection"] = (
+                "Existing registrations keep their script paths. Preview exact changes with richi setup --agent "
+                + agent + (" --checkpoint-hooks " + hooks if hooks else "") + " --dry-run.")
+        elif hooks != "off":
+            setup_plan["checkpoint_script"] = str(checkpoint_setup.script_path(profile, agent))
         if agent == "codex" and hooks != "off":
             setup_plan["checkpoint_trust"] = "Review and approve enabled commands in Codex /hooks."
     elif hooks:

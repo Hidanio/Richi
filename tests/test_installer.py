@@ -66,6 +66,13 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.args.agent = "cursor"
         self.args.replace_skill = True
         self.args.checkpoint_hooks = "off"
+        self.args.dry_run = True
+        preview = self.run_install()
+        self.assertNotIn("checkpoint_script", preview)
+        self.assertEqual(preview["checkpoint_directory"], str(self.home / ".cursor/richi"))
+        self.assertIn("richi setup --agent cursor --checkpoint-hooks off --dry-run",
+                      preview["checkpoint_path_selection"])
+        self.args.dry_run = False
         console = self.prefix / "bin/richi"
         with patch.object(installer, "_run", side_effect=["", "--checkpoint-hooks {remind,once,off}",
                                                          '{"status":"disabled","checkpoint_hooks":"off"}']) as run:

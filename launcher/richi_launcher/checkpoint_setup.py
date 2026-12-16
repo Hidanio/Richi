@@ -58,14 +58,30 @@ def _object(raw):
     return data
 
 
-def _uses_bridge(value):
+def _other_agent(command, agent):
+    """Recognize a neighboring registration even with the original shared script layout."""
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return False
+    if len(args) != 7 or args[1] != "-I" or args[3] != "--agent" or args[5] != "--mode":
+        return False
+    other = args[4]
+    path = Path(args[2]).parts
+    return (other in EVENTS and other != agent and args[6] in ("once", "remind")
+            and (path[-3:] == ("richi", other, SCRIPT) or path[-2:] == ("richi", SCRIPT)))
+
+
+def _uses_bridge(value, agent=None):
     """Check command arguments, leaving comments and unrelated settings alone."""
     if isinstance(value, list):
-        return any(_uses_bridge(item) for item in value)
+        return any(_uses_bridge(item, agent) for item in value)
     if not isinstance(value, dict):
         return False
     command = value.get("command")
     if isinstance(command, str) and SCRIPT in command:
+        if agent and _other_agent(command, agent):
+            return False
         # A shell wrapper may quote the whole invocation as one argument.
         if BRIDGE_PATH.search(command):
             return True
@@ -76,7 +92,7 @@ def _uses_bridge(value):
                 return True
         except ValueError:
             return True
-    return any(_uses_bridge(item) for item in value.values())
+    return any(_uses_bridge(item, agent) for item in value.values())
 
 
 def _merge(data, agent, old, new, preserved):
@@ -105,8 +121,13 @@ def _merge(data, agent, old, new, preserved):
             group.pop(indices[event])
             if not group and event not in preserved:
                 del hooks[event]
-    if _uses_bridge(hooks):
+    if _uses_bridge(hooks, agent):
         raise ValueError("unmanaged Richi checkpoint hook already exists")
+    # Codex, Cursor and Antigravity use incompatible layouts for hooks.json.
+    # Refuse a new collision, but allow an existing owner to turn theirs off.
+    if new and not old and agent != "claude" and _uses_bridge(data):
+        raise ValueError("another agent uses this hooks.json for checkpoints. "
+                         "Choose separate profiles or use --checkpoint-hooks off")
     if agent == "antigravity":
         if new:
             data[GROUP] = new
@@ -131,7 +152,7 @@ def _check_unowned(agent, settings, receipt, files):
     raw = files.contents(value)
     try:
         data = _object(raw)
-        registered = _uses_bridge(data if agent == "antigravity" else data.get("hooks"))
+        registered = _uses_bridge(data if agent == "antigravity" else data.get("hooks"), agent)
     except (ValueError, RecursionError):
         registered = SCRIPT.encode() in raw
     if registered:

@@ -175,6 +175,37 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
     def test_shared_profile_claude_first(self):
         self._shared_profile("claude", "codex")
 
+    def _shared_file(self, neighbor, codex_first):
+        first, second = ("codex", neighbor) if codex_first else (neighbor, "codex")
+        profile = self.home / (".cursor" if neighbor == "cursor" else ".gemini/config")
+        with patch.dict("os.environ", {"CODEX_HOME": str(profile)}):
+            active = self.hooks(first, "once")
+            settings = Path(active["settings"])
+            original = settings.read_bytes()
+            with self.assertRaisesRegex(ConfigError, "separate profiles"):
+                self.configure("--agent", second)
+            self.assertEqual(settings.read_bytes(), original)
+            self.assertEqual(self.hooks(second, "off")["checkpoint_hooks"], "off")
+            self.assertEqual(self.configure("--agent", second)["changes"], [])
+            self.assertEqual(self.configure("--agent", first)["checkpoint_hooks"], "once")
+            self.hooks(first, "off")
+            self.assertFalse(Path(active["script"]).exists())
+            self.hooks(second, "remind")
+            self.assertEqual(self.configure("--agent", first)["checkpoint_hooks"], "off")
+            self.hooks(second, "off")
+
+    def test_cursor_uses_codex_hook_file(self):
+        self._shared_file("cursor", True)
+
+    def test_codex_uses_cursor_hook_file(self):
+        self._shared_file("cursor", False)
+
+    def test_antigravity_uses_codex_hook_file(self):
+        self._shared_file("antigravity", True)
+
+    def test_codex_uses_antigravity_hook_file(self):
+        self._shared_file("antigravity", False)
+
     def test_first_layout_keeps_its_script_until_explicit_removal(self):
         legacy = self.home / ".codex/richi/checkpoint_bridge.py"
         with patch.object(checkpoint_setup, "script_path", return_value=legacy):
