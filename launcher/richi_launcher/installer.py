@@ -75,6 +75,8 @@ def _connect(console, args, agent, hooks):
                               "Choose a release that lists this option in richi setup --help.")
         setup += ["--checkpoint-hooks", hooks]
     result = json.loads(_run(setup))
+    if result.get("agent_setup_problem"):
+        raise ConfigError("Checkpoint hooks disabled. Agent setup needs repair: " + result["agent_setup_problem"])
     if hooks and result.get("checkpoint_hooks") != hooks:
         raise ConfigError("Setup did not confirm --checkpoint-hooks " + hooks +
                           ". Check richi setup --agent " + agent + " --status.")

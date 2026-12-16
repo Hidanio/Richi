@@ -80,7 +80,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                 self.assertEqual(settings.read_text(), "unrelated syntax")
 
     def test_terminal_uses_the_confirmed_mode_and_cancellation_writes_nothing(self):
-        def answer(replies):
+        def answer(replies, *, menu=False):
             normal_open = open
             terminal = unittest.mock.MagicMock()
             terminal.__enter__.return_value = terminal
@@ -90,7 +90,7 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                 return terminal if path == "/dev/tty" else normal_open(path, *args, **kwargs)
 
             with patch("builtins.open", intercept), patch("sys.stderr", io.StringIO()):
-                return agent_setup.command([])
+                return agent_setup.agents_command([]) if menu else agent_setup.command([])
 
         before = self.paths()
         self.assertEqual(answer(["once", "n"])["status"], "cancelled")
@@ -98,6 +98,12 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         self.assertEqual(answer(["off", "y"])["checkpoint_hooks"], "off")
         self.assertEqual(self.configure()["checkpoint_hooks"], "off")
         self.assertFalse((self.home / ".codex/hooks.json").exists())
+        # An already configured agent has no file changes until a mode is chosen.
+        self.assertEqual(answer(["1", "once", "y"], menu=True)["checkpoint_hooks"], "once")
+        self.assertEqual(agent_setup.agents_command(["--status"])["agents"][0]["checkpoint_hooks"], "once")
+        self.assertEqual(answer(["1", "off", "n"], menu=True)["status"], "cancelled")
+        self.assertEqual(self.configure()["checkpoint_hooks"], "once")
+        self.assertEqual(answer(["1", "off", "y"], menu=True)["checkpoint_hooks"], "off")
 
     def test_unregistered_receipt_rejects_reconnecting_over_managed_files(self):
         result = self.configure()
@@ -106,6 +112,30 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         with self.assertRaisesRegex(ConfigError, "unregistered agent"):
             self.configure()
         self.assertEqual(Path(result["settings"]).read_bytes(), original)
+
+    def test_off_keeps_ordinary_repairs_in_the_same_plan(self):
+        initial = self.configure()
+        command = Path(initial["command"])
+        command.unlink()
+        preview = self.hooks("codex", "off", "--dry-run")
+        self.assertIn(str(command), preview["changes"])
+        self.assertFalse(command.exists())
+        self.assertEqual(self.hooks("codex", "off")["status"], "configured")
+        self.assertTrue(command.is_symlink())
+        status = agent_setup.command(["--status"])
+        self.assertEqual((status["status"], status["checkpoint_hooks"]), ("configured", "off"))
+
+    def test_missing_receipt_does_not_report_active_hooks_as_disabled(self):
+        for agent in agent_adapters.AGENTS:
+            with self.subTest(agent=agent):
+                result = self.hooks(agent, "once")
+                (self.root / ("checkpoint-hooks-" + agent + ".json")).unlink()
+                settings, script = Path(result["settings"]), Path(result["script"])
+                before = settings.read_bytes(), script.read_bytes()
+                for args in (["--status"], ["--checkpoint-hooks", "off", "--yes"], ["--dry-run"]):
+                    with self.assertRaisesRegex(ConfigError, "matching receipt"):
+                        agent_setup.command(["--agent", agent, *args])
+                    self.assertEqual(before, (settings.read_bytes(), script.read_bytes()))
 
     def test_interrupted_first_setup_restores_the_original_shared_settings(self):
         for agent, relative in (("claude", ".claude/settings.json"), ("cursor", ".cursor/hooks.json")):
@@ -169,13 +199,14 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                 self.assertEqual(set(plan["events"]), expected[agent])
                 self.assertEqual(paths, self.paths())
                 self.assertEqual(settings.read_bytes(), before)
-                self.assertEqual(plan["mode"], "off")
+                self.assertEqual(plan["previous_checkpoint_hooks"], "off")
+                self.assertEqual(plan["checkpoint_hooks"], "remind")
                 if agent == "codex":
                     self.assertIn("trust", plan["next_step"])
 
                 for mode in ("remind", "once"):
                     result = self.hooks(agent, mode)
-                    self.assertEqual((result["status"], result["mode"]), ("configured", mode))
+                    self.assertEqual((result["status"], result["checkpoint_hooks"]), ("configured", mode))
                     self.assertEqual((result["settings"], result["script"]), (str(settings), str(script)))
                     self.assertEqual(script.read_bytes(), Path(checkpoint_setup.__file__).with_name(script.name).read_bytes())
                     self.assertEqual(settings.stat().st_mode & 0o777, 0o640)
@@ -201,13 +232,13 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                         elif event in ("stop", "subagentStop"):
                             self.assertEqual(entry["loop_limit"], 1)
                     status = self.hooks(agent, action="--status")
-                    self.assertEqual((status["mode"], status["changes"]), (mode, []))
+                    self.assertEqual((status["checkpoint_hooks"], status["changes"]), (mode, []))
                     after = self.paths()
                     self.assertEqual(self.hooks(agent, mode)["changes"], [])
                     self.assertEqual(self.configure("--agent", agent)["changes"], [])
                     self.assertEqual(self.paths(), after)
                     self.assertEqual(manifest.read_bytes(), original)
-                self.assertEqual(self.hooks(agent, "off")["status"], "disabled")
+                self.assertEqual(self.hooks(agent, "off")["checkpoint_hooks"], "off")
                 self.assertEqual(self.hooks(agent, "off")["changes"], [])
                 self.assertEqual(json.loads(settings.read_bytes()), data)
                 self.assertFalse(script.exists())
@@ -264,7 +295,10 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             result = self.hooks("codex")
         settings = Path(result["settings"])
         self.assertEqual(set(json.loads(settings.read_bytes())["hooks"]), set(older["codex"]))
-        self.assertEqual(self.hooks("codex", action="--status")["events"], list(older["codex"]))
+        stale = self.hooks("codex", action="--status")
+        self.assertEqual(stale["events"], list(older["codex"]))
+        self.assertEqual(stale["status"], "repair_required")
+        self.assertEqual(agent_setup.command(["--status"])["status"], stale["status"])
         self.hooks("codex")
         self.assertIn("Interrupt", json.loads(settings.read_bytes())["hooks"])
         with patch.dict(checkpoint_setup.EVENTS, older):
@@ -334,7 +368,10 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
             self.assertEqual(self.hooks("codex", action="--status")["status"], "configured")
             with self.assertRaises(ConfigError):
                 self.hooks("codex", "once")
-            self.hooks("codex", "off")
+            disabled = self.configure("--no-path", "--checkpoint-hooks", "off")
+            self.assertEqual(disabled["status"], "repair_required")
+            self.assertEqual(disabled["checkpoint_hooks"], "off")
+            self.assertIn("agent_setup_problem", disabled)
             self.assertFalse(Path(result["script"]).exists())
 
     def test_activation_and_rollback_preserve_checkpoint_hooks(self):

@@ -105,7 +105,8 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         status = agent_setup.command(["--agent", "antigravity", "--status"])
         self.assertEqual((status["status"], status["changes"]), ("configured", []))
         discovered = agent_setup.agents_command(["--status"])["agents"]
-        self.assertIn({"agent": "antigravity", "detected": True, "status": "configured"}, discovered)
+        self.assertIn({"agent": "antigravity", "detected": True, "status": "configured",
+                       "checkpoint_hooks": "remind"}, discovered)
         self.assertFalse((self.home / ".codex").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertFalse((self.home / ".cursor").exists())

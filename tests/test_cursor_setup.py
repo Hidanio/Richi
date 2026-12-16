@@ -86,7 +86,8 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         status = agent_setup.command(["--agent", "cursor", "--status"])
         self.assertEqual((status["status"], status["changes"]), ("configured", []))
         discovered = agent_setup.agents_command(["--status"])["agents"]
-        self.assertIn({"agent": "cursor", "detected": True, "status": "configured"}, discovered)
+        self.assertIn({"agent": "cursor", "detected": True, "status": "configured",
+                       "checkpoint_hooks": "remind"}, discovered)
         self.assertFalse((self.home / ".codex").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertFalse(list(self.home.rglob("*.sqlite3")))

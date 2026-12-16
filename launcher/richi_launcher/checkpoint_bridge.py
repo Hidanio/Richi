@@ -93,6 +93,27 @@ def _scope(agent, data):
     return chat, cwd
 
 
+def _preview_only(exe, args):
+    # Listing tests or compiling a test binary is not a test result.
+    flags = {
+        "pytest": {"--co", "--collectonly", "--fixtures", "--fixtures-per-test", "--setup-only",
+                   "--setup-plan", "--markers", "-V"},
+        "go": {"-c", "-list", "-n"},
+        "make": {"-n", "--just-print", "--recon"},
+        "ctest": {"-N", "--show-only"},
+        "dotnet": {"--list-tests", "-t"},
+        "tox": {"-l", "--listenvs", "--showconfig"},
+    }
+    options = flags.get("pytest" if exe == "py.test" else exe, set())
+    if any(arg.split("=", 1)[0] in options for arg in args):
+        return True
+    if exe in ("npm", "yarn", "pnpm", "bun", "npx", "vitest", "jest"):
+        command = [exe, *args]
+        return ("--listTests" in args or "--showConfig" in args
+                or ("vitest", "list") in zip(command, args))
+    return False
+
+
 def _command(command, chat):
     # Classify only a single direct invocation. Text printed by a command,
     # command substitutions and compound shell statements are not evidence.
@@ -110,7 +131,7 @@ def _command(command, chat):
     args = list(shell)
     if not args or any(re.fullmatch(r"[();<>|&]+", s) for s in args):
         return
-    if any(s in ("--version", "--help", "-h", "--collect-only", "--no-run") for s in args):
+    if any(s in ("--version", "--help", "-h", "--collect-only", "--no-run", "--dry-run", "--list") for s in args):
         return
     if args[0] == "env":
         args.pop(0)
@@ -130,6 +151,8 @@ def _command(command, chat):
                 return "check"
         elif args and re.search(r"(?:^|/)(?:experiments|benchmarks|tests)/[^/].*\.py$", args[0]):
             return "check"
+    if _preview_only(exe, args):
+        return
     if exe == "richi":
         while args:
             flag = args.pop(0)

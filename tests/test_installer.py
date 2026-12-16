@@ -76,6 +76,12 @@ class FirstInstallFailureTests(unittest.TestCase):
                  "--checkpoint-hooks", "off"],
             ])
 
+    def test_hook_removal_alone_does_not_claim_to_repair_the_installation(self):
+        response = '{"checkpoint_hooks":"off","agent_setup_problem":"edited instructions"}'
+        with patch.object(installer, "_run", side_effect=["--checkpoint-hooks", response]):
+            with self.assertRaisesRegex(ConfigError, "needs repair: edited instructions"):
+                installer._connect(self.prefix / "bin/richi", self.args, "codex", "off")
+
     def test_old_release_uses_ordinary_setup_unless_mode_was_requested(self):
         console = self.prefix / "bin/richi"
         with patch.object(installer, "_run", return_value='{"status":"configured"}') as run:

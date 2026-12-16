@@ -113,14 +113,29 @@ def _encoded(data):
     return (json.dumps(data, indent=2, allow_nan=False) + "\n").encode()
 
 
+def _check_unowned(settings, receipt, files):
+    value = files.snapshot(settings)
+    if value["kind"] != "file":
+        return
+    raw = files.contents(value)
+    try:
+        registered = _uses_bridge(_object(raw))
+    except (ValueError, RecursionError):
+        registered = SCRIPT.encode() in raw
+    if registered:
+        raise ConfigError("Unmanaged checkpoint hook in " + str(settings) +
+                          ". Restore the matching receipt " + str(receipt) +
+                          " or review the registration before continuing. No hooks were removed.")
+
+
 def plan(ctx, agent, current, operations, *, files, requested=None, status=False):
     """Keep hook ownership separate from the rollback-compatible agent manifest."""
     if agent not in EVENTS:
-        if requested and requested != "off":
+        if requested:
             raise ConfigError("Checkpoint hooks are unavailable for " + agent)
         return {}, operations
-    result = {"agent": agent, "scope": "user", "mode": "off", "checkpoint_hooks": "off",
-              "requested_mode": "off", "events": [], "changes": []}
+    result = {"agent": agent, "scope": "user", "checkpoint_hooks": "off",
+              "previous_checkpoint_hooks": "off", "events": [], "changes": []}
     if not current and status:
         return dict(result, status="not_configured"), operations
     adapter = agent_adapters.get(agent)
@@ -138,9 +153,10 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
     receipt = root / ("checkpoint-hooks-" + agent + ".json")
     ownership = files.snapshot(receipt)
     if ownership["kind"] == "absent":
-        # No receipt means disabled for existing connections, including legacy
-        # installs. Never touch unrelated hook files while connecting with off.
         if status or requested == "off" or (current and not requested):
+            # Legacy connections have no receipt. A restored profile can also
+            # have active commands but no receipt to prove ownership.
+            _check_unowned(settings, receipt, files)
             return dict(result, status="disabled" if status else "planned"), operations
     elif not current:
         raise ConfigError("Checkpoint hooks already exist for an unregistered agent: " + agent)
@@ -209,11 +225,11 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
     ops.extend([script_op, settings_op] if new else [settings_op, script_op])
     ops.append(files.change(receipt, owner, before=ownership))
     changes = [op["path"] for op in ops if op["before"] != op["after"]]
-    result.update(mode=mode, checkpoint_hooks=target, requested_mode=target,
+    result.update(previous_checkpoint_hooks=mode, checkpoint_hooks=target,
                   settings=str(settings), script=str(script), changes=changes,
                   events=list(old if status else new), backups=str(root / "setup-backups"))
     if status:
-        return dict(result, status="configured" if old else "disabled"), ops
+        return dict(result, status="repair_required" if changes else "configured"), ops
     result["next_step"] = ("Review and trust the hooks in /hooks or Settings > Hooks before starting a new chat."
                            if agent == "codex" and new else "Start a new chat to pick up the configuration.")
     return dict(result, status="planned"), ops

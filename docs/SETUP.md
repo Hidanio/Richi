@@ -247,10 +247,10 @@ the integration never requires deleting the whole AGENTS.md file.
 
 If Richi is already installed, start with `richi agents --status` in a terminal.
 This read-only command lists the clients this package supports, whether it
-detected each client and whether it is configured. Run `richi agents` to open
-the interactive menu. Connect each client you want to use. The menu uses
-`remind` for new connections and shows how to change the mode with
-`richi setup`. To select another mode from the start, use
+detected each client and which checkpoint mode each connection uses. Run
+`richi agents` to open the interactive menu. Select a connected agent to
+change its mode or turn off checkpoint hooks. New connections default to
+`remind`. To select another mode from the start, use
 [setup with an explicit mode](#checkpoint-hooks).
 
 On Richi 1.0.1, use `richi setup --yes` to connect Codex and `richi setup --status`

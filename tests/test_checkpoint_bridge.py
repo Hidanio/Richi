@@ -143,12 +143,17 @@ class CheckpointBridgeTests(unittest.TestCase):
 
     def test_classify_checks_conservatively(self):
         for cmd in ("pytest", "env TEST=1 python3 -m pytest", "python experiments/a/run.py", "cargo test",
-                    "npm run test:unit", "uv run python -m unittest discover", "go test -race ./..."):
+                    "npm run test:unit", "uv run python -m unittest discover", "go test -race ./...",
+                    "pytest -c pytest.ini", "npx vitest run", "jest -t example"):
             with self.subTest(cmd=cmd):
                 self.invoke("claude", bash(cmd, tool_response={"stdout": "", "interrupted": False}))
                 self.signal("result")
         for cmd in ("echo pytest", "cat tests/a.py", "go testx", "git diff && pytest", "echo 'x';pytest",
                     "npm install", "pytest --collect-only", "pytest | tee log", "pytest $(cmd)", "python app.py",
+                    "python3 -m pytest --co -q", "py.test --fixtures", "pytest --setup-plan", "go test -c",
+                    "go test -list .", "go test -list=.", "jest --listTests", "npm test --dry-run",
+                    "npx vitest list", "vitest list", "ctest --show-only=json-v1", "make test -n",
+                    "dotnet test --list-tests", "cargo test -- --list", "tox -l",
                     "richi checkpoint put TASK --help", "richi --chat other checkpoint put TASK"):
             with self.subTest(cmd=cmd):
                 self.ignored("codex", bash(cmd, tool_response={"exit_code": 0}))

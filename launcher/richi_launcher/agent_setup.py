@@ -1188,12 +1188,17 @@ def setup_parser():
 def _setup_plan(ctx, args):
     from . import checkpoint_setup
     current = _load(ctx, args.agent)
-    if args.status or (current and args.checkpoint_hooks == "off" and args.agent in checkpoint_setup.EVENTS
-                       and not (args.no_path or args.replace_skill)):
-        # Removal must work even when unrelated agent instructions need repair.
+    if args.status:
         return checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
-                                     requested=args.checkpoint_hooks, status=args.status)
-    record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
+                                     requested=args.checkpoint_hooks, status=True)
+    try:
+        record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
+    except ConfigError as exc:
+        # Keep removal available when ordinary setup cannot repair a user edit.
+        if not current or args.checkpoint_hooks != "off" or args.replace_skill:
+            raise
+        hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, [], files=files, requested="off")
+        return dict(hooks, agent_setup_problem=str(exc)), ops
     hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, ops, files=files, requested=args.checkpoint_hooks)
     changed = [op["path"] for op in ops if op["before"] != op["after"]]
     result = {**hooks, "status": "planned", "agent": args.agent, "scope": "user",
@@ -1259,7 +1264,7 @@ def _preview(ctx, inspect, *args):
         return inspect(ctx, *args)
 
 
-def command(argv):
+def command(argv, *, from_menu=False):
     from . import installation
     args = setup_parser().parse_args(argv)
     ctx = installation._context()
@@ -1270,13 +1275,14 @@ def command(argv):
         result = _preview(ctx, _inspect, args)
     if not args.yes and result.get("pending_recovery"):
         raise ConfigError("A setup transaction was interrupted; rerun setup to recover it")
-    if not args.yes and result["changes"]:
+    if not args.yes and (result["changes"] or (from_menu and "checkpoint_hooks" in result)):
         try:
             with open("/dev/tty", "r+") as terminal:
                 # The plan is shown to someone who can answer; without a
                 # terminal stderr holds only the error object.
                 print(json.dumps(result, indent=2), file=sys.stderr)
-                question = "Connect Richi to " + args.agent + " for this user? [y/N] "
+                question = ("Connect Richi to " + args.agent + " for this user? [y/N] "
+                            if result["changes"] else "Keep the current setup? [y/N] ")
                 choose = "checkpoint_hooks" in result and args.checkpoint_hooks is None
                 if choose:
                     terminal.write("Checkpoint hooks: " + result["checkpoint_hooks"] +
@@ -1310,9 +1316,7 @@ def command(argv):
         if result["changes"]:
             transaction = files.begin(ctx, ops)
             files.finish(ctx, transaction)
-    if "checkpoint_hooks" in result:
-        result["mode"] = result["checkpoint_hooks"]
-    return dict(result, status="configured" if "skill" in result else "disabled")
+    return dict(result, status="repair_required" if "agent_setup_problem" in result else "configured")
 
 
 def agents_parser():
@@ -1336,7 +1340,10 @@ def _agents(ctx):
     for name in agent_adapters.AGENTS:
         item = {"agent": name, "detected": agent_adapters.get(name).detected()}
         try:
-            item["status"] = _status(ctx, name, records.get(name), pending)["status"]
+            state = _status(ctx, name, records.get(name), pending)
+            item["status"] = state["status"]
+            if "checkpoint_hooks" in state:
+                item["checkpoint_hooks"] = state["checkpoint_hooks"]
         except ConfigError as exc:
             item.update(status="conflict", error=str(exc))
         items.append(item)
@@ -1362,7 +1369,9 @@ def agents_command(argv):
         try:
             with open("/dev/tty", "r+") as terminal:
                 for index, item in enumerate(items, 1):
+                    mode = item.get("checkpoint_hooks")
                     terminal.write(str(index) + ". " + item["agent"] + ": " + item["status"] +
+                                   (" [checkpoints: " + mode + "]" if mode else "") +
                                    (" (found)" if item["detected"] else " (not detected)") + "\n")
                 terminal.write(str(len(items) + 1) + ". Check for new agents\n0. Cancel\nChoose: ")
                 terminal.flush()
@@ -1374,5 +1383,5 @@ def agents_command(argv):
         if choice == str(len(items) + 1):
             continue
         if choice in (str(index) for index in range(1, len(items) + 1)):
-            return command(["--agent", items[int(choice) - 1]["agent"]])
+            return command(["--agent", items[int(choice) - 1]["agent"]], from_menu=True)
         return {"status": "cancelled"}
