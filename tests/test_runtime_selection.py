@@ -56,9 +56,9 @@ class RuntimeSelectionTests(unittest.TestCase):
         (package / "__init__.py").write_text('__version__ = "' + version + '"\n',
                                              encoding="utf-8")
 
-    def command(self, *args, ok=True, cwd=None, input_json=None):
+    def command(self, *args, ok=True, cwd=None, input_json=None, flags=("-I", "-B"), runner=BOOTSTRAP):
         result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", BOOTSTRAP, str(self.installed),
+            [sys.executable, *flags, "-c", runner, str(self.installed),
              "--config", str(self.config), *map(str, args)],
             cwd=cwd or self.root, env=self.environment,
             input=json.dumps(input_json) if input_json is not None else None,
@@ -76,6 +76,59 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.assertEqual(result["runtime"]["mode"], "dev")
         self.assertEqual(result["runtime"]["package"], str(self.dev_package))
         return result
+
+    def test_recall_reuses_only_a_clean_isolated_release_interpreter(self):
+        self.json_command("init")
+        self.json_command("entry", "put", "--json", "-", input_json={
+            "id": "note:receipt", "kind": "note", "title": "Receipt transport",
+            "summary": "Synthetic example", "knowledge_state": "confirmed",
+            "sources": [{"reference": "test://receipt"}]})
+
+        # An exec preserves the PID. Observe it directly and let the real runtime run.
+        def recall(flags=("-I", "-B"), preload=""):
+            observe = ("import sys; sys.addaudithook(lambda event, args: "
+                       "event == 'os.exec' and print('exec', file=sys.stderr, flush=True)); ")
+            return self.command("--compact-json", "recall", "receipt transport", "--no-semantic",
+                                flags=flags, runner=observe + preload + BOOTSTRAP)
+
+        # A normal read needs no build fingerprint. A stale selection must
+        # not leak in, even if a future runtime asks for the identity.
+        with (self.installed / "richi" / "__init__.py").open("a", encoding="utf-8") as package:
+            package.write('import os\nassert os.environ.get("RICHI_ACTIVE_RUNTIME") != "stale"\n')
+        self.environment["RICHI_ACTIVE_RUNTIME"] = "stale"
+        release = recall(preload="import pathlib; pathlib.Path.rglob = None; ")
+        self.assertEqual(release.stderr, "")
+        self.assertEqual(json.loads(release.stdout)["results"][0]["id"], "note:receipt")
+        for reason, flags, preload in (
+            ("not isolated", ("-E", "-s", "-B"), ""),
+            ("bytecode writes enabled", ("-I",), "sys.dont_write_bytecode = False; "),
+            ("optimized interpreter", ("-I", "-B", "-O"), ""),
+            ("custom bytecode path", ("-I", "-B", "-X", "pycache_prefix=" + str(self.root / "cache")), ""),
+            ("foreign package", ("-I", "-B"),
+             f"sys.path.insert(0, {str(self.dev_package.parent)!r}); import richi; sys.path.pop(0); "),
+            ("stale submodule", ("-I", "-B"), "sys.modules['richi.memory'] = sys; "),
+        ):
+            with self.subTest(reason=reason):
+                result = recall(flags, preload)
+                self.assertEqual(result.stderr, "exec\n")
+                self.assertEqual(result.stdout, release.stdout)
+
+        self.enable_development()
+        dev = recall()
+        self.assertEqual(dev.stderr, "exec\n")
+        self.assertEqual(dev.stdout, release.stdout)
+
+    def test_release_reads_match_a_fresh_interpreter(self):
+        self.json_command("init")
+        self.json_command("project", "upsert", "--json", "-",
+                          input_json={"id": "demo", "name": "Synthetic project"})
+        for args in (("search", "demo"), ("context", "--project", "demo"), ("brief", "demo"),
+                     ("query", "count"), ("discover", "demo"), ("fetch", "--ref", "project:demo")):
+            with self.subTest(command=args[0]):
+                expected = self.command(*args, flags=("-E", "-s", "-B"))
+                observed = self.command(*args)
+                self.assertEqual(observed.stdout, expected.stdout)
+                self.assertEqual(observed.stderr, expected.stderr)
 
     def test_fixed_runtime_ignores_source_edits_cwd_and_pythonpath(self):
         self.json_command("config", "set", "development.source", self.development)

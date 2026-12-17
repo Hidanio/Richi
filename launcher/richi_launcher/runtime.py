@@ -62,7 +62,7 @@ def describe_runtime(package, mode="release", source=None):
     return Runtime(mode, package, version, digest.hexdigest(), source)
 
 
-def installed_runtime():
+def _installed_package():
     package = LAUNCHER_ROOT / "richi"
     try:
         available = (package / "memory.py").is_file()
@@ -70,7 +70,11 @@ def installed_runtime():
         raise ConfigError("Cannot inspect installed Richi: " + str(exc)) from exc
     if not available:
         raise ConfigError("A fixed Richi installation is required. Install the package without pip -e, then configure development.source.")
-    return describe_runtime(package)
+    return package
+
+
+def installed_runtime():
+    return describe_runtime(_installed_package())
 
 
 def development_package(source):
@@ -174,6 +178,46 @@ def runtime_command(runtime, argv, action="cli"):
         prefix = str(Path(tempfile.gettempdir()) / ("richi-bytecode-%d-%d" % (os.getpid(), time.monotonic_ns())))
         command += ["-X", "pycache_prefix=" + prefix]
     return command + ["-c", _RUNNER, str(LAUNCHER_ROOT), json.dumps(runtime.as_dict()), action, *map(str, argv)]
+
+
+def can_reuse_interpreter(settings, command):
+    # The managed bootstrap already starts the selected launcher with -I -B.
+    # Dev needs a fresh bytecode path, and a map needs the exact runner argv.
+    if not (
+        command in {"recall", "brief", "discover", "fetch", "search", "query", "context"}
+        and not settings.dev and not sys.flags.no_site
+        and sys.flags.isolated and sys.flags.dont_write_bytecode and sys.dont_write_bytecode
+        and not sys.flags.optimize and sys.pycache_prefix is None
+        and not any(name == "richi" or name.startswith("richi.") for name in sys.modules)
+    ):
+        return False
+
+    # These reads don't use a map's build identity. Check the same package
+    # and version here. current_runtime() can hash the loaded package on demand.
+    package = _installed_package()
+    if package.is_symlink():
+        return False
+    _version(package)
+    return True
+
+
+def run_release_cli(command, arguments, environment):
+    """Run the selected CLI once, keeping the launcher's pinned storage and chat."""
+    # As in _RUNNER, give the selected package precedence and drop any
+    # inherited storage overrides that the launcher removed.
+    sys.path.insert(0, str(LAUNCHER_ROOT))
+    for key in os.environ.keys() - environment.keys():
+        del os.environ[key]
+    for key, value in environment.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+    try:
+        from richi.memory import main
+        return main(list(map(str, arguments)), selected_command=command)
+    except Exception as exc:
+        print(json.dumps({"error": "Cannot run selected Richi runtime: " + str(exc), "mode": "release",
+                          "source": None, "recovery": "richi config set dev false"}), file=sys.stderr)
+        return 1
 
 
 def bootstrap_command(argv):
