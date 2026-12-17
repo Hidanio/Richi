@@ -141,6 +141,32 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.invoke("codex", data)
         self.assertEqual(self.signal("failure")["turn"], first["turn"])
 
+    def test_codex_plain_check_output_is_a_result_without_a_verdict(self):
+        data = bash("/usr/bin/python3 -I -B -m unittest discover", turn_id="turn1")
+        for output in ("", '{"exit_code":1}', "Process exited with code 1\n",
+                       ".\nRan 1 test in 0.001s\n\nOK\n", "E\nERROR: test_secret\nFAILED (errors=1)\n"):
+            reply = self.invoke("codex", dict(data, tool_response=output))
+            self.assertEqual(reply["hookSpecificOutput"]["additionalContext"], "Hint")
+            signal = self.signal("result")
+            self.assertEqual(set(signal), {"event", "id", "turn"})
+            self.assertNotIn("test_secret", str(self.cli.call_args))
+
+    def test_only_completed_codex_checks_can_use_plain_output(self):
+        data = bash("pytest", turn_id="turn1", tool_response="1 passed")
+        for invalid in (
+            {"tool_response": None}, {"tool_response": {"interrupted": True, "exit_code": 0}},
+            {"tool_response": {"backgroundTaskId": "job", "exitCode": 0}},
+            {"turn_id": None}, {"tool_use_id": None}, {"backgroundTaskId": "job"}, {"interrupted": True},
+            {"tool_input": {"command": "git status"}}, {"tool_input": {"command": "pytest --collect-only"}},
+            {"tool_input": {"command": "richi checkpoint put TASK --json file"}},
+            {"tool_input": {"command": "pytest && echo done"}}, {"readOnly": True},
+        ):
+            with self.subTest(invalid=invalid):
+                self.ignored("codex", dict(data, **invalid))
+        self.ignored("claude", data)
+        with patch.dict(os.environ, CODEX_THREAD_ID="parent"):
+            self.ignored("codex", data)
+
     def test_classify_checks_conservatively(self):
         for cmd in ("pytest", "env TEST=1 python3 -m pytest", "python experiments/a/run.py", "cargo test",
                     "npm run test:unit", "uv run python -m unittest discover", "go test -race ./...",
@@ -168,6 +194,8 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.signal("ack")
         self.ignored("codex", bash(cmd, tool_response={"exit_code": 2}))
         self.ignored("codex", bash(cmd, tool_response={}))
+        for raw in ('{"exit_code":0}', "Process exited with code 0\n", "created"):
+            self.ignored("codex", bash(cmd, turn_id="turn1", tool_response=raw))
 
     def test_claude_failure_and_child_report_are_delivered_once(self):
         data = dict(bash("npm test"), hook_event_name="PostToolUseFailure")

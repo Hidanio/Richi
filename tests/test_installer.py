@@ -38,6 +38,7 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.assertEqual(result["checkpoint_hooks"], "auto")
         self.assertIn("remind", result["checkpoint_policy"])
         self.assertIn("off", result["checkpoint_policy"])
+        self.assertIn("If Claude Code asks for permission", result["checkpoint_trust"])
         self.assertEqual(result["checkpoint_settings"], str(self.home / ".claude/settings.json"))
         self.assertEqual(result["instructions"], str(self.home / ".claude/CLAUDE.md"))
         self.assertFalse(self.prefix.exists())
@@ -69,6 +70,7 @@ class FirstInstallFailureTests(unittest.TestCase):
         self.args.dry_run = True
         preview = self.run_install()
         self.assertNotIn("checkpoint_script", preview)
+        self.assertNotIn("checkpoint_trust", preview)
         self.assertEqual(preview["checkpoint_directory"], str(self.home / ".cursor/richi"))
         self.assertIn("richi setup --agent cursor --checkpoint-hooks off --dry-run",
                       preview["checkpoint_path_selection"])
@@ -82,6 +84,18 @@ class FirstInstallFailureTests(unittest.TestCase):
                 [console, "setup", "--yes", "--agent", "cursor", "--replace-skill", "--no-path",
                  "--checkpoint-hooks", "off"],
             ])
+
+    def test_installer_prints_the_permission_step_after_a_confirmed_change(self):
+        result = dict(status="configured", agent="codex", checkpoint_hooks="remind",
+                      checkpoint_hooks_changed=True)
+        output, errors = io.StringIO(), io.StringIO()
+        errors.isatty = lambda: True
+        with patch.object(installer, "install", return_value=result), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            self.assertEqual(installer.main(["--yes"]), 0)
+        self.assertEqual(json.loads(output.getvalue()), result)
+        self.assertIn("/hooks", errors.getvalue())
+        self.assertIn("Start a new chat", errors.getvalue())
 
     def test_hook_removal_alone_does_not_claim_to_repair_the_installation(self):
         response = '{"checkpoint_hooks":"off","agent_setup_problem":"edited instructions"}'

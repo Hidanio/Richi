@@ -353,6 +353,12 @@ even with dev mode on.
 <a id="checkpoint-hooks"></a>
 ## Checkpoint reminders in ordinary chats
 
+When setup installs or changes checkpoint hooks, check the permission notice
+below the terminal output or the `next_step` field in JSON. The map shows a
+reminder above the agent list. The saved mode tells you what Richi installed.
+Only the client can confirm that its commands are allowed. Review the Richi
+`checkpoint_bridge.py` commands if prompted, then start a new chat.
+
 [Compare modes and follow a handoff from Claude Code to Codex](CHECKPOINT_HOOKS.md) before choosing a setting.
 
 Check that `richi setup --help` lists `--checkpoint-hooks`. The installed

@@ -280,6 +280,20 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         return json.loads(result.stdout)
 
+    def test_codex_raw_tool_output_reaches_only_the_bound_chat_once(self):
+        event = dict(turn_id="turn1", tool_use_id="tc1", tool_name="Bash",
+                     tool_input={"command": "python3 -I -B -m unittest discover"},
+                     tool_response="E\nERROR: test_secret\nFAILED (errors=1)\n", mode="remind")
+        self.assertEqual(self.native("codex", "PostToolUse", **event), {})
+        self.cli("--chat", "sample", "chat", "bind", "--current")
+        self.native("codex", "UserPromptSubmit", turn_id="turn1", mode="remind")
+        reply = self.native("codex", "PostToolUse", **event)["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUse")
+        self.assertIn("checkpoint", reply["additionalContext"])
+        self.assertNotIn("test_secret", reply["additionalContext"])
+        self.assertEqual(self.native("codex", "PostToolUse", **event), {})
+        self.assertEqual(self.native("codex", "Stop", turn_id="turn1", stop_hook_active=False, mode="remind"), {})
+
     def test_four_native_bridges_through_the_installed_cli(self):
         for agent in ("codex", "claude", "antigravity", "cursor"):
             with self.subTest(agent=agent):

@@ -185,11 +185,6 @@ def _exit_code(agent, data):
         response = _json(data.get("tool_output", ""))
     else:
         response = data.get("tool_response")
-    if isinstance(response, str) and agent == "codex":
-        match = re.match(r"(?:(?:Chunk ID|Wall time): [^\n]*\n){0,2}Process exited with code (-?\d+)(?:\n|$)", response)
-        if match:
-            return int(match[1])
-        response = _json(response)
     if not isinstance(response, dict) or response.get("interrupted") or response.get("backgroundTaskId"):
         return
     metadata = response.get("metadata")
@@ -225,6 +220,13 @@ def _tool(agent, data, chat, failed):
         # Its next tool callback can deliver an outstanding reminder.
         if agent == "cursor" and _technical(name):
             return "tick", None
+        return
+    if agent == "codex" and isinstance(data.get("tool_response"), str):
+        # Codex sends raw output (even an empty string) after a check exits.
+        # The event proves completion. Output alone cannot prove success or acknowledge a put.
+        if (kind == "check" and _technical(identity) and _technical(data.get("turn_id"))
+                and not data.get("interrupted") and not data.get("backgroundTaskId")):
+            return "result", identity
         return
     code = 1 if failed else _exit_code(agent, data)
     if code is None or (kind == "ack" and code):

@@ -30,6 +30,8 @@ New connections for Codex, Claude Code, Cursor and Antigravity default to `remin
 <a id="record"></a>
 ## Which results deserve a checkpoint?
 
+Codex can report that a test finished without supplying its exit code. Richi asks the agent to review the result. It does not infer a pass or failure from printed text. If you run Codex inside another chat and it inherits a different thread ID, Richi skips the event to keep the two chats separate. Open an independent chat in the same project to check delivery.
+
 Suppose the agent runs `go test` or `pytest` and the client reports an outcome. A hook can ask the agent whether the result changes a decision. A routine edit or a background command without a known outcome can pass silently.
 
 ![After a prompt, the agent can record a new finding, cite an existing checkpoint or dismiss a repeat.](assets/checkpoint-review.svg)
@@ -125,6 +127,7 @@ The response lists `trial-4` in `items` and keeps the earlier rejection in `sett
 ## Why didn’t the agent get a reminder?
 
 - **No mode in Settings.** Check for `--checkpoint-hooks` in `richi setup --help` and inspect `checkpoint_hooks` in `richi setup --agent codex --status`. Substitute your agent ID for `codex`. The installed launcher must support hooks even in dev mode.
+- **The mode says “Обновите хуки” (update hooks).** The agent has its own copy of the handler. Click **Обновить** for that agent or run `richi setup --agent codex` again to keep the current mode. Check permissions in the client and start a new chat.
 - **No active task.** Without an assignment the agent can leave a short handoff in its reply. The hook cannot create a task. If the chat has multiple assignments in this project or the owner cannot be verified, Richi stays quiet.
 - **This chat is part of a Richi scenario.** If the chat started a project or workspace scenario or holds an active step in it, ordinary chat prompts pause while that scenario runs or waits for input. The scenario has its own checkpoint requirements.
 - **Hooks are on but nothing happened.** Check the chat binding, project, Codex hook approvals and whether the client environment sets `RICHI_CHECKPOINT_HOOKS=off`. That override silences both hooks and the rules hint. Clients deliver different events. For an important finding, ask explicitly for a checkpoint and verify it in the journal.

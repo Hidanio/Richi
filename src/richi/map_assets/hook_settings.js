@@ -3,6 +3,7 @@
 const loadHookSettings=(()=>{
   const url='/api/checkpoint-hooks';
   const root=$('hooks-list'),feedback=$('hooks-status'),retry=$('hooks-retry');
+  const permissions=$('hooks-permissions');
   const modes=new Map([
     ['off','Хуки выключены'],
     ['remind','Только подсказка агенту'],
@@ -15,6 +16,25 @@ const loadHookSettings=(()=>{
   };
   const drafts=new Map();
   let request=0,saving=false;
+
+  const hooksEnabled=item=>item.status==='configured'&&modes.has(item.mode)&&item.mode!=='off';
+
+  function showPermissions(agents){
+    permissions.replaceChildren();
+    const enabled=agents.filter(hooksEnabled);
+    if(!enabled.length)return;
+    permissions.append(make('strong','','Проверьте разрешения на запуск хуков'));
+    const codex=enabled.some(item=>item.agent==='codex');
+    if(codex){
+      permissions.append('В Codex откройте ',make('code','','/hooks'),
+        ' или Settings → Hooks и подтвердите доверие к проверенным командам Richi. ');
+    }
+    if(enabled.some(item=>item.agent!=='codex')){
+      permissions.append(codex?'Если другой агент':'Если агент',
+        ' запросит разрешение, проверьте команды Richi и подтвердите их запуск. ');
+    }
+    permissions.append('После смены режима откройте новый чат.');
+  }
 
   function statusText(item){
     if(item.status==='not_configured')return 'Не подключён';
@@ -58,8 +78,12 @@ const loadHookSettings=(()=>{
       submit.disabled=!editing||(!changed&&!repair);
       submit.classList.toggle('primary',!submit.disabled);
       pending.hidden=!changed;
-      note.textContent=agent==='codex'&&selected!=='off'?'Подтвердите доверие к командам в меню /hooks в Codex.':'';
-      note.hidden=!note.textContent;
+      note.hidden=selected==='off'||(submit.disabled&&!hooksEnabled(item));
+      if(note.hidden)note.textContent='';
+      else if(agent==='codex')note.textContent=submit.disabled
+        ?'Проверьте разрешения Richi в /hooks или Settings → Hooks. После смены режима откройте новый чат.'
+        :'После сохранения проверьте разрешения в /hooks.';
+      else note.textContent='Если агент запросит разрешение, проверьте команды Richi.';
     }
     for(const [value,label] of modes){
       const choice=make('label'),input=make('input');
@@ -104,6 +128,7 @@ const loadHookSettings=(()=>{
     if(!editing)drafts.clear();
     if(data.agents.some(item=>item.status==='recovery_required')){
       drafts.clear();
+      permissions.replaceChildren();
       root.replaceChildren();
       root.removeAttribute('aria-busy');
       feedback.textContent='Настройка Richi была прервана. Выполните в терминале команду для восстановления и обновите список.';
@@ -128,6 +153,7 @@ const loadHookSettings=(()=>{
     $('hooks-guide').hidden=false;
     $('hooks-access').hidden=editing;
     feedback.textContent=message.trim();
+    showPermissions(data.agents);
     if(focusAgent&&expanded===focusAgent&&state.mode==='settings'&&settingsSection()==='hooks'){
       rows[data.agents.findIndex(item=>item.agent===focusAgent)]?.querySelector('input:checked')?.focus({preventScroll:true});
     }
@@ -153,6 +179,7 @@ const loadHookSettings=(()=>{
     retry.hidden=true;
     $('hooks-access').hidden=true;
     $('hooks-guide').hidden=true;
+    permissions.replaceChildren();
     feedback.textContent='Проверяем подключения…';
     try{
       const data=await readMapData(url);
@@ -183,7 +210,8 @@ const loadHookSettings=(()=>{
       if(version!==ruleKeyVersion||saved?.mode!==mode||saved.status!=='configured')throw new Error('Unconfirmed change');
       drafts.delete(item.agent);
       const focus=restore&&document.activeElement===document.body?item.agent:'';
-      render(data,'Режим для '+item.name+' сохранён. Откройте новый чат.',focus);
+      const next=data.agents.some(hooksEnabled)?'':' Откройте новый чат.';
+      render(data,'Режим для '+item.name+' сохранён.'+next,focus);
     }catch(error){
       if(error.code!=='busy')drafts.delete(item.agent);
       reload=editKeyProblem(error)||problem(error,item.agent,mode)||'Не удалось подтвердить сохранение. Проверьте текущий режим.';

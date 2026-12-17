@@ -275,6 +275,7 @@ function checkMarkdownCards() {
 async function checkHookSettings() {
   const section = document.getElementById('hooks-list');
   const status = document.getElementById('hooks-status');
+  const permissions = document.getElementById('hooks-permissions');
   const find = (root, tag) => descendants(root).find(node => node.tag === tag);
   const option = (index, value) => descendants(section.children[index])
     .find(node => node.tag === 'input' && node.value === value);
@@ -321,11 +322,15 @@ async function checkHookSettings() {
   assert.ok(!find(section, 'button'));
   assert.ok(!find(section.children[2], 'form'));
   assert.match(section.children[2].textContent,/richi setup --agent cursor/);
+  assert.match(permissions.textContent,/Если агент запросит разрешение/);
+  assert.doesNotMatch(permissions.textContent,/Codex/);
   vm.runInContext("storeRuleSecret('synthetic-key')", context);
   payload.editing = true;
   await refresh();
   select(1, 'remind');
   assert.equal(pending(1).hidden,false);
+  assert.match(section.children[1].textContent,/после сохранения.*\/hooks/i);
+  assert.doesNotMatch(permissions.textContent,/Codex/);
   section.children[0].open=true;
   select(0, 'once');
   assert.match(option(0,'remind').parent.textContent,/Дополнительного вызова модели нет/);
@@ -355,6 +360,8 @@ async function checkHookSettings() {
   submit(1);
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(status.textContent,/другом окне/);
+  assert.match(permissions.textContent,/Codex.*\/hooks.*Settings → Hooks.*Richi.*новый чат/);
+  assert.match(permissions.textContent,/Если другой агент запросит разрешение/);
   assert.equal(option(1,'once').checked,true);
   assert.equal(section.children[1].open,true);
   assert.equal(pending(1).hidden,true);
@@ -365,6 +372,7 @@ async function checkHookSettings() {
   submit(0);
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(status.textContent.match(/другая настройка/g).length,1);
+  assert.equal(permissions.textContent,'');
   context.fetch = fetchSettings;
   await document.getElementById('hooks-retry').events.click();
   assert.ok(option(0,'off').checked);
@@ -374,9 +382,37 @@ async function checkHookSettings() {
   submit(0);
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(status.textContent,/richi setup --agent claude --checkpoint-hooks off --dry-run/);
+  context.fetch = fetchSettings;
+  refuse = false;
+  select(0,'off');
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(permissions.textContent,/Codex/);
+  assert.doesNotMatch(permissions.textContent,/другой агент/);
+  select(1,'off');
+  assert.match(permissions.textContent,/Codex/);
+  submit(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(permissions.textContent,'');
+  assert.match(status.textContent,/новый чат/);
+  select(1,'remind');
+  submit(1);
+  section.children[1].open=false;
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(status.textContent,/Codex сохранён/);
+  assert.match(section.children[1].textContent,/разрешения Richi в \/hooks или Settings → Hooks.*новый чат/);
+  assert.doesNotMatch(section.children[1].textContent,/После сохранения/);
+  assert.equal(section.children[1].open,false);
+  assert.match(permissions.textContent,/Codex.*\/hooks.*подтвердите доверие.*новый чат/);
+  await refresh();
+  assert.match(permissions.textContent,/Codex.*\/hooks/);
+  payload.agents[1].status='conflict';
+  await refresh();
+  assert.equal(permissions.textContent,'');
   payload.agents.forEach(item=>{item.status='recovery_required';item.mode=null;});
   await refresh();
   assert.match(status.textContent,/richi status/);
+  assert.equal(permissions.textContent,'');
   assert.equal(section.children.length,0);
   assert.equal(document.getElementById('hooks-retry').hidden,false);
   context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'unsupported'})});

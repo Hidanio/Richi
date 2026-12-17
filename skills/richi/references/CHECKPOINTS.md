@@ -13,6 +13,12 @@ before switching runtimes.
 
 ## Ordinary chat events
 
+After a user-requested setup changes the hooks, pass the permission instructions
+in `next_step` to the user. For Codex, point to `/hooks` or Settings → Hooks.
+Ask the user to review Richi's commands and start a new chat. A configured
+mode does not establish client approval. A completed Codex test can trigger
+a reminder even without an exit code. Check the actual outcome before saving.
+
 Setup enables `remind` by default for a new Codex, Claude Code, Cursor or
 Antigravity connection. Running setup again preserves the current mode,
 including `off`, unless the user specifies `--checkpoint-hooks` with `remind`,

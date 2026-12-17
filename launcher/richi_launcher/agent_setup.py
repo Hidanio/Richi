@@ -1209,8 +1209,8 @@ def _setup_plan(ctx, args):
               "skill_backups": [op["backup"] for op in ops if "backup" in op],
               "next_step": "Open a new " + agent_adapters.get(args.agent).LABEL + " chat and choose its workspace. Open a new terminal for PATH changes.",
               "path_configured": bool(record["profiles"])}
-    if args.agent == "codex" and hooks.get("checkpoint_hooks") in ("remind", "once"):
-        result["next_step"] = hooks["next_step"] + " " + result["next_step"]
+    if hooks.get("checkpoint_hooks") in ("remind", "once"):
+        result["next_step"] = checkpoint_setup.permission_hint(args.agent) + " " + result["next_step"]
     return result, ops
 
 
