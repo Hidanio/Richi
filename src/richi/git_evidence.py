@@ -179,13 +179,22 @@ def _git(cwd, args, *, allowed=(0,), maximum=MAX_GIT_OUTPUT):
     return output, process.returncode
 
 
-def git_path(path, flag):
-    output, _ = _git(path, ["rev-parse", flag], maximum=16384)
-    value = output.decode("utf-8").removesuffix("\n")
-    if not value or any(ord(char) < 32 for char in value):
+def git_paths(path, *flags):
+    """Resolve one path per rev-parse flag, rejecting embedded line breaks."""
+    output, _ = _git(path, ["rev-parse", *flags], maximum=16384 * len(flags))
+    values = output.split(b"\n")
+    if len(values) != len(flags) + 1 or values[-1]:
         raise ValueError("Git returned an invalid repository path")
-    result = Path(value)
-    return (path / result).resolve(strict=True)
+    paths = []
+    for value in values[:-1]:
+        if not value or len(value) >= 16384 or any(byte < 32 for byte in value):
+            raise ValueError("Git returned an invalid repository path")
+        paths.append((path / value.decode("utf-8")).resolve(strict=True))
+    return tuple(paths)
+
+
+def git_path(path, flag):
+    return git_paths(path, flag)[0]
 
 
 def _decode(data):

@@ -4,7 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import io
 import json
+import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from richi.checkpoint_data import hooks
+from richi import memory
 from richi_launcher import checkpoint_bridge
 import test_tracker_cli
 from test_checkpoints import point
@@ -183,6 +186,306 @@ class ReminderTests(unittest.TestCase):
                 self.assertIsNone(hooks.read_event(args))
 
 
+class RecoveryTests(unittest.TestCase):
+    """Use a real private delivery cache and a simulated CLI deadline."""
+
+    def setUp(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {"HOME": home.name, "RICHI_CHAT_ID": "sample"}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.context = dict(task_id="task:demo", assignment="one", revision="v1", has_points=True)
+        self.args = SimpleNamespace(agent="codex", mode="once", project_path=Path("/repo"), skip=None, covered=None)
+        self.workspace = "demo"
+        for stub in (patch("richi_launcher.chats.pin_chat", return_value={"workspace": self.workspace}),
+                     patch.object(hooks.checkpoint_context, "inspect", side_effect=lambda *a: self.context)):
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def deliver(self, kind, **fields):
+        return hooks.run(None, "demo", self.args, dict(event=kind, **fields), self.workspace,
+                         open_journal=None, skip_reason=lambda _: None)["action"]
+
+    def expire(self, kind, **fields):
+        checkpoint_bridge._remember_timeout("codex", "sample", "/repo", self.args.mode,
+                                             dict(event=kind, **fields), "a" * 64, hooks.time.time_ns(), self.workspace)
+
+    def test_native_timeout_never_persists_payload_and_recovers_once(self):
+        self.assertEqual(self.deliver("prompt"), "remind")
+        payload = dict(hook_event_name="PostToolUse", tool_name="Bash", session_id="sample",
+                       cwd="/repo", tool_input={"command": "pytest private_name"}, tool_use_id="tc1",
+                       tool_response="private_output", turn_id="t1", transcript_path="/private_path")
+        with patch.object(checkpoint_bridge.subprocess, "run", side_effect=subprocess.TimeoutExpired("test", 3.5)):
+            self.assertEqual(checkpoint_bridge.run(["--agent", "codex", "--mode", "once"],
+                                                   io.BytesIO(json.dumps(payload).encode())), {})
+        cache, = Path.home().rglob("events.sqlite3")
+        self.assertNotIn(b"private_", cache.read_bytes())
+        self.assertNotIn(b"/repo", cache.read_bytes())
+        turn = checkpoint_bridge._digest("turn", "t1")
+        self.assertEqual(self.deliver("stop", turn=turn), "continue")
+        self.assertEqual(self.deliver("stop", turn=turn), "none")
+
+    def test_no_matching_scope_or_old_assignment_can_continue(self):
+        for change in ("unbound", "claim", "revision", "scenario", "mode", "path", "expiry", "stale", "other_chat"):
+            with self.subTest(change=change):
+                self.args.mode = "once"
+                self.args.project_path = Path("/repo")
+                self.context = dict(task_id=None, assignment=change, revision="v1")
+                self.deliver("prompt", turn=change)
+                if change == "unbound":
+                    with patch("richi_launcher.chats.pin_chat", return_value={"workspace": "elsewhere"}):
+                        self.expire("result", turn=change)
+                else:
+                    self.expire("result", turn="old" if change == "stale" else change)
+                if change == "claim":
+                    self.context["assignment"] = "new"
+                if change == "revision":
+                    self.context["revision"] = "v2"
+                if change == "scenario":
+                    self.context = None
+                if change == "path":
+                    self.args.project_path = Path("/other")
+                if change == "mode":
+                    self.args.mode = "remind"
+                with patch.dict(os.environ, RICHI_CHAT_ID="other" if change == "other_chat" else "sample"), \
+                        patch("time.time", return_value=hooks.time.time() + (601 if change == "expiry" else 0)):
+                    self.assertEqual(self.deliver("tick", turn=change), "none")
+                    self.assertEqual(self.deliver("stop", turn=change), "none")
+
+    def test_remind_defers_through_silent_callbacks_and_never_charges(self):
+        self.args.mode = "remind"
+        self.deliver("prompt", turn="t")
+        self.expire("failure", turn="t", id="a" * 64)
+        self.assertEqual(self.deliver("stop", turn="t"), "none")
+        self.assertEqual(self.deliver("prompt", silent=True, turn="next"), "none")
+        self.assertEqual(self.deliver("tick", turn="next"), "remind")
+        self.assertEqual(self.deliver("tick", turn="next"), "none")
+        self.assertEqual(self.deliver("stop", turn="next"), "none")
+
+    def test_timed_out_prompt_then_result_and_stop_do_not_extend_next_turn(self):
+        self.deliver("prompt", turn="old")
+        self.deliver("stop", turn="old")
+        self.expire("prompt", turn="t")
+        self.expire("result", turn="t")
+        self.expire("stop", turn="t")
+        self.assertEqual(self.deliver("stop", turn="t"), "none")
+        self.assertEqual(self.deliver("prompt", turn="next"), "remind")
+        self.assertEqual(self.deliver("stop", turn="next"), "none")
+
+    def test_committed_reply_lost_in_transit_never_replays_continuation(self):
+        self.deliver("prompt")
+        self.deliver("result")
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.assertEqual(self.deliver("stop"), "continue")
+        self.expire("stop")
+        self.assertEqual(self.deliver("stop"), "none")
+        self.assertEqual(self.deliver("prompt"), "remind")
+        self.assertEqual(self.deliver("stop"), "none")
+
+    def test_explicit_skip_and_newer_ack_win_over_a_late_result(self):
+        self.deliver("prompt")
+        started = hooks.time.time_ns()
+        self.expire("result")
+        self.args.skip = "already reviewed"
+        self.deliver("ack", explicit=True)
+        checkpoint_bridge._remember_timeout("codex", "sample", "/repo", "once",
+                                             {"event": "result"}, "a" * 64, started, self.workspace)
+        self.assertEqual(self.deliver("stop"), "none")
+
+    def test_workspace_rebound_while_cli_stalled_cannot_receive_another_outcome(self):
+        self.deliver("prompt", turn=checkpoint_bridge._digest("turn", "t1"))
+        payload = dict(hook_event_name="PostToolUse", tool_name="Bash", session_id="sample",
+                       cwd="/repo", tool_input={"command": "pytest"}, tool_response="ok", tool_use_id="tc1", turn_id="t1")
+        for first, last in (("other", "demo"), ("demo", "other")):
+            bindings = [{"workspace": first}, {"workspace": last}]
+            with patch("richi_launcher.chats.pin_chat", side_effect=bindings) as pin, \
+                    patch.object(checkpoint_bridge.subprocess, "run", side_effect=subprocess.TimeoutExpired("test", 3.5)) as cli:
+                checkpoint_bridge.run(["--agent", "codex", "--mode", "once"], io.BytesIO(json.dumps(payload).encode()))
+                cli.assert_called_once()
+                self.assertEqual(pin.call_count, 2)
+        self.assertEqual(self.deliver("stop"), "none")
+
+    def test_live_subdirectory_outcome_can_reach_project_root_without_mode_escalation(self):
+        for mode, expected in (("remind", "none"), ("once", "continue")):
+            self.args.mode = mode
+            self.deliver("prompt", turn=mode)
+            self.args.project_path = Path("/repo/sub")
+            self.deliver("result", silent=True)
+            self.args.project_path = Path("/repo")
+            self.assertEqual(self.deliver("tick"), "remind")
+            self.args.mode = "once"
+            self.assertEqual(self.deliver("stop"), expected)
+
+    def test_old_stop_and_concurrent_tick_do_not_consume_a_result(self):
+        self.deliver("prompt", turn="t")
+        started = hooks.time.time_ns()
+        self.deliver("tick", turn="t")
+        for before in (True, False):
+            self.args.project_path = Path("/elsewhere")
+            self.deliver("stop", turn="older")
+            self.args.project_path = Path("/repo")
+            if before:
+                checkpoint_bridge._remember_timeout("codex", "sample", "/repo", "once",
+                                                     {"event": "result", "turn": "t"}, "a" * 64, started, "demo")
+        self.assertEqual(self.deliver("stop", turn="t"), "continue")
+
+    def test_committed_reply_survives_noop_but_successful_stop_consumes_it(self):
+        self.deliver("prompt")
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.assertEqual(self.deliver("result", id="x"), "remind")
+        self.deliver("tick")
+        self.deliver("result", id="x")
+        self.expire("result", id="x")
+        self.assertEqual(self.deliver("stop"), "continue")
+        self.assertEqual(self.deliver("prompt"), "none")
+
+    def test_silent_stop_does_not_discard_an_inflight_reminder(self):
+        self.args.mode = "remind"
+        self.deliver("prompt")
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.deliver("result")
+        self.assertEqual(self.deliver("stop"), "none")
+        self.expire("result")
+        self.assertEqual(self.deliver("prompt"), "remind")
+        self.assertEqual(self.deliver("stop"), "none")
+
+    def test_committed_reminder_and_restore_retain_their_distinct_meaning(self):
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.deliver("prompt")
+        self.expire("prompt")
+        key = hooks._identity("demo", "codex", "sample")
+        route = hooks._identity("checkpoint-path-v1", "/repo", "once")
+        self.assertEqual(hooks._advance(key, {"event": "tick"}, self.context, "once", route=route), "restore")
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.deliver("result", id="x")
+        self.deliver("tick")
+        self.expire("result", id="x")
+        self.assertEqual(self.deliver("tick"), "remind")
+        self.assertEqual(self.deliver("tick"), "none")
+
+    def test_recovered_signal_stays_scoped_even_after_intermediate_silent_callback(self):
+        for change in ("mode", "path", "expiry"):
+            with self.subTest(change=change):
+                self.args.project_path = Path("/repo")
+                self.args.mode = "remind" if change == "mode" else "once"
+                self.deliver("prompt", turn=change)
+                self.expire("result", turn=change)
+                self.deliver("tick", silent=True)
+                self.args.mode = "once"
+                if change == "path":
+                    self.args.project_path = Path("/new")
+                with patch("time.time", return_value=hooks.time.time() + (601 if change == "expiry" else 0)):
+                    self.assertEqual(self.deliver("stop", turn=change), "none")
+                    self.assertEqual(self.deliver("prompt", turn="next"), "none")
+
+    def test_cache_can_wait_out_a_short_burst_of_writes(self):
+        self.deliver("prompt")
+        with ThreadPoolExecutor(1) as pool, closing(hooks._cache()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            result = pool.submit(self.deliver, "result")
+            hooks.time.sleep(0.25)
+            db.commit()
+        self.assertEqual(result.result(timeout=2), "remind")
+
+    def test_dismissed_or_superseded_delayed_result_cannot_be_revived_by_replay(self):
+        self.context["task_id"] = None
+        for change in ("skip", "revision", "assignment"):
+            with self.subTest(change=change):
+                self.deliver("prompt", turn=change)
+                self.expire("result", id=change, turn=change)
+                if change == "skip":
+                    self.args.skip = "no change"
+                    self.deliver("ack", explicit=True)
+                    self.args.skip = None
+                else:
+                    self.context[change] = "next"
+                    self.deliver("tick")
+                self.assertEqual(self.deliver("result", id=change, turn=change), "none")
+                self.assertEqual(self.deliver("stop", turn=change), "none")
+
+    def test_manual_skip_does_not_change_the_installed_mode_for_later_checks(self):
+        self.deliver("prompt")
+        self.deliver("result", id="old")
+        self.args.mode, self.args.skip = "remind", "already considered"
+        self.deliver("ack", explicit=True)
+        self.args.mode, self.args.skip = "once", None
+        self.expire("result", id="new")
+        self.assertEqual(self.deliver("stop"), "continue")
+
+    def test_compaction_and_replay_cannot_extend_the_recovery_window(self):
+        self.context["task_id"] = None
+        self.deliver("prompt")
+        start = hooks.time.time()
+        self.expire("result", id="x")
+        self.assertEqual(self.deliver("tick"), "remind")
+        with patch("time.time", return_value=start + 590):
+            self.expire("compact")
+            self.expire("result", id="x")
+            self.deliver("tick")
+        with patch("time.time", return_value=start + 700):
+            self.assertEqual(self.deliver("stop"), "none")
+
+    def test_expired_duplicate_and_compact_do_not_limit_a_live_result(self):
+        self.deliver("prompt")
+        self.deliver("result", id="x")
+        self.expire("result", id="x")
+        self.expire("compact")
+        self.deliver("tick")
+        self.args.project_path = Path("/repo/sub")
+        with patch("time.time", return_value=hooks.time.time() + 700):
+            self.assertEqual(self.deliver("stop"), "continue")
+
+    def test_timeout_during_recovery_cannot_restart_the_clock(self):
+        self.deliver("prompt")
+        self.expire("result", id="x")
+        start = hooks.time.time()
+        with patch("time.time", return_value=start + 590), patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.assertEqual(self.deliver("tick"), "remind")
+            self.expire("tick")
+        with patch("time.time", return_value=start + 700):
+            self.assertEqual(self.deliver("stop"), "none")
+
+    def test_new_prompt_inside_a_scenario_invalidates_old_pending_turn(self):
+        self.deliver("prompt", turn="first")
+        self.expire("result", turn="first")
+        old_context, self.context = self.context, None
+        self.deliver("prompt", turn="second")
+        self.context = old_context
+        self.assertEqual(self.deliver("stop", turn="first"), "none")
+
+    def test_timed_out_terminal_event_cannot_charge_after_expiry_or_path_change(self):
+        for kind in ("stop", "cancel"):
+            self.args.project_path = Path("/repo")
+            self.deliver("prompt", turn=kind)
+            self.deliver("result", turn=kind)
+            self.expire(kind, turn=kind, id=kind)
+            if kind == "cancel":
+                self.args.project_path = Path("/repo/sub")
+            with patch("time.time", return_value=hooks.time.time() + (610 if kind == "stop" else 0)):
+                self.assertEqual(self.deliver("stop", turn=kind), "none")
+
+    def test_busy_or_unverified_cache_does_not_invent_a_reminder(self):
+        self.expire("result")
+        self.assertFalse(list(Path.home().rglob("events.sqlite3")))
+        self.deliver("prompt")
+        with closing(hooks._cache()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.expire("result")
+        self.assertEqual(self.deliver("stop"), "none")
+
+    def test_bridge_parser_keeps_global_checks_and_leaves_other_cli_unchanged(self):
+        tail = ["--project-path", "/repo", "--compact-json", "checkpoint", "hook",
+                "--agent", "codex", "--mode", "once"]
+        for prefix in (["--db", "/db"], ["--db", "/db", "--config", "/config"]):
+            args = prefix + tail
+            self.assertTrue(memory._bridge_invocation(args))
+            self.assertEqual(vars(memory.parser().parse_args(args)),
+                             vars(memory.parser(checkpoint_only=True).parse_args(args)))
+            for other in (args + ["--help"], args[:-1], args[:-1] + ["--help"], ["--chat", "sample"] + args):
+                self.assertFalse(memory._bridge_invocation(other))
+
+
 class HookIntegrationTests(unittest.TestCase):
     def setUp(self):
         fixture = test_tracker_cli.TrackerCliTests()
@@ -194,6 +497,12 @@ class HookIntegrationTests(unittest.TestCase):
     def hook(self, *args, chat="sample", agent="codex", **options):
         return self.cli("--chat", chat, "--project-path", self.cwd, "checkpoint", "hook",
                         "--agent", agent, "--mode", "once", *args, **options)
+
+    def test_hook_rejects_an_unsupported_schema_before_routing_an_outcome(self):
+        self.cli("--chat", "sample", "chat", "bind", "--current")
+        with closing(sqlite3.connect(self.cli("config", "show")["database"])) as conn:
+            conn.execute("PRAGMA user_version = %d" % (memory.SCHEMA + 1))
+        self.assertIn("Unsupported schema", self.hook("--event", "result", ok=False)["error"])
 
     def test_actual_assignment_evidence_replay_and_new_claim(self):
         chat = ("--chat", "sample")

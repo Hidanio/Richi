@@ -272,10 +272,7 @@ class ScenarioPackage3Tests(unittest.TestCase):
 
         def tracked_git(repo_arg, args_list, *a, **kw):
             # Ignore `projects.ensure_project_match` worktree discovery probes from `memory._run_store`
-            if write_depth > 0 and list(args_list) not in (
-                ["rev-parse", "--show-toplevel"],
-                ["rev-parse", "--git-common-dir"],
-            ):
+            if write_depth > 0 and list(args_list) != ["rev-parse", "--show-toplevel", "--git-common-dir"]:
                 git_in_write.append((repo_arg, list(args_list)))
             return orig_git(repo_arg, args_list, *a, **kw)
 

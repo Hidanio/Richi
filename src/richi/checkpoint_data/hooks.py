@@ -19,6 +19,7 @@ from ..errors import MemoryError
 EVENTS = ("start", "resume", "prompt", "compact", "tick", "result", "failure", "stop", "cancel", "ack")
 MAX_AGE = 86400
 COOLDOWN = 600
+RECOVERY_WINDOW = 600
 LIMIT = 512
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -61,28 +62,34 @@ def _cache():
     database = path / "events.sqlite3"
     if database.is_symlink():
         raise OSError("Unexpected checkpoint cache link")
-    return sqlite3.connect(str(database), isolation_level=None, timeout=0.15)
+    return sqlite3.connect(str(database), isolation_level=None, timeout=1.0)
 
 
 def _identity(*parts):
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
-def _respond(state, event, context, mode, now):
-    """Decide once per outcome, even when a host replays a Stop or invents a fresh turn ID."""
+def _late(state, event, context):
     kind = event["event"]
-    assignment = context["assignment"]
     turn = event.get("turn")
     if (kind not in ("start", "resume", "prompt") and turn and state.get("turn")
             and turn != state["turn"]):
-        # A late callback from another generation must not close this one.
+        return True
+    changed = context["assignment"] != state.get("assignment")
+    if kind == "ack" and changed:
+        return True
+    return event.get("id") in state.get("seen", ()) and (kind == "prompt" or changed)
+
+
+def _respond(state, event, context, mode, now):
+    """Decide once per outcome, even when a host replays a Stop or invents a fresh turn ID."""
+    if _late(state, event, context):
         return "none"
+    kind = event["event"]
+    assignment = context["assignment"]
+    turn = event.get("turn")
     key = event.get("id")
     duplicate = key and key in state.get("seen", ())
-    if duplicate and (kind == "prompt" or assignment != state.get("assignment")):
-        return "none"
-    if kind == "ack" and assignment != state.get("assignment"):
-        return "none"
     if state.get("assignment") != assignment:
         # Assignment changes discard evidence, not chat-level replay and loop guards.
         guard = {k: state[k] for k in ("continued", "turn", "seen", "closed") if k in state}
@@ -112,10 +119,12 @@ def _respond(state, event, context, mode, now):
         pending = state["pending"]
         deferred = pending and not state["notified"]
         state.update(pending=False, notified=False)
-        if (mode == "once" and pending and not event.get("continuing") and not event.get("silent")
+        if (mode == "once" and pending and state.get("review_allowed") and not event.get("continuing")
                 and (state.get("continued") is None or now - state["continued"] >= COOLDOWN)):
-            state["continued"] = now
-            state["restore"] = False
+            if event.get("silent"):
+                state["deferred"] = True
+                return "none"
+            state.update(continued=now, restore=False, deferred=False)
             return "continue"
         # A silent child event must reach the parent even in reminder-only mode.
         if deferred:
@@ -135,6 +144,7 @@ def _respond(state, event, context, mode, now):
             state["restore"] = True
     if kind in ("result", "failure") and not duplicate and not state.get("closed"):
         state["pending"] = True
+        state["review_allowed"] = mode == "once"
         if turn:
             state["turn"] = turn
     if event.get("silent"):
@@ -148,7 +158,46 @@ def _respond(state, event, context, mode, now):
     return "none"
 
 
-def _advance(key, event, context, mode):
+def _recover(state, event, context, mode, route, now):
+    """Fold late signals into the next verified callback. Never replay a reply."""
+    delayed = state.pop("delayed", [])
+    changed = route != state.get("route")
+    # Live events can name different subdirectories of the same verified
+    # project. Only a timeout handoff needs the original path and mode.
+    if "recover_by" in state and (changed or now > state["recover_by"]):
+        state.update(pending=False, notified=False, restore=False, deferred=False)
+        state.pop("recover_by", None)
+    discarded = (changed or event.get("explicit") or state.get("assignment") != context["assignment"]
+                 or state.get("revision") != context["revision"])
+    if discarded:
+        state.pop("recover_by", None)
+    for saved, previous in delayed[-8:]:
+        if previous.get("id") in state["seen"]:
+            continue
+        late = _late(state, previous, context)
+        if discarded or not 0 <= now - saved <= RECOVERY_WINDOW or late:
+            # A replay must not revive an outcome already covered or dismissed.
+            identity = previous.get("id")
+            if identity and previous["event"] in ("result", "failure"):
+                state["seen"] = state["seen"][-31:] + [identity]
+            if not late and previous["event"] in ("stop", "cancel"):
+                state["review_allowed"] = False
+            continue
+        # A late Stop may close a turn, but can never extend a later one.
+        # Only the current, live Stop can ask for one additional review.
+        fresh = previous["event"] in ("result", "failure") and not state.get("closed")
+        had_notice = state.get("restore") or state.get("deferred")
+        _respond(state, dict(previous, silent=True), context, mode, now)
+        if fresh:
+            state["recover_by"] = saved + RECOVERY_WINDOW
+        elif not state["pending"] and not had_notice and (state.get("restore") or state.get("deferred")):
+            state.setdefault("recover_by", saved + RECOVERY_WINDOW)
+    if ("recover_by" in state and event["event"] in ("start", "resume", "prompt")
+            and state.get("pending") and not state.get("notified")):
+        state["deferred"] = True
+
+
+def _advance(key, event, context, mode, *, route=None):
     now = int(time.time())
     with closing(_cache()) as db:
         # Commit before the host receives a continuation, including on concurrent Stop calls.
@@ -160,12 +209,38 @@ def _advance(key, event, context, mode):
             db.commit()
             return "none"
         state = json.loads(row[0]) if row else {}
+        previous = state.copy()
+        _recover(state, event, context, mode, route, now)
+        # A delayed prompt can open the incoming turn. Compare after recovery,
+        # but discard all tentative changes if this callback belongs elsewhere.
+        if _late(state, event, context):
+            return "none"
+        kind = event["event"]
+        if kind in ("result", "failure") and event.get("id") not in state.get("seen", ()):
+            state.pop("recover_by", None)
         action = _respond(state, event, context, mode, now)
+        if not event.get("explicit"):
+            state["route"] = route
+        # Routine ticks and duplicate notifications may race a slower result.
+        # Only invalidate its handoff when the scope or turn actually changed.
+        reset = (event.get("explicit") or any(previous.get(k) != state.get(k) for k in
+                 ("assignment", "revision", "route", "turn")) or
+                 (kind in ("prompt", "start", "resume") and not event.get("turn")))
+        if reset or previous.get("closed") != state.get("closed"):
+            state["boundary_ns"] = time.time_ns()
+        if reset or kind == "cancel" or action != "none":
+            state.pop("delivering", None)
+        if action != "none":
+            attempt = os.environ.get("RICHI_CHECKPOINT_ATTEMPT", "")
+            if route and _DIGEST.fullmatch(attempt):
+                state["delivering"] = [attempt, action]
+        if previous == state:
+            db.commit()
+            return action
         encoded = json.dumps(state, separators=(",", ":"))
-        if not row or encoded != row[0]:
-            db.execute("INSERT OR REPLACE INTO chats VALUES(?,?,?)", (key, now, encoded))
-            db.execute("DELETE FROM chats WHERE key IN "
-                       "(SELECT key FROM chats ORDER BY touched DESC, rowid DESC LIMIT -1 OFFSET ?)", (LIMIT,))
+        db.execute("INSERT OR REPLACE INTO chats VALUES(?,?,?)", (key, now, encoded))
+        db.execute("DELETE FROM chats WHERE key IN "
+                   "(SELECT key FROM chats ORDER BY touched DESC, rowid DESC LIMIT -1 OFFSET ?)", (LIMIT,))
         db.commit()
         return action
 
@@ -209,10 +284,13 @@ def run(conn, project, args, event, workspace, *, open_journal, skip_reason):
         key = _identity(workspace, name, chat)
         if not context:
             # Crossing a scenario or ambiguous assignment cancels a stale review.
-            _advance(key, {"event": "cancel", "turn": event.get("turn")},
+            opening = event["event"] in ("start", "resume", "prompt")
+            _advance(key, {"event": "cancel", "turn": None if opening else event.get("turn")},
                      dict(assignment="paused", revision="paused"), args.mode)
             return quiet
-        action = _advance(key, event, context, args.mode)
+        path = getattr(args, "project_path", None)
+        route = _identity("checkpoint-path-v1", str(path), args.mode) if path else None
+        action = _advance(key, event, context, args.mode, route=route)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         # A full disk, locked cache or unsupported client cannot block the host.
         if explicit:

@@ -109,6 +109,25 @@ class ProjectDiscoveryTests(unittest.TestCase):
                     projects.project_scan(self.conn, self.sources, apply=True)
             self.assertEqual([row["id"] for row in self.rows()], ["prior"])
 
+    def test_checkout_identity_uses_one_git_process(self):
+        path = self.repo("repo with spaces")
+        memory.project_add(self.conn, path, project_id="main")
+        with patch.object(projects.git_evidence, "_git", wraps=projects.git_evidence._git) as git:
+            result = projects.project_check(self.conn, path)
+        self.assertEqual(result["status"], "matched")
+        self.assertEqual(result["repository"]["git_common_dir"], str(path / ".git"))
+        self.assertEqual(git.call_count, 1)
+        self.assertEqual(git.call_args.args[1], ["rev-parse", "--show-toplevel", "--git-common-dir"])
+
+    def test_git_paths_reject_extra_missing_or_invalid_fields(self):
+        path = self.repo("repo")
+        root = str(path).encode()
+        for output in (root + b"\n.\n.git\n", root + b"\n.git\n\n", root + b"\n",
+                       root + b"\n.git", root + b"\n\n", root + b"\n.git\r\n"):
+            with self.subTest(output=output), patch.object(projects.git_evidence, "_git", return_value=(output, 0)):
+                with self.assertRaisesRegex(ValueError, "invalid repository path"):
+                    projects._repository(path)
+
     def test_worktrees_collapse_to_main_and_resolve_existing_project(self):
         main = self.repo("z-main", commit=True)
         linked = self.sources / "a-linked"

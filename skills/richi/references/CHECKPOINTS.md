@@ -55,6 +55,17 @@ stop with an outstanding result. Richi also limits this to once per ten minutes
 per workspace, agent and chat. Set `RICHI_CHECKPOINT_HOOKS=off` in the host
 environment to silence the bridge and the rules hint.
 
+After a launcher update, remind the user to refresh each affected integration
+in Settings or with `richi setup --agent codex` (replace `codex` with the agent
+ID). This updates the handler and keeps the current mode.
+
+If the handler times out before Richi has verified the chat context, it drops
+the event. Otherwise the next hook can recover up to 8 normalized signals
+from the last 10 minutes, without prompts, commands or output. The workspace
+binding, agent, project, path, mode, task assignment and journal revision must
+still match. A delayed `Stop` never triggers a paid follow-up. Check the journal
+manually with `checkpoint list` before assuming a result was saved.
+
 ### Other clients
 
 Register the agent with `richi skill-sources`. Supply its stable chat ID, a

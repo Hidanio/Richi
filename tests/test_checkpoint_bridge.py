@@ -34,9 +34,20 @@ class CheckpointBridgeTests(unittest.TestCase):
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        binding = patch.object(bridge, "_bound_workspace", return_value="demo")
+        self.binding = binding.start()
+        self.addCleanup(binding.stop)
         process = patch.object(bridge.subprocess, "run")
         self.cli = process.start()
         self.addCleanup(process.stop)
+
+    def test_rebinding_cannot_forward_a_reply_from_the_old_workspace(self):
+        self.binding.side_effect = ["first", "second"]
+        self.assertEqual(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})), {})
+        self.assertEqual(self.cli.call_args.kwargs["env"]["RICHI_WORKSPACE"], "first")
+        self.binding.side_effect = [None]
+        self.assertEqual(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})), {})
+        self.cli.assert_not_called()
 
     def invoke(self, agent, data, *, mode="remind", action="remind", in_rules=False):
         self.cli.reset_mock()
@@ -79,7 +90,8 @@ class CheckpointBridgeTests(unittest.TestCase):
                     "--project-path", "/repo/sub dir", "--compact-json",
                     "checkpoint", "hook", "--agent", agent, "--mode", "remind"])
                 self.assertEqual(self.cli.call_args.kwargs["stderr"], subprocess.DEVNULL)
-                self.assertLess(self.cli.call_args.kwargs["timeout"], 3)
+                self.assertLessEqual(self.cli.call_args.kwargs["timeout"], 3.5)
+                self.assertGreater(self.cli.call_args.kwargs["timeout"], 2)
 
     def test_ambiguous_envelopes_and_subagents(self):
         for agent, data in (
@@ -125,6 +137,7 @@ class CheckpointBridgeTests(unittest.TestCase):
             self.signal("resume")
             self.assertEqual(self.invoke(agent, payload(agent, "Interrupt"), mode="once", action="continue"), {})
             self.signal("cancel")
+            self.assertLess(self.cli.call_args.kwargs["timeout"], 3)
 
     def test_only_technical_ids_cross_process_boundary(self):
         data = bash("python -m unittest test_secret_test", tool_response={"exit_code": 0, "stdout": "test_secret"},
