@@ -113,7 +113,13 @@ Suppose you prepared the four-worker environment but have no measurements yet. B
 
 > Record the four-worker trial as `in_progress` under `trial-4`. Link to the test configuration. State that there are no measurements yet and the next step is to verify the configuration before running the test.
 
-When you [resume the experiment](../skills/richi/references/CHECKPOINTS.md#recover-interrupted-experiments), `trial-4` appears in `items` and the earlier rejection remains in `settled`. The next agent can see what is ready and which data is still missing.
+To resume the paused trial, select the `trial-4` topic. The `batch-size` topic holds the original rejection.
+
+```sh
+richi --project-path . checkpoint resume task:EXAMPLE-17 --project demo --topic trial-4
+```
+
+The response lists `trial-4` in `items` and keeps the earlier rejection in `settled`. The next agent can see what is ready and which data is still missing. [Check the test environment and sources](../skills/richi/references/CHECKPOINTS.md#recover-interrupted-experiments)
 
 <a id="diagnose"></a>
 ## Why didn’t the agent get a reminder?
