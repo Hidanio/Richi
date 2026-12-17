@@ -147,8 +147,10 @@ def _encoded(data):
 
 def _check_unowned(agent, settings, receipt, files):
     value = files.snapshot(settings)
-    if value["kind"] != "file":
+    if value["kind"] == "absent":
         return
+    if value["kind"] != "file":
+        raise ConfigError("Cannot verify checkpoint hooks without a regular file at " + str(settings))
     raw = files.contents(value)
     try:
         data = _object(raw)

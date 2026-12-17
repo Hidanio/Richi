@@ -330,6 +330,26 @@ async function checkHookSettings() {
   assert.match(status.textContent,/другом окне/);
   assert.equal(option(1,'once').checked,true);
   assert.equal(changes.length,2);
+  const fetchSettings = context.fetch;
+  select(0, 'off');
+  context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'busy'})});
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(status.textContent.match(/другая настройка/g).length,1);
+  context.fetch = fetchSettings;
+  await document.getElementById('hooks-retry').events.click();
+  assert.ok(option(0,'off').checked);
+  assert.equal(find(section.children[0],'button').disabled,false);
+  context.fetch = async (url, opts) => opts.method==='POST'
+    ? {ok:false,status:409,json:async()=>({code:'conflict'})} : fetchSettings(url,opts);
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(status.textContent,/richi setup --agent claude --checkpoint-hooks off --dry-run/);
+  payload.agents.forEach(item=>{item.status='recovery_required';item.mode=null;});
+  await refresh();
+  assert.match(status.textContent,/richi status/);
+  assert.equal(section.children.length,0);
+  assert.equal(document.getElementById('hooks-retry').hidden,false);
   context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'unsupported'})});
   await refresh();
   assert.equal(section.children.length,0);

@@ -9,7 +9,6 @@ const loadHookSettings=(()=>{
 
   function statusText(item){
     if(item.status==='not_configured')return 'Не подключён';
-    if(item.status==='recovery_required')return 'Настройка прервана';
     if(item.status==='conflict'||!modes.has(item.mode))return 'Не удалось проверить';
     if(item.status==='repair_required')return 'Обновите хуки · '+modes.get(item.mode);
     return item.mode==='off'?'Хуки выключены':item.mode==='once'?'Дополнительный ход разрешён':'Без дополнительного хода';
@@ -26,7 +25,7 @@ const loadHookSettings=(()=>{
     if(!connected){
       const hint=make('div','hook-command');
       const command='richi setup --agent '+agent;
-      hint.append(status==='not_configured'?'Подключить в терминале':status==='recovery_required'?'Продолжить в терминале':'Проверить настройки',
+      hint.append(status==='not_configured'?'Подключить в терминале':'Проверить настройки',
         make('code','',command+(status==='conflict'?' --status':'')));
       row.append(hint);
       return row;
@@ -46,7 +45,7 @@ const loadHookSettings=(()=>{
       submit.disabled=!editing||(!changed&&!repair);
       submit.classList.toggle('primary',!submit.disabled);
       const text=[];
-      if(changed)text.push('Сейчас «'+modes.get(mode)+'».');
+      saved.textContent=changed?'Сохранено · '+modes.get(mode):statusText(item);
       if(selected==='once'&&(changed||repair))text.push('Возможен дополнительный платный вызов модели.');
       if(agent==='codex'&&selected!=='off')text.push('Подтвердите доверие к командам в меню /hooks в Codex.');
       note.textContent=text.join(' ');
@@ -84,6 +83,16 @@ const loadHookSettings=(()=>{
     if(!Array.isArray(data?.agents)||!data.agents.length)throw new Error('Empty hook settings');
     const editing=data.editing===true&&Boolean(ruleSecret);
     if(!editing)drafts.clear();
+    if(data.agents.some(item=>item.status==='recovery_required')){
+      drafts.clear();
+      root.replaceChildren();
+      root.removeAttribute('aria-busy');
+      feedback.textContent='Настройка Richi была прервана. Выполните в терминале команду для восстановления и обновите список.';
+      feedback.append(' ',make('code','','richi status'));
+      $('hooks-guide').hidden=true;
+      retry.hidden=false;
+      return;
+    }
     const changed=[];
     for(const item of data.agents){
       const draft=drafts.get(item.agent);
@@ -104,13 +113,14 @@ const loadHookSettings=(()=>{
     }
   }
 
-  function problem(error,agent){
+  function problem(error,agent,mode){
     if(error.code==='unsupported')return 'Установленная версия Richi не поддерживает настройку хуков. Обновите программу запуска Richi. Одного режима dev недостаточно.';
     if(error.code==='stale')return 'Режим изменили в другом окне. Проверьте текущий выбор.';
     if(error.code==='busy')return 'Идёт другая настройка. Повторите попытку чуть позже.';
     if(error.code==='not_configured')return 'Подключение изменилось. Проверьте настройки агента.';
-    if(error.code==='recovery_required')return 'Предыдущая настройка прервана. Завершите её в терминале.';
-    if(error.code==='conflict')return 'Файлы хуков изменились или заняты другим агентом. Проверьте профиль командой richi setup --agent '+agent+' --status.';
+    if(error.code==='recovery_required')return 'Предыдущая настройка прервана. Выполните в терминале richi status.';
+    if(error.code==='conflict'&&agent)return 'Проверьте причину отказа в терминале. Команда не изменит настройки. '+
+      'richi setup --agent '+agent+' --checkpoint-hooks '+mode+' --dry-run';
     return '';
   }
 
@@ -130,7 +140,8 @@ const loadHookSettings=(()=>{
       render(data,message);
     }catch(error){
       if(token!==request)return;
-      feedback.textContent=[message,problem(error)||'Не удалось проверить режимы хуков.'].filter(Boolean).join(' ');
+      const reason=problem(error)||'Не удалось проверить режимы хуков.';
+      feedback.textContent=message&&message!==reason?message+' '+reason:reason;
       retry.hidden=false;
       root.removeAttribute('aria-busy');
     }
@@ -153,8 +164,8 @@ const loadHookSettings=(()=>{
       const focus=restore&&document.activeElement===document.body?item.agent:'';
       render(data,'Режим для '+item.name+' сохранён. Откройте новый чат.',focus);
     }catch(error){
-      drafts.delete(item.agent);
-      reload=editKeyProblem(error)||problem(error,item.agent)||'Не удалось подтвердить сохранение. Проверьте текущий режим.';
+      if(error.code!=='busy')drafts.delete(item.agent);
+      reload=editKeyProblem(error)||problem(error,item.agent,mode)||'Не удалось подтвердить сохранение. Проверьте текущий режим.';
     }finally{
       saving=false;
     }

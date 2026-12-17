@@ -264,7 +264,7 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 .hook-note{grid-column:1/-1;overflow-wrap:anywhere}
 #hooks-guide{border-top:1px solid var(--line);display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;font-size:13px;line-height:1.5;padding-top:16px;margin:0}
 #hooks-guide dt{font-weight:600}
-#hooks-guide dd{margin:0;color:var(--muted)}
+#hooks-guide dd{min-width:0;margin:0;color:var(--muted);overflow-wrap:anywhere}
 #hooks-access{background:var(--accent-soft);padding:10px 12px;border-radius:8px;color:var(--ink)}
 @media(max-width:790px){
   .hook-row{grid-template-columns:1fr;gap:10px}

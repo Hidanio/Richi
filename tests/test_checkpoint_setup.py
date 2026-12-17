@@ -255,6 +255,21 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                         agent_setup.command(["--agent", agent, *args])
                     self.assertEqual(before, (settings.read_bytes(), script.read_bytes()))
 
+    def test_unknown_symlink_cannot_confirm_disabled_hooks(self):
+        result = self.hooks("codex", "once")
+        settings = Path(result["settings"])
+        backup = settings.rename(self.home / "dotfiles.json")
+        original = backup.read_bytes()
+        settings.symlink_to(backup)
+        (self.root / "checkpoint-hooks-codex.json").unlink()
+        self.assertEqual(agent_setup.map_hook_status()[0], {"agent": "codex", "status": "conflict", "mode": None})
+        with self.assertRaisesRegex(agent_setup.MapError, "conflict"):
+            agent_setup.map_hook_change("codex", "off", "once")
+        with self.assertRaisesRegex(ConfigError, "regular file"):
+            self.hooks("codex", "off")
+        self.assertTrue(settings.is_symlink())
+        self.assertEqual(backup.read_bytes(), original)
+
     def test_similar_paths_and_non_hook_commands_do_not_prevent_disabling(self):
         settings = self.home / ".claude/settings.json"
         settings.parent.mkdir(parents=True)
