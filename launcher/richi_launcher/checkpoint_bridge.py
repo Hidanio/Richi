@@ -252,7 +252,20 @@ def _stop(agent, data):
     return "stop", not safe or any(data.get(k) for k in ("background_tasks", "session_crons", "error"))
 
 
-def _signal(agent, data, chat, name):
+def _codex_spawn(data):
+    # Only the native spawn tool returns a parent-to-child receipt. A shell
+    # printing the same JSON must not register an agent.
+    raw = data.get("tool_response")
+    if (not _technical(data.get("turn_id")) or not _technical(data.get("tool_use_id"))
+            or data.get("is_interrupt") or data.get("interrupted") or data.get("backgroundTaskId")):
+        return
+    if isinstance(raw, str) and len(raw) <= 2048:
+        raw = _json(raw)
+    if isinstance(raw, dict) and set(raw) <= {"agent_id", "nickname"} and _technical(raw.get("agent_id")):
+        return raw["agent_id"]
+
+
+def _signal(agent, data, chat, name, mode):
     child = name in ("SubagentStop", "subagentStop")
     if (not child and (data.get("agent_id") or data.get("subagent_id") or data.get("agent_transcript_path"))
             or any(data.get(k) for k in ("parent_conversation_id", "is_parallel_worker", "is_background_agent",
@@ -292,6 +305,11 @@ def _signal(agent, data, chat, name):
         event = "cancel"
     elif name in ("Stop", "stop"):
         event, continuing = _stop(agent, data)
+    elif agent == "codex" and name == "PostToolUse" and data.get("tool_name") == "spawn_agent":
+        identity = _codex_spawn(data)
+        if not identity:
+            return
+        event, silent = "spawn", True
     elif child:
         # A child completion belongs to its parent. Never feed an instruction
         # back to the child, even if the runtime asks to extend the turn.
@@ -321,6 +339,11 @@ def _signal(agent, data, chat, name):
     if _technical(identity):
         # A host may reuse the same child or tool ID in a later turn.
         result["id"] = _digest(event, result.get("turn"), identity)
+    if agent == "codex" and (child or event == "spawn"):
+        result["child"] = _digest("codex-child-v1", mode, identity)
+        if child:
+            # The child's turn is part of the replay ID, never the parent's turn.
+            result.pop("turn", None)
     if silent:
         result["silent"] = True
     if continuing:
@@ -428,7 +451,7 @@ def _invoke(agent, mode, data, name):
     if not scope:
         return {}
     chat, cwd = scope
-    signal = _signal(agent, data, chat, name)
+    signal = _signal(agent, data, chat, name, mode)
     if not signal:
         return {}
     # Leave time for the interpreter, cache handoff and native response inside

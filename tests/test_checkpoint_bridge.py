@@ -60,8 +60,8 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.cli.assert_called_once()
         data = json.loads(self.cli.call_args.kwargs["input"])
         self.assertEqual(data["event"], event)
-        self.assertLessEqual(set(data), {"event", "turn", "id", "continuing", "silent"})
-        for key in ("turn", "id"):
+        self.assertLessEqual(set(data), {"event", "turn", "id", "continuing", "silent", "child"})
+        for key in ("turn", "id", "child"):
             if key in data:
                 self.assertRegex(data[key], r"^[0-9a-f]{64}$")
         return data
@@ -228,13 +228,25 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.ignored("claude", dict(report, tool_response={"status": "async_launched"}))
 
     def test_codex_subagent_stop_reports_to_parent_only(self):
+        spawned = payload("codex", "PostToolUse", tool_name="spawn_agent", tool_use_id="tc1", turn_id="parent",
+                          tool_response=json.dumps({"agent_id": "a1", "nickname": "secret"}))
+        self.assertEqual(self.invoke("codex", spawned, mode="once"), {})
+        receipt = self.signal("spawn")
+        self.assertTrue(receipt["silent"])
+        self.assertNotIn("secret", str(self.cli.call_args.kwargs))
+        for invalid in ({"turn_id": None}, {"tool_use_id": None}, {"tool_response": "failed"},
+                        {"tool_response": '{"agent_id":"x","agent_id":"y"}'}, {"tool_name": "Bash"},
+                        {"tool_response": {"agent_id": "a1", "error": "failed"}}):
+            self.ignored("codex", dict(spawned, **invalid))
         stop = payload("codex", "SubagentStop", agent_id="a1", turn_id="t1", agent_type="reviewer",
                        stop_hook_active=False, agent_transcript_path="/repo/secret", last_assistant_message="secret")
         self.assertEqual(self.invoke("codex", stop, mode="once", action="continue"), {})
         child = self.signal("result")
         self.assertTrue(child["silent"])
+        self.assertEqual(child["child"], receipt["child"])
+        self.assertNotIn("turn", child)
         self.assertNotIn("secret", str(self.cli.call_args.kwargs))
-        self.invoke("codex", dict(stop, turn_id="t2"))
+        self.invoke("codex", dict(stop, turn_id="t2"), mode="once")
         self.assertNotEqual(child["id"], self.signal("result")["id"])
         self.ignored("codex", dict(stop, stop_hook_active=True))
         self.ignored("codex", dict(stop, agent_id=None))

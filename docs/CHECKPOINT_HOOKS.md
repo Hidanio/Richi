@@ -32,6 +32,8 @@ New connections for Codex, Claude Code, Cursor and Antigravity default to `remin
 
 Codex can report that a test finished without supplying its exit code. Richi asks the agent to review the result. It does not infer a pass or failure from printed text. If you run Codex inside another chat and it inherits a different thread ID, Richi skips the event to keep the two chats separate. Open an independent chat in the same project to check delivery.
 
+When Codex starts a subagent, Richi matches the `spawn_agent` receipt to `SubagentStop` by a hash of the child ID. Only the parent can receive the reminder. If either event is missing or the parent turn has ended, Richi skips the review. The Codex clients we checked (0.144.2 and 0.144.4) did not list a separate `Interrupt` hook. After an interruption, check the task journal before repeating an experiment.
+
 Suppose the agent runs `go test` or `pytest` and the client reports an outcome. A hook can ask the agent whether the result changes a decision. A routine edit or a background command without a known outcome can pass silently.
 
 ![After a prompt, the agent can record a new finding, cite an existing checkpoint or dismiss a repeat.](assets/checkpoint-review.svg)

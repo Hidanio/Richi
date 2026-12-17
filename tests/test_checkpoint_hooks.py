@@ -208,7 +208,7 @@ class RecoveryTests(unittest.TestCase):
                          open_journal=None, skip_reason=lambda _: None)["action"]
 
     def expire(self, kind, **fields):
-        checkpoint_bridge._remember_timeout("codex", "sample", "/repo", self.args.mode,
+        checkpoint_bridge._remember_timeout("codex", os.environ["RICHI_CHAT_ID"], "/repo", self.args.mode,
                                              dict(event=kind, **fields), "a" * 64, hooks.time.time_ns(), self.workspace)
 
     def test_native_timeout_never_persists_payload_and_recovers_once(self):
@@ -436,6 +436,14 @@ class RecoveryTests(unittest.TestCase):
         with patch("time.time", return_value=hooks.time.time() + 700):
             self.assertEqual(self.deliver("stop"), "continue")
 
+    def test_second_delayed_outcome_does_not_expire_an_earlier_live_review(self):
+        self.deliver("prompt")
+        self.assertEqual(self.deliver("result", id="first"), "remind")
+        self.expire("result", id="second")
+        self.deliver("compact")
+        with patch("time.time", return_value=hooks.time.time() + 700):
+            self.assertEqual(self.deliver("stop"), "continue")
+
     def test_timeout_during_recovery_cannot_restart_the_clock(self):
         self.deliver("prompt")
         self.expire("result", id="x")
@@ -475,6 +483,89 @@ class RecoveryTests(unittest.TestCase):
         self.args.project_path = Path("/repo/sub")
         with patch("time.time", return_value=hooks.time.time() + 700):
             self.assertEqual(self.deliver("stop"), "continue")
+
+    def test_child_completion_requires_the_registered_parent_and_is_order_independent(self):
+        for order in ("normal", "reversed", "timeout_launch", "timeout_child"):
+            with self.subTest(order=order), patch.dict(os.environ, RICHI_CHAT_ID=order):
+                self.deliver("prompt", turn="parent")
+                spawn = dict(child="a", turn="parent", silent=True, id="launched")
+                child = dict(child="a", silent=True, id="finished")
+                if order == "reversed":
+                    self.assertEqual(self.deliver("result", **child), "none")
+                    self.assertEqual(self.deliver("tick"), "none")
+                    self.deliver("spawn", **spawn)
+                else:
+                    launch = self.expire if order == "timeout_launch" else self.deliver
+                    finish = self.expire if order == "timeout_child" else self.deliver
+                    launch("spawn", **spawn)
+                    finish("result", **child)
+                self.assertEqual(self.deliver("stop", turn="parent"), "continue")
+                self.assertEqual(self.deliver("stop", turn="parent"), "none")
+
+    def test_child_cannot_follow_a_parent_across_turns_claims_or_dismissals(self):
+        for change in ("turn", "assignment", "revision", "skip", "cancel", "different_child", "no_spawn"):
+            with self.subTest(change=change), patch.dict(os.environ, RICHI_CHAT_ID=change):
+                self.deliver("prompt", turn="parent")
+                if change != "no_spawn":
+                    self.deliver("spawn", turn="parent", child="a", silent=True, id="launched")
+                if change in ("assignment", "revision"):
+                    self.context[change] = change
+                elif change == "skip":
+                    self.args.skip = "already reviewed"
+                    self.deliver("ack", explicit=True)
+                    self.args.skip = None
+                elif change == "cancel":
+                    self.deliver("cancel")
+                elif change == "turn":
+                    self.deliver("prompt", turn="next")
+                self.assertEqual(self.deliver("result", child="b" if change == "different_child" else "a",
+                                              silent=True, id="finished"), "none")
+                self.assertEqual(self.deliver("stop"), "none")
+
+    def test_child_receipt_can_supply_first_parent_turn_after_binding(self):
+        for reverse in (False, True):
+            with patch.dict(os.environ, RICHI_CHAT_ID=str(reverse)):
+                pair = [dict(kind="spawn", turn="parent", id="receipt"), dict(kind="result", id="done")]
+                for event in reversed(pair) if reverse else pair:
+                    self.deliver(**event, child="a", silent=True)
+                self.assertEqual(self.deliver("stop", turn="parent"), "continue")
+
+    def test_child_uses_its_own_deadline_in_either_order(self):
+        for late in ("neither", "spawn", "result"):
+            for reverse in (False, True):
+                with self.subTest(late=late, reverse=reverse), patch.dict(os.environ, RICHI_CHAT_ID=late+str(reverse)):
+                    self.deliver("prompt", turn="parent")
+                    self.expire("result", id="other")
+                    pair = [dict(kind="spawn", turn="parent", id="receipt"), dict(kind="result", id="done")]
+                    for event in reversed(pair) if reverse else pair:
+                        send = self.expire if event["kind"] == late else self.deliver
+                        send(**event, child="a", silent=True)
+                    self.deliver("tick")
+                    with patch("time.time", return_value=hooks.time.time() + 700):
+                        self.assertEqual(self.deliver("stop"), "continue" if late == "neither" else "none")
+
+    def test_late_child_from_another_assignment_cannot_erase_the_current_review(self):
+        self.deliver("prompt", turn="first")
+        self.deliver("spawn", child="a", silent=True, id="receipt", turn="first")
+        old = self.context
+        self.context = dict(old, assignment="another", revision="v2")
+        self.deliver("prompt", turn="next")
+        self.deliver("result", id="new")
+        active, self.context = self.context, old
+        self.deliver("result", child="a", silent=True, id="finished")
+        self.context = active
+        self.assertEqual(self.deliver("stop", turn="next"), "continue")
+
+    def test_acknowledged_timed_out_launch_cannot_reopen_on_replay(self):
+        self.deliver("prompt", turn="parent")
+        spawn = dict(turn="parent", child="a", id="receipt", silent=True)
+        self.expire("spawn", **spawn)
+        self.args.skip = "already reviewed"
+        self.deliver("ack", explicit=True)
+        self.args.skip = None
+        self.deliver("spawn", **spawn)
+        self.deliver("result", child="a", id="done", silent=True)
+        self.assertEqual(self.deliver("stop"), "none")
 
     def test_busy_or_unverified_cache_does_not_invent_a_reminder(self):
         self.expire("result")
@@ -613,6 +704,20 @@ class HookIntegrationTests(unittest.TestCase):
         self.assertNotIn("test_secret", reply["additionalContext"])
         self.assertEqual(self.native("codex", "PostToolUse", **event), {})
         self.assertEqual(self.native("codex", "Stop", turn_id="turn1", stop_hook_active=False, mode="remind"), {})
+
+    def test_codex_child_turn_is_linked_by_the_parent_spawn_receipt(self):
+        self.cli("--chat", "sample", "chat", "bind", "--current")
+        self.native("codex", "UserPromptSubmit", turn_id="parent")
+        spawn = dict(turn_id="parent", tool_name="spawn_agent", tool_use_id="tc1",
+                     tool_response=json.dumps({"agent_id": "child123", "nickname": "private_name"}))
+        child = dict(turn_id="another", agent_id="child123", agent_type="reviewer", stop_hook_active=False)
+        self.assertEqual(self.native("codex", "PostToolUse", **spawn), {})
+        self.assertEqual(self.native("codex", "UserPromptSubmit", turn_id="another", agent_id="child123"), {})
+        self.assertEqual(self.native("codex", "SubagentStop", **child), {})
+        reply = self.native("codex", "Stop", turn_id="parent", stop_hook_active=False)
+        self.assertEqual(reply["decision"], "block")
+        self.assertNotIn("child123", reply["reason"])
+        self.assertEqual(self.native("codex", "Stop", turn_id="parent", stop_hook_active=True), {})
 
     def test_four_native_bridges_through_the_installed_cli(self):
         for agent in ("codex", "claude", "antigravity", "cursor"):
