@@ -131,6 +131,31 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout)["results"], [])
 
+    def test_release_import_failure_does_not_suggest_disabling_dev(self):
+        module = self.installed / "richi" / "graph.py"
+        # Raise on import so the test also works for users who can read mode 000 files.
+        module.write_text('raise PermissionError(13, "Permission denied", __file__)\n', encoding="utf-8")
+        for flags in (("-I", "-B"), ("-E", "-s", "-B")):
+            with self.subTest(flags=flags):
+                result = self.command("recall", "receipt", "--no-semantic", flags=flags, ok=False)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                error = json.loads(result.stderr)
+                self.assertEqual(error["mode"], "release")
+                self.assertIn("Permission denied", error["error"])
+                self.assertIn(str(module), error["error"])
+                self.assertNotIn("recovery", error)
+
+    def test_recall_requires_a_literal_release_version(self):
+        self.json_command("init")
+        package = self.installed / "richi"
+        # Valid Python, but only a literal version can be read without executing the package.
+        (package / "__init__.py").write_text("__version__ = str(1)\n", encoding="utf-8")
+        for flags in (("-I", "-B"), ("-E", "-s", "-B")):
+            with self.subTest(flags=flags):
+                result = self.command("recall", "receipt", "--no-semantic", flags=flags, ok=False)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("Cannot read Richi version", json.loads(result.stderr)["error"])
+
     def test_symlinked_release_package_uses_a_fresh_interpreter(self):
         self.json_command("init")
         package = self.installed / "richi"
@@ -242,7 +267,10 @@ class RuntimeSelectionTests(unittest.TestCase):
                 else:
                     self.development.rename(self.root / "moved checkout")
                 failed = self.command("--version", ok=False)
-                self.assertIn("error", json.loads(failed.stderr))
+                error = json.loads(failed.stderr)
+                self.assertIn("error", error)
+                if broken == "import":
+                    self.assertEqual(error["recovery"], "richi config set dev false")
                 shown = self.json_command("config", "show")
                 self.assertTrue(shown["dev"])
                 self.assertEqual(shown["runtime"]["mode"], "dev")

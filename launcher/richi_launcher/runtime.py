@@ -159,8 +159,11 @@ try:
         from richi.memory import main
         result = main(arguments)
 except Exception as exc:
-    print(json.dumps({"error": "Cannot run selected Richi runtime: " + str(exc), "mode": runtime["mode"],
-                      "source": runtime["source"], "recovery": "richi config set dev false"}), file=sys.stderr)
+    error = {"error": "Cannot run selected Richi runtime: " + str(exc),
+             "mode": runtime["mode"], "source": runtime["source"]}
+    if runtime["mode"] == "dev":
+        error["recovery"] = "richi config set dev false"
+    print(json.dumps(error), file=sys.stderr)
     sys.exit(1)
 sys.exit(result or 0)
 '''
@@ -230,7 +233,7 @@ def run_release_cli(command, arguments, environment):
         return main(list(map(str, arguments)), selected_command=command)
     except Exception as exc:
         print(json.dumps({"error": "Cannot run selected Richi runtime: " + str(exc), "mode": "release",
-                          "source": None, "recovery": "richi config set dev false"}), file=sys.stderr)
+                          "source": None}), file=sys.stderr)
         return 1
 
 
