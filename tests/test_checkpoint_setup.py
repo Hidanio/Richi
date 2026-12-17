@@ -24,6 +24,124 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
     def hooks(self, agent, mode="remind", action="--yes"):
         return agent_setup.command(["--agent", agent, "--checkpoint-hooks", mode, action])
 
+    def test_map_status_is_read_only_even_before_setup_and_rejects_bad_requests(self):
+        before = self.paths()
+        self.assertEqual(agent_setup.map_hook_status(), [
+            {"agent": agent, "status": "not_configured", "mode": None} for agent in checkpoint_setup.EVENTS])
+        for args in (("other", "once", "off"), ("codex", "yes", "off"), ("codex", "once", None),
+                     ([], "off", "remind"), ("claude", [], "off")):
+            with self.subTest(args=args), self.assertRaises(agent_setup.MapError) as error:
+                agent_setup.map_hook_change(*args)
+            self.assertEqual(error.exception.code, "invalid_request")
+        with self.assertRaisesRegex(agent_setup.MapError, "not_configured"):
+            agent_setup.map_hook_change("cursor", "remind", "off")
+        self.assertEqual(before, self.paths())
+
+    def test_map_modes_share_setup_state_without_repairing_unrelated_files(self):
+        profiles = {agent: self.configure("--agent", agent) for agent in checkpoint_setup.EVENTS}
+        manifest = self.root / agent_setup.MANIFEST
+        original = manifest.read_bytes()
+        command = Path(profiles["codex"]["command"])
+        command.unlink()
+        for agent, profile in profiles.items():
+            settings = Path(profile["settings"])
+            initial = json.loads(settings.read_text())
+            for expected, target in (("remind", "once"), ("once", "off"), ("off", "remind")):
+                with self.subTest(agent=agent, target=target):
+                    result = agent_setup.map_hook_change(agent, target, expected)
+                    self.assertEqual(result, agent_setup.map_hook_status())
+                    for row in result:
+                        self.assertEqual(row, {"agent": row["agent"], "status": "configured",
+                                               "mode": target if row["agent"] == agent else "remind"})
+                    self.assertEqual(self.hooks(agent, action="--status")["checkpoint_hooks"], target)
+                    self.assertEqual(Path(profile["script"]).exists(), target != "off")
+                    self.assertEqual(manifest.read_bytes(), original)
+                    self.assertFalse(command.exists())
+            self.assertEqual(json.loads(settings.read_text()), initial)
+
+    def test_map_rechecks_mode_and_generation_under_the_setup_locks(self):
+        self.configure()
+        self.hooks("codex", "off")
+        before = self.paths()
+        with self.assertRaisesRegex(agent_setup.MapError, "stale"):
+            agent_setup.map_hook_change("codex", "once", "remind")
+        with self.assertRaisesRegex(agent_setup.MapError, "not_configured"):
+            agent_setup.map_hook_change("cursor", "once", "off")
+        with patch.dict("os.environ", {installation.bootstrap.GENERATION_ENV: "previous"}):
+            with self.assertRaisesRegex(agent_setup.MapError, "unavailable"):
+                agent_setup.map_hook_change("codex", "once", "off")
+            with self.assertRaisesRegex(agent_setup.MapError, "unavailable"):
+                agent_setup.map_hook_status()
+        with installation._locked(self.ctx, state=True):
+            with self.assertRaisesRegex(agent_setup.MapError, "busy"):
+                agent_setup.map_hook_status()
+            with self.assertRaisesRegex(agent_setup.MapError, "busy"):
+                agent_setup.map_hook_change("codex", "once", "off")
+        self.assertEqual(before, self.paths())
+        self.assertEqual(agent_setup.map_hook_status()[0]["mode"], "off")
+
+    def test_map_refuses_a_pending_setup_without_attempting_recovery(self):
+        self.configure()
+        journal = self.root / setup_files.JOURNAL
+        journal.write_text("pending")
+        before = self.paths()
+        self.assertTrue(all(row["status"] == "recovery_required" and row["mode"] is None
+                            for row in agent_setup.map_hook_status()))
+        with self.assertRaisesRegex(agent_setup.MapError, "recovery_required"):
+            agent_setup.map_hook_change("codex", "once", "remind")
+        self.assertEqual(journal.read_text(), "pending")
+        self.assertEqual(self.paths(), before)
+
+    def test_map_isolates_a_conflicting_profile_and_keeps_disabling_available(self):
+        damaged = self.configure("--agent", "codex")
+        script = Path(damaged["script"])
+        script.write_text("user change")
+        claude = self.configure("--agent", "claude")
+        self.assertEqual(agent_setup.map_hook_status()[0], {"agent": "codex", "status": "conflict", "mode": None})
+        with self.assertRaisesRegex(agent_setup.MapError, "conflict"):
+            agent_setup.map_hook_change("codex", "off", "remind")
+        settings = Path(claude["settings"])
+        data = json.loads(settings.read_text())
+        data["hooks"]["SessionStart"].pop(0)
+        settings.write_text(json.dumps(data))
+        with self.assertRaisesRegex(agent_setup.MapError, "conflict"):
+            agent_setup.map_hook_change("claude", "once", "remind")
+        rows = agent_setup.map_hook_change("claude", "off", "remind")
+        self.assertEqual(next(row["mode"] for row in rows if row["agent"] == "claude"), "off")
+        self.assertEqual(script.read_text(), "user change")
+        self.assertFalse(Path(claude["script"]).exists())
+
+    def test_map_rolls_back_partial_installs_and_noops_need_no_transaction(self):
+        profile = self.configure("--checkpoint-hooks", "off")
+        settings = Path(profile["instructions"]).parent / "hooks.json"
+        original_replace = setup_files.replace
+
+        def fail_settings_write(path, expected, value):
+            if Path(path) == settings:
+                raise OSError("Profile is full")
+            return original_replace(path, expected, value)
+
+        with patch.object(setup_files, "replace", side_effect=fail_settings_write):
+            with self.assertRaisesRegex(agent_setup.MapError, "unavailable"):
+                agent_setup.map_hook_change("codex", "once", "off")
+        self.assertFalse(settings.exists())
+        self.assertFalse((settings.parent / "richi/codex/checkpoint_bridge.py").exists())
+        self.assertFalse((self.root / setup_files.JOURNAL).exists())
+        self.assertEqual(agent_setup.map_hook_status()[0]["mode"], "off")
+        with patch.object(setup_files, "begin") as begin:
+            agent_setup.map_hook_change("codex", "off", "off")
+            begin.assert_not_called()
+
+    def test_map_can_refresh_the_current_mode_after_a_release_adds_events(self):
+        events = checkpoint_setup.EVENTS["codex"]
+        with patch.dict(checkpoint_setup.EVENTS, {"codex": events[:-1]}):
+            self.configure()
+        self.assertEqual(agent_setup.map_hook_status()[0],
+                         {"agent": "codex", "status": "repair_required", "mode": "remind"})
+        after = agent_setup.map_hook_change("codex", "remind", "remind")
+        self.assertEqual(after[0], {"agent": "codex", "status": "configured", "mode": "remind"})
+        self.assertEqual(self.configure()["changes"], [])
+
     def test_first_connection_defaults_to_reminders_and_preserves_a_later_choice(self):
         for agent in agent_adapters.AGENTS:
             with self.subTest(agent=agent):

@@ -238,6 +238,50 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 #writing-actions label{display:block;margin-bottom:6px}
 #writing-skill{width:min(100%,28rem);max-width:100%}
 #writing-save{display:block}
+#settings-panel:has(#hooks-section:not([hidden])){min-height:0;overflow:visible}
+#hooks-list{margin-top:16px}
+#hooks-heading{font-size:18px}
+#hooks-status:not(:empty){border-inline-start:3px solid var(--accent);padding:8px 12px;background:var(--accent-soft)}
+.hook-form button:disabled{background:var(--panel-soft);opacity:1;color:var(--muted);border-color:var(--line-subtle)}
+.hook-form button.primary{background:var(--accent);color:var(--panel);border-color:var(--accent)}
+#hooks-list[aria-busy=true]{opacity:.7}
+.hook-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(0,auto);align-items:center;gap:6px 16px;padding:17px 0;border-top:1px solid var(--line-subtle)}
+.hook-agent{display:grid;gap:2px;overflow-wrap:anywhere}
+.hook-agent strong{font-size:15px}
+.hook-state,.hook-note,.hook-command{font-size:13px;color:var(--muted)}
+.hook-form{display:flex;align-items:center;gap:16px;min-width:0}
+.hook-choices{display:flex;gap:3px;margin:0;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--panel-soft);min-width:0}
+.hook-choices label{position:relative;display:flex;min-width:0}
+.hook-choices input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+.hook-choices input:disabled{cursor:default}
+.hook-choices span{display:grid;align-items:center;text-align:center;padding:7px 12px;border:1px solid transparent;border-radius:7px;font-size:13px;font-weight:550;line-height:1.35;color:var(--muted)}
+.hook-choices input:not(:disabled):hover+span{background:var(--panel);color:var(--ink)}
+.hook-choices input:checked+span,.hook-choices input:checked:hover+span{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.hook-choices input:focus-visible+span{outline:2px solid var(--accent);outline-offset:1px}
+.hook-form button{min-width:110px;min-height:40px}
+.hook-command{display:grid;gap:4px;text-align:right}
+.hook-command code{color:var(--ink);user-select:all;overflow-wrap:anywhere}
+.hook-note{grid-column:1/-1;overflow-wrap:anywhere}
+#hooks-guide{border-top:1px solid var(--line);display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;font-size:13px;line-height:1.5;padding-top:16px;margin:0}
+#hooks-guide dt{font-weight:600}
+#hooks-guide dd{margin:0;color:var(--muted)}
+#hooks-access{background:var(--accent-soft);padding:10px 12px;border-radius:8px;color:var(--ink)}
+@media(max-width:790px){
+  .hook-row{grid-template-columns:1fr;gap:10px}
+  .hook-form{justify-content:space-between;gap:8px}
+  .hook-command{text-align:left}
+  .hook-choices{flex:auto}
+  .hook-choices label,.hook-choices span{flex:auto}
+  .hook-choices span{padding:10px 5px}
+}
+@media(max-width:540px){
+  .hook-form{display:grid;grid-template-columns:minmax(0,1fr)}
+  .hook-form button{min-height:44px}
+  .hook-choices span{font-size:12px;padding:6px 4px;min-height:44px;overflow-wrap:anywhere}
+  #hooks-guide{grid-template-columns:1fr;gap:2px}
+  #hooks-guide dd+dt{margin-top:8px}
+}
+
 .index-form button{margin-top:14px;min-height:38px}
 .index-form details{margin-top:12px}.index-form summary{cursor:pointer;color:var(--accent);width:fit-content}
 .index-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:12px;margin:12px 0}
@@ -255,9 +299,9 @@ button.danger.solid{background:var(--danger);color:var(--panel);border-color:var
 #sanitizer-results{padding-left:1.3em;overflow-wrap:anywhere}
 #sanitizer-results li{padding:4px 0}
 #sanitizer-handoff{margin-top:12px}
-/* The disk inventory and memory freshness sections use the document's scrollbar and full map width. */
-.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])){overflow:clip}
-.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .main{display:block;height:auto;min-height:0}
+/* Keep long settings pages on the document scrollbar. */
+.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden]),#hooks-section:not([hidden])){overflow:clip}
+.workspace.settings-mode:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden]),#hooks-section:not([hidden])) .main{display:block;height:auto;min-height:0}
 #settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])){min-height:0;overflow:visible;padding:clamp(16px,2.4vw,36px)}
 #settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .index-settings{max-width:none;min-width:0}
 #settings-panel:has(#sanitizer-section:not([hidden]),#punisher-section:not([hidden])) .settings-sections{margin-bottom:20px}

@@ -1244,7 +1244,7 @@ def _inspect(ctx, args):
     return _setup_plan(ctx, args)[0]
 
 
-def _preview(ctx, inspect, *args):
+def _preview(ctx, inspect, *args, blocking=True):
     """Read a complete setup transaction without creating lock files on first use."""
     import fcntl
     lock = Path(ctx["root"]) / "state.lock"
@@ -1260,8 +1260,99 @@ def _preview(ctx, inspect, *args):
             if not lock.exists():
                 return result
     with lock.open("rb") as stream:
-        fcntl.flock(stream, fcntl.LOCK_SH)
+        fcntl.flock(stream, fcntl.LOCK_SH | (0 if blocking else fcntl.LOCK_NB))
         return inspect(ctx, *args)
+
+
+class MapError(Exception):
+    """Stable map error without paths or profile content."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _map_hook_rows(ctx, records):
+    from . import checkpoint_setup
+    rows = []
+    for agent in checkpoint_setup.EVENTS:
+        status, mode = "not_configured", None
+        if records is None:
+            status = "recovery_required"
+        elif agent in records:
+            try:
+                hooks, _ = checkpoint_setup.plan(ctx, agent, records[agent], [], files=files, status=True)
+                mode = hooks["checkpoint_hooks"]
+                status = "configured" if hooks["status"] == "disabled" else hooks["status"]
+            except (OSError, ValueError, RecursionError):
+                status = "conflict"
+        rows.append({"agent": agent, "status": status, "mode": mode})
+    return rows
+
+
+def _map_hook_records(ctx):
+    from . import installation
+    if (Path(ctx["root"]) / files.JOURNAL).exists():
+        return None
+    state = installation._state(ctx)
+    current = state["current"]
+    if (os.environ.get(installation.bootstrap.GENERATION_ENV, current) != current
+            or state["generations"][current]["prefix"] != ctx["prefix"]):
+        raise MapError("unavailable")
+    return _records(ctx)
+
+
+def map_hook_status():
+    """Report just the installed hook modes, even if an unrelated setup file needs repair."""
+    from . import installation
+    try:
+        return _preview(installation._context(), lambda ctx: _map_hook_rows(ctx, _map_hook_records(ctx)),
+                        blocking=False)
+    except BlockingIOError as exc:
+        raise MapError("busy") from exc
+    except (OSError, ValueError, SyntaxError, RecursionError) as exc:
+        raise MapError("unavailable") from exc
+
+
+def map_hook_change(agent, mode, expected_mode):
+    """Change one connected profile under the same locks and journal as setup."""
+    from . import checkpoint_setup, installation
+    modes = ("off", "remind", "once")
+    if (not isinstance(agent, str) or agent not in checkpoint_setup.EVENTS
+            or mode not in modes or expected_mode not in modes):
+        raise MapError("invalid_request")
+    try:
+        ctx = installation._context()
+        root = Path(ctx["root"])
+        if not (root / MANIFEST).exists() and not (root / files.JOURNAL).exists():
+            raise MapError("not_configured")
+        with installation._locked(ctx, blocking=False), installation._locked(ctx, state=True, blocking=False):
+            records = _map_hook_records(ctx)
+            if records is None:
+                raise MapError("recovery_required")
+            if agent not in records:
+                raise MapError("not_configured")
+            installation._validate_layout(ctx)
+            _seed_capable(ctx)
+            current = records[agent]
+            try:
+                if mode != "off":
+                    # Validate session identity hooks, but never install or repair them from the map.
+                    adapter = agent_adapters.get(agent)
+                    profile, _, _ = adapter.paths(current)
+                    adapter.setup_operations(ctx, profile, current, False)
+                result, ops = checkpoint_setup.plan(ctx, agent, current, [], files=files, requested=mode)
+                if result["previous_checkpoint_hooks"] != expected_mode:
+                    raise MapError("stale")
+                if result["changes"]:
+                    files.finish(ctx, files.begin(ctx, ops))
+            except ConfigError as exc:
+                raise MapError("conflict") from exc
+            return _map_hook_rows(ctx, records)
+    except (installation._InstallationBusy, BlockingIOError) as exc:
+        raise MapError("busy") from exc
+    except (OSError, ValueError, SyntaxError, RecursionError) as exc:
+        raise MapError("unavailable") from exc
 
 
 def command(argv, *, from_menu=False):

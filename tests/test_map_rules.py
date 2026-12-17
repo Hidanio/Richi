@@ -897,6 +897,55 @@ class MapRulesAPITests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         return payload
 
+    def test_map_hook_changes_use_edit_key_and_validate_before_setup(self):
+        from richi_launcher import agent_setup
+
+        url = "/api/checkpoint-hooks"
+        body = {"agent": "codex", "mode": "once", "expected": "remind"}
+        header = {map_access.HEADER: self.secret()}
+        base = {"agent": "codex", "mode": "remind", "status": "configured"}
+        with mock.patch.object(agent_setup, "map_hook_status", return_value=[dict(base, settings="/private")]), \
+                mock.patch.object(agent_setup, "map_hook_change", return_value=[dict(base, mode="once")]) as change:
+            self.assertEqual(self.request("GET", url), (200, {"editing": False, "agents": [dict(base, name="Codex")]}))
+            self.assertTrue(self.request("GET", url, headers=header)[1]["editing"])
+            self.assertEqual(self.request("POST", url, body)[0], 403)
+            self.assertEqual(self.request("POST", url, body, header, origin=False)[0], 403)
+            self.assertEqual(self.request("POST", url + "?agent=codex", body, header)[0], 405)
+            for invalid in ([], {}, {"agent": "codex", "mode": "off"}, dict(body, agent="custom"),
+                            dict(body, agent=[]), dict(body, mode="run"), dict(body, expected=None),
+                            dict(body, profile="/tmp"), dict(body, command="echo")):
+                self.assertEqual(self.request("POST", url, invalid, header)[0], 400, invalid)
+            self.assertEqual(self.request("POST", url, headers=header, raw=b"null")[0], 400)
+            change.assert_not_called()
+            self.assertEqual(self.request("POST", url, body, header),
+                             (200, {"editing": True, "agents": [dict(base, name="Codex", mode="once")]}))
+            change.assert_called_once_with("codex", "once", "remind")
+            self.secret()
+            self.assertEqual(self.request("POST", url, body, header)[0], 403)
+            change.assert_called_once()
+
+    def test_map_hook_problems_are_actionable_without_private_paths(self):
+        from richi_launcher import agent_setup
+
+        url = "/api/checkpoint-hooks"
+        body = {"agent": "codex", "mode": "off", "expected": "once"}
+        header = {map_access.HEADER: self.secret()}
+        with mock.patch.object(agent_setup, "map_hook_change") as change:
+            for code, expected in (("conflict", 409), ("stale", 409), ("not_configured", 409),
+                                   ("recovery_required", 409), ("busy", 503), ("unavailable", 503)):
+                change.side_effect = agent_setup.MapError(code)
+                status, result = self.request("POST", url, body, header)
+                self.assertEqual((status, result["code"]), (expected, code))
+        with mock.patch.object(agent_setup, "map_hook_status", side_effect=OSError("/private/profile")):
+            status, result = self.request("GET", url)
+            self.assertEqual((status, result["code"]), (503, "unavailable"))
+            self.assertNotIn("/private", str(result))
+        with mock.patch.object(agent_setup, "map_hook_change") as change:
+            del agent_setup.map_hook_change
+            self.assertEqual(self.request("GET", url)[1]["code"], "unsupported")
+            self.assertEqual(self.request("POST", url, body, header)[1]["code"], "unsupported")
+            change.assert_not_called()
+
     def test_workspace_writing_choice_reaches_agent_context(self):
         url = "/api/writing-skill"
         def context():

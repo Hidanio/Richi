@@ -14,6 +14,8 @@ function element(tag = 'div') {
     cloneNode() {return Object.assign(element(this.tag), {className:this.className});},
     addEventListener(name, fn) {this.events[name] = fn;},
     setAttribute(key, value) {this.attrs[key] = value;},
+    removeAttribute(key) {delete this.attrs[key];},
+    contains(child) {return descendants(this).includes(child);},
     append(...items) {
       for (const item of items) {
         if (typeof item === 'object') {
@@ -270,5 +272,68 @@ function checkMarkdownCards() {
   const sample = vm.runInContext("renderScenarioCard(entry)", context);
   assert.ok(descendants(sample).some(node => node.tag === 'code' && node.textContent === '[cmd](ra:sample)'));
 }
-checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).then(checkMarkdownCards)
+async function checkHookSettings() {
+  const section = document.getElementById('hooks-list');
+  const status = document.getElementById('hooks-status');
+  const find = (root, tag) => descendants(root).find(node => node.tag === tag);
+  const option = (index, value) => descendants(section.children[index])
+    .find(node => node.tag === 'input' && node.value === value);
+  const select = (index, value) => {
+    const input = option(index, value);
+    input.checked = true;
+    input.events.change();
+  };
+  const submit = index => find(section.children[index], 'form').events.submit({preventDefault() {}});
+  const payload = {
+    editing:false,
+    agents:[{agent:'claude',name:'Claude Code',status:'configured',mode:'remind'},
+            {agent:'codex',name:'Codex',status:'configured',mode:'off'},
+            {agent:'cursor',name:'Cursor',status:'not_configured',mode:null}]
+  };
+  const changes = [];
+  let refuse = false;
+  context.fetch = async (url, opts) => {
+    assert.equal(url, '/api/checkpoint-hooks');
+    if(opts.method === 'POST'){
+      const change = JSON.parse(opts.body);
+      changes.push(change);
+      if(refuse)return {ok:false,status:409,json:async()=>({code:'stale'})};
+      payload.agents.find(item=>item.agent===change.agent).mode=change.mode;
+    }
+    return {ok:true, json:async()=>JSON.parse(JSON.stringify(payload))};
+  };
+  context.location.hash = '#settings/hooks';
+  const refresh = () => vm.runInContext('loadHookSettings()', context);
+  assert.equal(vm.runInContext('settingsSection()', context), 'hooks');
+  await refresh();
+  assert.ok(find(section, 'fieldset').disabled);
+  assert.ok(!find(section, 'button'));
+  assert.ok(!find(section.children[2], 'form'));
+  assert.match(section.children[2].textContent,/richi setup --agent cursor/);
+  vm.runInContext("storeRuleSecret('synthetic-key')", context);
+  payload.editing = true;
+  await refresh();
+  select(1, 'remind');
+  select(0, 'once');
+  assert.match(section.children[0].textContent,/вызов модели/);
+  assert.equal(changes.length, 0);
+  submit(0);
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(changes,[{agent:'claude',mode:'once',expected:'remind'}]);
+  assert.match(status.textContent,/сохранён/);
+  assert.equal(option(1,'remind').checked,true);
+  refuse = true;
+  payload.agents[1].mode = 'once';
+  submit(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(status.textContent,/другом окне/);
+  assert.equal(option(1,'once').checked,true);
+  assert.equal(changes.length,2);
+  context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'unsupported'})});
+  await refresh();
+  assert.equal(section.children.length,0);
+  assert.match(status.textContent,/Обновите/);
+}
+checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).then(checkMarkdownCards).then(checkHookSettings)
   .catch(err => {console.error(err); process.exitCode = 1;});

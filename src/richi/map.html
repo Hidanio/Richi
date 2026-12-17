@@ -94,6 +94,7 @@
         <nav class="settings-sections" aria-label="Разделы настроек">
           <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
           <a id="writing-link" href="#settings/writing">Технические тексты</a>
+          <a id="hooks-link" href="#settings/hooks">Хуки чекпоинтов</a>
           <div class="settings-maintenance" role="group" aria-labelledby="maintenance-label">
             <strong id="maintenance-label">Обслуживание</strong>
             <a id="punisher-link" href="#settings/punisher">Память и свежесть</a>
@@ -150,6 +151,19 @@
           <p id="writing-status" class="index-feedback" role="status"></p>
           <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
         </form>
+        <section id="hooks-section" class="tools-panel" aria-labelledby="hooks-heading" hidden>
+          <h3 id="hooks-heading" tabindex="-1">Хуки чекпоинтов</h3>
+          <p class="index-detail">Richi напоминает агенту о важных результатах проверок. Агент решает, что записать. Выбранный режим действует во всех ваших рабочих пространствах.</p>
+          <p id="hooks-access" class="index-detail" hidden>Только чтение. Чтобы менять режимы, откройте карту из терминала. <code id="hooks-map-command">richi map</code></p>
+          <p id="hooks-status" class="index-feedback" role="status"></p>
+          <button type="button" id="hooks-retry" hidden>Повторить загрузку</button>
+          <div id="hooks-list"></div>
+          <dl id="hooks-guide" hidden>
+            <dt>Выкл.</dt><dd>Отключает хуки чекпоинтов. Подсказка в правилах проекта остаётся.</dd>
+            <dt>Напоминать</dt><dd>Подсказка в текущем ответе. По умолчанию для новых подключений.</dd>
+            <dt>Ещё один ход</dt><dd>Если результат ещё не учтён, агент может вернуться к нему перед завершением. Возможен один дополнительный платный вызов модели.</dd>
+          </dl>
+        </section>
         <section id="punisher-section" aria-labelledby="punisher-heading" hidden>
           <div class="disk-top">
             <h3 id="punisher-heading" tabindex="-1" class="fresh-heading"><img class="fresh-icon" src="/notification-punisher.webp" width="26" height="26" alt="">Память и свежесть</h3>
@@ -457,6 +471,7 @@
 <script defer src="/assets/scenario_tasks.js"></script>
 <script defer src="/assets/scenario_run_window.js"></script>
 <script defer src="/assets/freshness.js"></script>
+<script defer src="/assets/hook_settings.js"></script>
 <script defer src="/assets/boot.js"></script>
 </body>
 </html>

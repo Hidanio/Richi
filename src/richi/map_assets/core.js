@@ -750,7 +750,7 @@
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
     else if(location.hash==='#storage'||location.hash.startsWith('#storage?')){if(state.mode!=='storage')setMode('storage',false);else activateStorageWhenReady();}
-    else if(['#settings','#settings/punisher','#settings/writing','#settings/sanitizer'].includes(location.hash)){
+    else if(['#settings','#settings/punisher','#settings/writing','#settings/hooks','#settings/sanitizer'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
       else if($(settingsSection()+'-section').hidden)showSettingsSection();
     }
@@ -803,6 +803,7 @@
       const name=state.workspaceName||'отдельная конфигурация';
       state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');
       $('writing-map-command').textContent=editMapCommand(state.mapStore);
+      $('hooks-map-command').textContent=editMapCommand(state.mapStore)||'richi map';
       if(state.mode==='rules')renderRules();
       if(state.mode==='scenarios'&&typeof scenariosState!=='undefined'&&!scenariosState.editing)renderScenarios();
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;

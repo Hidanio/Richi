@@ -368,6 +368,14 @@ hooks for them.
 | `once` | If a result still needs review at a normal stop, Richi can request one extra review. This can cost another model call. |
 | `off` | Setup skips checkpoint hooks on first connection or removes the managed checkpoint hooks for this agent. Other hooks stay in place. |
 
+For a connected agent, open the map with `richi map`. Go to **Settings → Checkpoint hooks**
+(**Настройки → Хуки чекпоинтов**). Choose **Выкл.** (`off`), **Напоминать**
+(`remind`) or **Ещё один ход** (`once`) and save the row for that agent.
+The choice applies across your workspaces. A read-only tab shows the saved
+modes. Reopen the map from the terminal to edit. If another tab or the CLI
+changed a mode, the map asks you to review the latest choice before saving.
+Changing a mode leaves the agent's other settings intact.
+
 Choose a mode when connecting the agent or change it later with the same
 option. This example previews reminders for Codex, applies them and checks
 the installed mode. Substitute `claude`, `cursor` or `antigravity` as needed.
