@@ -1,12 +1,14 @@
 """Ordinary chat reminders, exercised on synthetic stores and native event fixtures."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -140,15 +142,35 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(self.send("resume"), "restore")
         self.assertEqual(self.send("result"), "remind")
 
-    def test_concurrent_stop_cache_expiry_and_isolation(self):
+    def test_concurrent_stops_request_one_review_even_after_a_busy_cache(self):
+        args = SimpleNamespace(agent="codex", mode="once")
+
+        def deliver(event):
+            return hooks.run(None, "demo", args, {"event": event}, "workspace",
+                             open_journal=None, skip_reason=None)["action"]
+
+        with tempfile.TemporaryDirectory() as root:
+            env = {"HOME": root, "RICHI_CHAT_ID": "codex:example"}
+            with patch.dict("os.environ", env, clear=True), patch.object(
+                    hooks.checkpoint_context, "inspect", return_value=self.context):
+                self.assertEqual(deliver("result"), "remind")
+                # The public hook stays quiet on lock timeout. A later Stop can still deliver.
+                with closing(hooks._cache()) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self.assertEqual(deliver("stop"), "none")
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    actions = list(pool.map(deliver, ["stop"] * 8))
+                self.assertCountEqual(actions, ["continue"] + ["none"] * 7)
+                self.assertEqual(deliver("stop"), "none")
+
+    def test_cache_expiry_and_isolation(self):
         with tempfile.TemporaryDirectory() as root, patch("pathlib.Path.home", return_value=Path(root)):
             def deliver(event, key="chat"):
                 return hooks._advance(key, dict(event=event), self.context, "once")
 
             self.assertEqual(deliver("result"), "remind")
             self.assertEqual(deliver("stop", "other"), "none")
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                self.assertEqual(list(pool.map(deliver, ["stop"] * 8)).count("continue"), 1)
+            self.assertEqual(deliver("stop"), "continue")
             deliver("result", "next")
             with patch("time.time", return_value=hooks.time.time() + hooks.MAX_AGE + 1):
                 self.assertEqual(deliver("stop", "next"), "none")
