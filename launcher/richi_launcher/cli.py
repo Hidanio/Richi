@@ -6,7 +6,8 @@ import sys
 
 from .config import ConfigError, resolve_settings
 from .chats import ChatError, current_chat, detect_chat, pin_chat, storage_override_error
-from .runtime import ACTIVE_RUNTIME, installed_runtime, resolve_runtime, runtime_command
+from .runtime import (ACTIVE_RUNTIME, can_reuse_interpreter, installed_runtime, resolve_runtime,
+                      run_release_cli, runtime_command)
 
 # Commands this launcher parses itself; `richi help NAME` shows their pages.
 LAUNCHER_COMMANDS = frozenset({"agents", "setup", "update", "status", "workspace", "use", "chat", "config"})
@@ -511,7 +512,7 @@ def main(argv=None):
                     _typo(command)
                 raise
         settings = resolve_settings() if unbound_hook else resolve_settings(**selectors)
-        selected = resolve_runtime(settings)
+        selected = None if can_reuse_interpreter(settings, command) else resolve_runtime(settings)
         if unbound_hook:
             arguments = []
             if project_path is not None:
@@ -556,7 +557,6 @@ def main(argv=None):
         if command is not None:
             arguments.append(command)
         arguments.extend(tail)
-        execution = runtime_command(selected, arguments)
         environment = dict(os.environ)
         environment.pop(ACTIVE_RUNTIME, None)
         environment.pop("RICHI_DB", None)
@@ -580,6 +580,9 @@ def main(argv=None):
             environment["RICHI_WORKSPACE"] = "default"
         else:
             environment["RICHI_CONFIG"] = str(settings.config_file)
+        if selected is None:
+            return run_release_cli(command, arguments, environment)
+        execution = runtime_command(selected, arguments)
         os.execve(execution[0], execution, environment)
     except (ConfigError, OSError) as exc:
         result = getattr(exc, "details", None) or {"error": str(exc)}

@@ -62,7 +62,7 @@ def describe_runtime(package, mode="release", source=None):
     return Runtime(mode, package, version, digest.hexdigest(), source)
 
 
-def installed_runtime():
+def _installed_package():
     package = LAUNCHER_ROOT / "richi"
     try:
         available = (package / "memory.py").is_file()
@@ -70,7 +70,11 @@ def installed_runtime():
         raise ConfigError("Cannot inspect installed Richi: " + str(exc)) from exc
     if not available:
         raise ConfigError("A fixed Richi installation is required. Install the package without pip -e, then configure development.source.")
-    return describe_runtime(package)
+    return package
+
+
+def installed_runtime():
+    return describe_runtime(_installed_package())
 
 
 def development_package(source):
@@ -155,8 +159,11 @@ try:
         from richi.memory import main
         result = main(arguments)
 except Exception as exc:
-    print(json.dumps({"error": "Cannot run selected Richi runtime: " + str(exc), "mode": runtime["mode"],
-                      "source": runtime["source"], "recovery": "richi config set dev false"}), file=sys.stderr)
+    error = {"error": "Cannot run selected Richi runtime: " + str(exc),
+             "mode": runtime["mode"], "source": runtime["source"]}
+    if runtime["mode"] == "dev":
+        error["recovery"] = "richi config set dev false"
+    print(json.dumps(error), file=sys.stderr)
     sys.exit(1)
 sys.exit(result or 0)
 '''
@@ -174,6 +181,60 @@ def runtime_command(runtime, argv, action="cli"):
         prefix = str(Path(tempfile.gettempdir()) / ("richi-bytecode-%d-%d" % (os.getpid(), time.monotonic_ns())))
         command += ["-X", "pycache_prefix=" + prefix]
     return command + ["-c", _RUNNER, str(LAUNCHER_ROOT), json.dumps(runtime.as_dict()), action, *map(str, argv)]
+
+
+def _standard_interpreter():
+    # -I -B can be combined with options that change exit codes, text I/O
+    # or which bytecode Python loads. A fresh runtime would reset those.
+    flags = sys.flags
+    return (
+        flags.isolated and flags.dont_write_bytecode and sys.dont_write_bytecode
+        and not any((flags.no_site, flags.optimize, flags.inspect, flags.interactive,
+                     flags.debug, flags.verbose, flags.quiet, flags.bytes_warning,
+                     sys.warnoptions, sys._xoptions))
+        and not getattr(sys.stdout, "write_through", False)
+        and not getattr(sys.stderr, "write_through", False)
+        and sys.pycache_prefix is None
+        and getattr(sys.modules.get("_imp"), "check_hash_based_pycs", None) == "default"
+    )
+
+
+def can_reuse_interpreter(settings, command):
+    # The managed bootstrap already starts the selected launcher with -I -B.
+    # Dev needs a fresh bytecode path, and a map needs the exact runner argv.
+    if not (
+        command in {"recall", "brief", "discover", "fetch", "search", "query", "context"}
+        and not settings.dev and _standard_interpreter()
+        and not any(name == "richi" or name.startswith("richi.") for name in sys.modules)
+    ):
+        return False
+
+    # These reads don't use a map's build identity. Check the same package
+    # and version here. current_runtime() can hash the loaded package on demand.
+    package = _installed_package()
+    if package.is_symlink():
+        return False
+    _version(package)
+    return True
+
+
+def run_release_cli(command, arguments, environment):
+    """Run the selected CLI once, keeping the launcher's pinned storage and chat."""
+    # As in _RUNNER, give the selected package precedence and drop any
+    # inherited storage overrides that the launcher removed.
+    sys.path.insert(0, str(LAUNCHER_ROOT))
+    for key in os.environ.keys() - environment.keys():
+        del os.environ[key]
+    for key, value in environment.items():
+        if os.environ.get(key) != value:
+            os.environ[key] = value
+    try:
+        from richi.memory import main
+        return main(list(map(str, arguments)), selected_command=command)
+    except Exception as exc:
+        print(json.dumps({"error": "Cannot run selected Richi runtime: " + str(exc), "mode": "release",
+                          "source": None}), file=sys.stderr)
+        return 1
 
 
 def bootstrap_command(argv):
