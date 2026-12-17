@@ -180,14 +180,28 @@ def runtime_command(runtime, argv, action="cli"):
     return command + ["-c", _RUNNER, str(LAUNCHER_ROOT), json.dumps(runtime.as_dict()), action, *map(str, argv)]
 
 
+def _standard_interpreter():
+    # -I -B can be combined with options that change exit codes, text I/O
+    # or which bytecode Python loads. A fresh runtime would reset those.
+    flags = sys.flags
+    return (
+        flags.isolated and flags.dont_write_bytecode and sys.dont_write_bytecode
+        and not any((flags.no_site, flags.optimize, flags.inspect, flags.interactive,
+                     flags.debug, flags.verbose, flags.quiet, flags.bytes_warning,
+                     sys.warnoptions, sys._xoptions))
+        and not getattr(sys.stdout, "write_through", False)
+        and not getattr(sys.stderr, "write_through", False)
+        and sys.pycache_prefix is None
+        and getattr(sys.modules.get("_imp"), "check_hash_based_pycs", None) == "default"
+    )
+
+
 def can_reuse_interpreter(settings, command):
     # The managed bootstrap already starts the selected launcher with -I -B.
     # Dev needs a fresh bytecode path, and a map needs the exact runner argv.
     if not (
         command in {"recall", "brief", "discover", "fetch", "search", "query", "context"}
-        and not settings.dev and not sys.flags.no_site
-        and sys.flags.isolated and sys.flags.dont_write_bytecode and sys.dont_write_bytecode
-        and not sys.flags.optimize and sys.pycache_prefix is None
+        and not settings.dev and _standard_interpreter()
         and not any(name == "richi" or name.startswith("richi.") for name in sys.modules)
     ):
         return False

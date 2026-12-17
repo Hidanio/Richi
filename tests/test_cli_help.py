@@ -571,7 +571,8 @@ class HelpOutputTests(IsolatedCase):
                     "    %s\n"
                     "    sys.stdout.flush()\n"
                     "    os._exit(0)\n"
-                    "with mock.patch.object(cli, 'resolve_runtime'), "
+                    "with mock.patch.object(cli, 'can_reuse_interpreter', return_value=False), "
+                    "mock.patch.object(cli, 'resolve_runtime'), "
                     "mock.patch.object(cli, 'runtime_command', return_value=['python']), "
                     "mock.patch.object(cli.os, 'execve', side_effect=run):\n"
                     "    cli.main(['-w', 'default', '--compact-json', 'recall', 'cache'])\n" % (paths, loaded))
