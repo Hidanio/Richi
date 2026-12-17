@@ -369,8 +369,10 @@ hooks for them.
 | `off` | Setup skips checkpoint hooks on first connection or removes the managed checkpoint hooks for this agent. Other hooks stay in place. |
 
 For a connected agent, open the map with `richi map`. Go to **Settings → Checkpoint hooks**
-(**Настройки → Хуки чекпоинтов**). Choose **Выкл.** (`off`), **Напоминать**
-(`remind`) or **Ещё один ход** (`once`) and save the row for that agent.
+(**Настройки → Хуки чекпоинтов**). Expand the agent’s row. Select **Хуки выключены**
+(`off`), **Только подсказка агенту** (`remind`) or **Подсказка и проверка в конце**
+(`once`) and save. If you collapse a row before saving, it shows the current
+mode and an unsaved change indicator.
 The choice applies across your workspaces. A read-only tab shows the saved
 modes. Reopen the map from the terminal to edit. If another tab or the CLI
 changed a mode, the map asks you to review the latest choice before saving.

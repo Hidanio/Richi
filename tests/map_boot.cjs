@@ -284,6 +284,11 @@ async function checkHookSettings() {
     input.events.change();
   };
   const submit = index => find(section.children[index], 'form').events.submit({preventDefault() {}});
+  const pending = index => descendants(section.children[index]).find(node=>node.className==='hook-pending');
+  section.querySelector = selector => {
+    assert.equal(selector,'.hook-row[open]');
+    return section.children.find(row=>row.open);
+  };
   const payload = {
     editing:false,
     agents:[{agent:'claude',name:'Claude Code',status:'configured',mode:'remind'},
@@ -306,6 +311,12 @@ async function checkHookSettings() {
   const refresh = () => vm.runInContext('loadHookSettings()', context);
   assert.equal(vm.runInContext('settingsSection()', context), 'hooks');
   await refresh();
+  for(const row of section.children){
+    assert.equal(row.tag,'details');
+    assert.equal(row.open,false);
+    assert.equal(row.attrs.name,'checkpoint-agents');
+    assert.equal(row.firstElementChild.tag,'summary');
+  }
   assert.ok(find(section, 'fieldset').disabled);
   assert.ok(!find(section, 'button'));
   assert.ok(!find(section.children[2], 'form'));
@@ -314,8 +325,12 @@ async function checkHookSettings() {
   payload.editing = true;
   await refresh();
   select(1, 'remind');
+  assert.equal(pending(1).hidden,false);
+  section.children[0].open=true;
   select(0, 'once');
-  assert.match(section.children[0].textContent,/вызов модели/);
+  assert.match(option(0,'remind').parent.textContent,/Дополнительного вызова модели нет/);
+  assert.match(option(0,'once').parent.textContent,/платный вызов модели/);
+  assert.match(find(section.children[0],'summary').textContent,/Только подсказка агенту/);
   assert.equal(changes.length, 0);
   submit(0);
   submit(0);
@@ -323,12 +338,21 @@ async function checkHookSettings() {
   assert.deepEqual(changes,[{agent:'claude',mode:'once',expected:'remind'}]);
   assert.match(status.textContent,/сохранён/);
   assert.equal(option(1,'remind').checked,true);
+  assert.equal(section.children[0].open,true);
+  assert.equal(section.children[1].open,false);
+  assert.equal(pending(0).hidden,true);
+  assert.equal(pending(1).hidden,false);
+  assert.match(find(section.children[0],'summary').textContent,/Подсказка и проверка в конце/);
+  section.children[0].open=false;
+  section.children[1].open=true;
   refuse = true;
   payload.agents[1].mode = 'once';
   submit(1);
   await new Promise(resolve=>setImmediate(resolve));
   assert.match(status.textContent,/другом окне/);
   assert.equal(option(1,'once').checked,true);
+  assert.equal(section.children[1].open,true);
+  assert.equal(pending(1).hidden,true);
   assert.equal(changes.length,2);
   const fetchSettings = context.fetch;
   select(0, 'off');

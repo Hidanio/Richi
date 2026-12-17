@@ -3,7 +3,16 @@
 const loadHookSettings=(()=>{
   const url='/api/checkpoint-hooks';
   const root=$('hooks-list'),feedback=$('hooks-status'),retry=$('hooks-retry');
-  const modes=new Map([['off','Выкл.'],['remind','Напоминать'],['once','Ещё один ход']]);
+  const modes=new Map([
+    ['off','Хуки выключены'],
+    ['remind','Только подсказка агенту'],
+    ['once','Подсказка и проверка в конце'],
+  ]);
+  const descriptions={
+    off:'Хуки не напоминают о чекпоинтах. Подсказка в правилах проекта остаётся.',
+    remind:'Во время работы Richi может напомнить агенту записать важный результат в чекпоинт. Дополнительного вызова модели нет.',
+    once:'Агент получает те же подсказки. Если к концу ответа он ещё не учёл результат, Richi может попросить его проверить, нужен ли чекпоинт. Возможен дополнительный платный вызов модели, не чаще раза в 10 минут в этом чате.',
+  };
   const drafts=new Map();
   let request=0,saving=false;
 
@@ -11,16 +20,20 @@ const loadHookSettings=(()=>{
     if(item.status==='not_configured')return 'Не подключён';
     if(item.status==='conflict'||!modes.has(item.mode))return 'Не удалось проверить';
     if(item.status==='repair_required')return 'Обновите хуки · '+modes.get(item.mode);
-    return item.mode==='off'?'Хуки выключены':item.mode==='once'?'Дополнительный ход разрешён':'Без дополнительного хода';
+    return modes.get(item.mode);
   }
 
-  function hookRow(item,editing){
-    const row=make('div','hook-row'),title=make('div','hook-agent');
+  function hookRow(item,editing,expanded){
+    const row=make('details','hook-row'),title=make('summary','hook-agent');
     const {agent,name,mode,status}=item;
+    row.setAttribute('name','checkpoint-agents');
+    row.dataset.agent=agent;
+    row.open=agent===expanded;
     const repair=status==='repair_required';
     const connected=(status==='configured'||repair)&&modes.has(mode);
-    const saved=make('span','hook-state',statusText(item));
-    title.append(make('strong','',name),saved);
+    const pending=make('span','hook-pending','Не сохранено');
+    pending.hidden=true;
+    title.append(make('strong','',name),pending,make('span','hook-state',statusText(item)));
     row.append(title);
     if(!connected){
       const hint=make('div','hook-command');
@@ -35,7 +48,7 @@ const loadHookSettings=(()=>{
     const submit=make('button','',repair?'Обновить':'Сохранить');
     submit.type='submit';
     submit.setAttribute('aria-label',submit.textContent+' режим для '+name);
-    const note=make('div','hook-note');
+    const actions=make('div','hook-actions'),note=make('div','hook-note');
     note.id='hooks-note-'+agent;
     note.setAttribute('aria-live','polite');
     choices.setAttribute('aria-describedby',note.id);
@@ -44,11 +57,8 @@ const loadHookSettings=(()=>{
       const changed=selected!==mode;
       submit.disabled=!editing||(!changed&&!repair);
       submit.classList.toggle('primary',!submit.disabled);
-      const text=[];
-      saved.textContent=changed?'Сохранено · '+modes.get(mode):statusText(item);
-      if(selected==='once'&&(changed||repair))text.push('Возможен дополнительный платный вызов модели.');
-      if(agent==='codex'&&selected!=='off')text.push('Подтвердите доверие к командам в меню /hooks в Codex.');
-      note.textContent=text.join(' ');
+      pending.hidden=!changed;
+      note.textContent=agent==='codex'&&selected!=='off'?'Подтвердите доверие к командам в меню /hooks в Codex.':'';
       note.hidden=!note.textContent;
     }
     for(const [value,label] of modes){
@@ -64,19 +74,27 @@ const loadHookSettings=(()=>{
         else drafts.set(agent,{selected,expected:mode});
         update();
       });
-      choice.append(input,make('span','',label));
+      const copy=make('span','hook-copy');
+      copy.append(make('strong','',label),make('span','',descriptions[value]));
+      choice.append(input,copy);
       choices.append(choice);
     }
     choices.disabled=!editing;
-    form.append(choices);
-    if(editing)form.append(submit);
+    actions.append(note);
+    if(editing)actions.append(submit);
+    form.append(choices,actions);
     form.addEventListener('submit',event=>{
       event.preventDefault();
       if(!saving&&editing&&!submit.disabled&&!mapStoreChanged)save(item,selected);
     });
-    row.append(form,note);
+    row.append(form);
     update();
     return row;
+  }
+
+  let expanded='';
+  function rememberExpanded(){
+    if(root.childElementCount)expanded=root.querySelector('.hook-row[open]')?.dataset.agent||'';
   }
 
   function render(data,message='',focusAgent=''){
@@ -102,13 +120,14 @@ const loadHookSettings=(()=>{
       }
     }
     if(changed.length)message+=' Текущий режим изменился. Проверьте выбор для '+changed.join(', ')+'.';
-    const rows=data.agents.map(item=>hookRow(item,editing));
+    rememberExpanded();
+    const rows=data.agents.map(item=>hookRow(item,editing,expanded));
     root.replaceChildren(...rows);
     root.removeAttribute('aria-busy');
     $('hooks-guide').hidden=false;
     $('hooks-access').hidden=editing;
     feedback.textContent=message.trim();
-    if(focusAgent&&state.mode==='settings'&&settingsSection()==='hooks'){
+    if(focusAgent&&expanded===focusAgent&&state.mode==='settings'&&settingsSection()==='hooks'){
       rows[data.agents.findIndex(item=>item.agent===focusAgent)]?.querySelector('input:checked')?.focus({preventScroll:true});
     }
   }
@@ -127,6 +146,7 @@ const loadHookSettings=(()=>{
   async function load(message=''){
     if(saving||mapStoreChanged)return;
     const token=++request,version=ruleKeyVersion;
+    rememberExpanded();
     root.replaceChildren();
     root.setAttribute('aria-busy','true');
     retry.hidden=true;

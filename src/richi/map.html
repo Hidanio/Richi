@@ -153,17 +153,12 @@
         </form>
         <section id="hooks-section" class="tools-panel" aria-labelledby="hooks-heading" hidden>
           <h3 id="hooks-heading" tabindex="-1">Хуки чекпоинтов</h3>
-          <p class="index-detail">Richi напоминает агенту о важных результатах проверок. Агент решает, что записать. Выбранный режим действует во всех ваших рабочих пространствах.</p>
+          <p class="index-detail">Раскройте строку агента, чтобы выбрать режим для всех рабочих пространств. Агент сам решает, что записать в чекпоинт.</p>
           <p id="hooks-access" class="index-detail" hidden>Только чтение. Чтобы менять режимы, откройте карту из терминала. <code id="hooks-map-command">richi map</code></p>
           <p id="hooks-status" class="index-feedback" role="status"></p>
           <button type="button" id="hooks-retry" hidden>Повторить загрузку</button>
           <div id="hooks-list"></div>
-          <dl id="hooks-guide" hidden>
-            <dt>Выкл.</dt><dd>Отключает хуки чекпоинтов. Подсказка в правилах проекта остаётся.</dd>
-            <dt>Напоминать</dt><dd>Подсказка во время работы без дополнительного вызова модели. По умолчанию для новых подключений.</dd>
-            <dt>Ещё один ход</dt><dd>Если результат ещё не учтён, Richi может запросить дополнительный платный вызов модели. Не чаще раза в 10 минут в этом чате.</dd>
-            <dt>В окружении</dt><dd><code>RICHI_CHECKPOINT_HOOKS=off</code> у агента отключает все напоминания, включая подсказку в правилах.</dd>
-          </dl>
+          <p id="hooks-guide" class="index-detail" hidden>Чтобы отключить и хуки, и подсказки в правилах, задайте <code>RICHI_CHECKPOINT_HOOKS=off</code> в окружении агента.</p>
         </section>
         <section id="punisher-section" aria-labelledby="punisher-heading" hidden>
           <div class="disk-top">
