@@ -11,7 +11,7 @@ const loadHookSettings=(()=>{
   const descriptions={
     off:'Хуки не напоминают о чекпоинтах. Подсказка в правилах проекта остаётся.',
     remind:'Во время работы Richi может напомнить агенту записать важный результат в чекпоинт. Дополнительного вызова модели нет.',
-    once:'Агент получает те же подсказки. Если к концу ответа он ещё не учёл результат, Richi может попросить его проверить, нужен ли чекпоинт. Возможен дополнительный платный вызов модели, не чаще раза в 10 минут в этом чате.',
+    once:'Помимо подсказок, Richi может попросить агента проверить, нужен ли чекпоинт, если к концу ответа остался неучтённый результат. Возможен дополнительный платный вызов модели. Лимит — один раз за 10 минут для каждого чата агента в каждом рабочем пространстве.',
   };
   const drafts=new Map();
   let request=0,saving=false;
@@ -69,6 +69,7 @@ const loadHookSettings=(()=>{
       input.checked=value===selected;
       input.addEventListener('change',()=>{
         if(!input.checked)return;
+        feedback.textContent='';
         selected=value;
         if(selected===mode)drafts.delete(agent);
         else drafts.set(agent,{selected,expected:mode});

@@ -329,7 +329,7 @@ async function checkHookSettings() {
   section.children[0].open=true;
   select(0, 'once');
   assert.match(option(0,'remind').parent.textContent,/Дополнительного вызова модели нет/);
-  assert.match(option(0,'once').parent.textContent,/платный вызов модели/);
+  assert.match(option(0,'once').parent.textContent,/платный вызов модели.*10 минут.*чата.*рабочем пространстве/);
   assert.match(find(section.children[0],'summary').textContent,/Только подсказка агенту/);
   assert.equal(changes.length, 0);
   submit(0);
@@ -343,6 +343,11 @@ async function checkHookSettings() {
   assert.equal(pending(0).hidden,true);
   assert.equal(pending(1).hidden,false);
   assert.match(find(section.children[0],'summary').textContent,/Подсказка и проверка в конце/);
+  select(0,'off');
+  assert.equal(status.textContent,'');
+  assert.equal(pending(0).hidden,false);
+  select(0,'once');
+  assert.equal(pending(0).hidden,true);
   section.children[0].open=false;
   section.children[1].open=true;
   refuse = true;
