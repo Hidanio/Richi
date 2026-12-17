@@ -655,6 +655,31 @@ class HookIntegrationTests(unittest.TestCase):
         cache.parent.chmod(0o755)
         self.assertEqual(self.hook("--event", "result")["action"], "none")
 
+    def test_dismissals_detect_the_agent_that_requested_review(self):
+        project = ("--project", "a")
+        for agent, chat, markers in (
+            ("claude", "claude:sample", dict(CLAUDECODE="1", RICHI_CHAT_ID="claude:sample")),
+            ("cursor", "cursor:sample", dict(CURSOR_AGENT="1")),
+            ("antigravity", "antigravity:sample", dict(ANTIGRAVITY_AGENT="1", ANTIGRAVITY_CONVERSATION_ID="sample")),
+            ("codex", "sample", dict(CODEX_THREAD_ID="sample")),
+        ):
+            with self.subTest(agent=agent), patch.dict(self.env, markers):
+                identity = ("--chat", chat) if agent == "cursor" else ()
+                self.cli(*identity, "chat", "bind", "--current")
+                task = self.cli(*identity, "tracker", "add", "Trial " + agent, *project, "--outcome", "Report",
+                                "--request-id", "add-" + agent)["task_id"]
+                plan = self.cli(*identity, "tracker", "plan", task, *project, "--request-id", "plan-" + agent)
+                self.cli(*identity, "tracker", "claim", task, *project, "--revision", str(plan["revision"]),
+                         "--request-id", "claim-" + agent)
+                self.cli(*identity, "checkpoint", "put", task, *project, "--json", "-", payload=point())
+                # The bridge names its agent. The user-facing commands rely on the current chat.
+                for flag, value in (("--skip", "Routine repeat"), ("--covered", "c1")):
+                    result = self.hook("--event", "result", chat=chat, agent=agent)
+                    self.assertEqual(result["action"], "remind")
+                    reply = self.cli(*identity, "--project-path", self.cwd, "checkpoint", "hook", flag, value)
+                    self.assertEqual(reply["action"], "none")
+                self.assertEqual(self.hook("--event", "stop", chat=chat, agent=agent)["action"], "none")
+
     def test_registered_custom_client_and_mismatched_agent(self):
         self.cli("skill-sources", "add", "local-client", "--name", "Local client",
                  "--skills", str(self.root / "skills"))

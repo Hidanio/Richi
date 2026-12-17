@@ -1169,19 +1169,23 @@ def setup_parser():
     return document(parser, "Connect this installation to an AI agent.", """
         Installs the Richi skill and global instructions for the current OS
         user, so every new chat of that agent can use Richi. Existing instructions
-        are preserved and changed files are backed up. Without --yes an
-        interactive terminal asks for confirmation; preview with --dry-run first.
-        Setup is installation-wide: workspace and storage options are rejected.
-        First setup enables checkpoint reminders for supported agents. Repeat
-        setup keeps the current mode. Older connections without hooks stay off.
-        Use --status to check the mode. In Codex, review trust in /hooks.""",
-                    examples=(("Preview, then apply for Codex", ("richi setup --dry-run", "richi setup --yes")),
-                              ("Connect Claude Code", "richi setup --agent claude --yes"),
-                              ("Connect Cursor", "richi setup --agent cursor --yes"),
-                              ("Connect Antigravity", "richi setup --agent antigravity --yes"),
-                              ("Is the integration intact?", "richi setup --status --agent claude"),
-                              ("Connect without checkpoint hooks", "richi setup --agent codex --checkpoint-hooks off --yes"),
-                              ("Allow a final review", "richi setup --agent claude --checkpoint-hooks once --dry-run")),
+        are preserved and changed files are backed up. Preview with --dry-run.
+        An interactive terminal asks for confirmation unless you pass --yes.
+        Setup applies across workspaces. Omit workspace and storage options.
+        Name the client with --agent. The default is Codex. New connections
+        use remind. Repeating setup keeps the current mode, including off.
+        Older connections without hooks stay off. Check the installed mode
+        with --status. Review the permission instructions in next_step and
+        open a new chat. In Codex, review and approve commands in /hooks.
+        Custom clients can send their own events with richi checkpoint hook.""",
+                    examples=(("Preview reminders for Claude Code",
+                               "richi setup --agent claude --checkpoint-hooks remind --dry-run"),
+                              ("Check Cursor's current mode", "richi setup --agent cursor --status"),
+                              ("Preview a final review for Antigravity",
+                               "richi setup --agent antigravity --checkpoint-hooks once --dry-run"),
+                              ("Preview disabling Codex checkpoint hooks",
+                               "richi setup --agent codex --checkpoint-hooks off --dry-run"),
+                              ("Connect Cursor or refresh its current setup", "richi setup --agent cursor")),
                     see=("agents", "start"), guide="docs/SETUP.md")
 
 

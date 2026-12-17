@@ -3,16 +3,20 @@
 
 English | [Русский](CLI.ru.md)
 
-Use `richi agents --status` to see which local clients Richi detects and which
-are connected. Setup defaults to Codex. Select Claude Code, Cursor or
-Antigravity with `--agent claude`, `--agent cursor` or `--agent antigravity`.
-Setup applies to the installation and runs before workspace selection.
-New connections use [checkpoint reminders](SETUP.md#checkpoint-hooks)
-in `remind` mode. Set `--checkpoint-hooks once` for an extra review at stop
-or `--checkpoint-hooks off` to skip or remove the hooks. Omitting the option
-on a connected agent keeps its current mode. For Codex, check the
-`checkpoint_hooks` field in `richi setup --agent codex --status`.
-See [how to check whether a previous decision still applies](CHECKPOINT_HOOKS.md#check).
+Run `richi agents --status` in a terminal to see which local clients Richi
+detects, their connection status and each connected agent’s `checkpoint_hooks`
+mode. Use `richi agents` to choose a client interactively. For scripts, name the
+client explicitly with `--agent claude`, `--agent codex`, `--agent cursor` or
+`--agent antigravity`. Without `--agent`, `richi setup` selects Codex.
+Setup applies across workspaces and can run before you select one.
+
+New connections use [checkpoint reminders](SETUP.md#checkpoint-hooks) in
+`remind` mode. Use `--checkpoint-hooks once` to allow a final review that may
+cost another model call, or `--checkpoint-hooks off` to skip or remove the
+checkpoint hooks. Omitting the option preserves the current mode.
+Check permissions in the selected client and start a new chat after changes.
+
+[Check whether a previous decision still applies](CHECKPOINT_HOOKS.md#check).
 
 Use `richi config show` to inspect the selected settings and runtime. In a
 regular terminal, put database and configuration options before the subcommand:
@@ -132,9 +136,14 @@ richi -w work recall 'local cache' --project service-example
 
 `richi use` opens its menu only in an ordinary terminal. In a new chat, the agent
 checks the binding and asks once if the user has yet to choose a workspace.
-In Cursor, insert the exact `--chat cursor:<id>` from the session hook after
-`richi` in every chat example below. The `next_commands` returned by
-`chat current` and `chat bind` already include it.
+In Claude Code, if `RICHI_CHAT_ID` is unavailable, insert the exact
+`--chat claude:<id>` from `SessionStart` after `richi` on every call.
+In Cursor, insert the exact `--chat cursor:<id>` from `sessionStart` after
+`richi` on every call, including commands in checkpoint hints. The
+`next_commands` from `chat current` and `chat bind` already include it.
+If the ID is missing, wait for the session hook before calling Richi.
+In Antigravity, Richi reads `ANTIGRAVITY_CONVERSATION_ID`. If it is unavailable,
+pass the actual conversation ID as `--chat antigravity:<id>`.
 
 ```sh
 richi chat current
@@ -177,8 +186,9 @@ richi skill-sources add gemini-cli --name "Gemini CLI" --skills ~/.gemini/skills
 richi skill-sources update claude --disable claude-app
 ```
 
-See [agents and their skills](../skills/richi/references/AGENT_SKILLS.md); the
-map's **Agents** tab shows and changes the same settings.
+The map’s **Agents** tab manages the same [skill sources](../skills/richi/references/AGENT_SKILLS.md).
+Registering a custom agent here adds it to the catalog. Its client must send
+[chat events](../skills/richi/references/CHECKPOINTS.md#other-clients) separately.
 
 In a bound chat, `-w` may only repeat the stored workspace. Direct `--db`,
 `--config` and corresponding storage environment variables are rejected.

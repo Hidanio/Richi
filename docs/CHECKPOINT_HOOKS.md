@@ -2,13 +2,13 @@
 
 English | [Русский](CHECKPOINT_HOOKS.ru.md)
 
-Claude Code tested batches of 50 rows. With two workers the service was too slow. Tomorrow Codex will take over. What should it check first?
+Claude Code tested batches of 50 rows. With two workers the service was too slow. Tomorrow another agent will pick up the task in Cursor. What should it check first?
 
 **Count the workers.** If there are still two and the evidence holds, there is no reason to repeat the same trial. If there are four, the old measurement alone cannot tell you how the new configuration will perform.
 
 Save a **checkpoint** in the task journal so the next agent can tell the difference. It records the decision, the reason and the conditions under which it applies. A **hook** responds to a chat event and prompts the agent to consider the result. A checkpoint appears only when a person or agent saves it.
 
-[Choose a mode](#modes) · [Record a result](#record) · [Hand off a task](#handoff) · [Check conditions](#check) · [Troubleshoot](#diagnose)
+[Choose a mode](#modes) · [Check your client](#clients) · [Record a result](#record) · [Hand off a task](#handoff) · [Check conditions](#check) · [Troubleshoot](#diagnose)
 
 <a id="modes"></a>
 ## Which mode should I use?
@@ -23,16 +23,26 @@ Start with `remind` to prompt the agent without extra model calls. The agent rec
 
 In `once` mode, the review can run at a normal stop. It does not rerun the experiment. Richi waits at least ten minutes between requests for each combination of workspace, agent and chat.
 
-**To change the mode**, run `richi map` and open **Settings → Checkpoint hooks** (**Настройки → Хуки чекпоинтов**). Expand the connected agent’s row, choose a mode, click **Сохранить** (Save) and start a new chat. Each agent has its own setting across all your workspaces. In Codex, review the commands and approve them in `/hooks`.
+**To change the mode**, run `richi map` and open **Settings → Checkpoint hooks** (**Настройки → Хуки чекпоинтов**). Expand the connected agent’s row, choose a mode and click **Сохранить** (Save). Each agent has its own setting across all your workspaces.
 
-New connections for Codex, Claude Code, Cursor and Antigravity default to `remind`. Repeating setup keeps the selection. Existing connections without hooks stay off until you enable them. [Connect an agent or configure hooks from the terminal](SETUP.md#checkpoint-hooks)
+New connections for the four clients below default to `remind`. Repeating setup keeps the selection. Existing connections without hooks stay off until you enable them. [Connect an agent or configure hooks from the terminal](SETUP.md#checkpoint-hooks)
+
+<a id="clients"></a>
+## What should I check in my client?
+
+Check the permission instructions in the map or in the `next_step` field after setup. If your client asks for permission, review Richi’s `checkpoint_bridge.py` commands before allowing them. Open a new chat in the registered project and confirm its workspace.
+
+| Client and agent ID | How Richi identifies the chat | When to expect a reminder |
+| --- | --- | --- |
+| Claude Code · `claude` | If `RICHI_CHAT_ID` is unavailable, use the exact `--chat claude:<id>` from `SessionStart` on every call. | A test run directly in Bash can trigger a review whether it passes or fails. Check that the client allows the hooks in `settings.json`. |
+| Cursor · `cursor` | Use the exact `--chat cursor:<id>` from `sessionStart` on every Richi call, including the first. | A reminder may wait until the next tool event. If the ID is missing, check the Hooks output channel before using Richi. |
+| Antigravity · `antigravity` | Richi uses `ANTIGRAVITY_CONVERSATION_ID`. If missing, supply the current `--chat antigravity:<id>`. | After a test, Richi can pass the hint to the agent before the next model call. |
+| Codex · `codex` | `CODEX_THREAD_ID` identifies the chat. Use an independent chat to avoid inheriting another thread’s ID. | Approve the reviewed commands in `/hooks` or Settings → Hooks. A completion notice without an exit code can trigger a review. Check the actual outcome. |
+
+**Using another client?** You can read and save checkpoints through the CLI. For automatic reminders, your integration must [send chat events to Richi and deliver the response to the agent](../skills/richi/references/CHECKPOINTS.md#other-clients).
 
 <a id="record"></a>
 ## Which results deserve a checkpoint?
-
-Codex can report that a test finished without supplying its exit code. Richi asks the agent to review the result. It does not infer a pass or failure from printed text. If you run Codex inside another chat and it inherits a different thread ID, Richi skips the event to keep the two chats separate. Open an independent chat in the same project to check delivery.
-
-When Codex starts a subagent, Richi matches the `spawn_agent` receipt to `SubagentStop` by a hash of the child ID. Only the parent can receive the reminder. If either event is missing or the parent turn has ended, Richi skips the review. The Codex clients we checked (0.144.2 and 0.144.4) did not list a separate `Interrupt` hook. After an interruption, check the task journal before repeating an experiment.
 
 Suppose the agent runs `go test` or `pytest` and the client reports an outcome. A hook can ask the agent whether the result changes a decision. A routine edit or a background command without a known outcome can pass silently.
 
@@ -41,7 +51,7 @@ Suppose the agent runs `go test` or `pytest` and the client reports an outcome. 
 If a finding changes the next step, ask the agent to record it on the task. In a bound chat the agent can also dismiss the reminder without adding a checkpoint.
 
 - **Already recorded.** The agent can use `--covered` to cite a current checkpoint that needs no recheck. This requires a single confirmed assignment in the project for that chat.
-- **Nothing changed.** The agent can use `--skip` to give a short reason. Neither option satisfies mandatory task or scenario checks.
+- **Nothing changed.** The agent can use `--skip` to give a short reason. Required task and scenario checks still apply in both cases.
 
 **What to ask in chat**
 
@@ -61,9 +71,9 @@ Include exact links to the evidence in your own record. The [complete example](.
 <a id="handoff"></a>
 ## How do I continue in a different chat?
 
-Both chats need access to the same Richi database, workspace and registered project. Matching project names on different computers are insufficient. Each chat has its own workspace binding. The task journal remains available with hooks turned off.
+You can switch clients or open a second chat in the same client. Both chats need access to the same Richi database, workspace and registered project. Matching project names on different computers are insufficient. Each chat has its own workspace binding. The task journal remains available with hooks turned off.
 
-![Claude Code saves a decision in the task journal. Codex reads it in another chat and checks whether the conditions still hold.](assets/checkpoint-handoff.svg)
+![The first agent saves a rejection in the task journal. The next agent keeps it for two workers and compares conditions for four.](assets/checkpoint-handoff.svg)
 
 Open the task card on the board. Select the project if the task is shared. In **Task timeline**, expand the checkpoint and check **Sources and links**.
 
@@ -73,9 +83,9 @@ Open the task card on the board. Select the project if the task is shared. In **
 
 **To transfer responsibility**, also hand over the board assignment.
 
-1. In the first chat, ask Claude Code to save important findings, check the journal and release the task with `tracker release`. The task returns to Planned. Releasing it does not create a checkpoint.
-2. In the new chat, confirm the same workspace and project. Ask Codex to run `tracker claim` with the current revision and load the task rules with `rules show --task` using the new assignment details. The old `claim_id` stays in the first chat. [Recover a task if the original chat is unavailable](../skills/richi/references/TRACKER.md#other-paths)
-3. The `checkpoint_hint` field in the `tracker claim` response gives the command to read the journal. Ask Codex to read the entries and check the evidence. When loading general project rules, Richi may also return a `checkpoint_reminder`.
+1. In the first chat, ask the agent to save important findings, check the journal and release the task with `tracker release`. The task returns to Planned. Releasing it does not create a checkpoint.
+2. In the new chat, confirm the same workspace and project. Ask the next agent to run `tracker claim` with the current revision and load the task rules with `rules show --task` using the new assignment details. The old `claim_id` stays in the first chat. [Recover a task if the original chat is unavailable](../skills/richi/references/TRACKER.md#other-paths)
+3. The `checkpoint_hint` field in the `tracker claim` response gives the command to read the journal. Ask the agent to read the entries and check the evidence. When loading general project rules, Richi may also return a `checkpoint_reminder`.
 
 For a task summary, choose **Continue research → Copy chat prompt**. For one topic, choose **Continue topic** on that checkpoint. Review the text before sending it. The task prompt includes up to eight settled topics.
 
@@ -90,7 +100,7 @@ Hooks do not forward messages, commands or terminal output. Save important findi
 
 Ask the second agent to name the checkpoint, the condition and the next action. The following example assumes [checkpoint `batch-1`](#record) exists. Substitute your own task ID, project ID, topic and conditions.
 
-Run the commands inside the registered project in a bound chat or a terminal using the same workspace. The project path alone cannot select a workspace. If your regular terminal uses a different workspace, add `-w NAME` immediately after `richi` in each command. In an agent chat, use its existing binding.
+Run the commands inside the registered project in a bound chat or a terminal using the same workspace. The project path alone cannot select a workspace. If your regular terminal uses a different workspace, add `-w NAME` immediately after `richi` in each command. In a chat, keep its existing binding. If your [client](#clients) supplies an explicit `--chat` argument, insert it immediately after `richi` on every call.
 
 ```sh
 richi --project-path . checkpoint list task:EXAMPLE-17 --project demo --topic batch-size
@@ -104,7 +114,7 @@ richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic b
 richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50 --condition workers=4
 ```
 
-| Conditions | Returned `action` | What Codex should do |
+| Conditions | Returned `action` | Next step |
 | --- | --- | --- |
 | 50 rows, 2 workers | `reuse` | Keep the **rejection** in place. If the evidence is current, skip the repeat. |
 | 50 rows, 4 workers | `compare_changes` | Explain how the change could affect the outcome. Propose a trial with four workers. |
@@ -128,11 +138,16 @@ The response lists `trial-4` in `items` and keeps the earlier rejection in `sett
 <a id="diagnose"></a>
 ## Why didn’t the agent get a reminder?
 
-- **No mode in Settings.** Check for `--checkpoint-hooks` in `richi setup --help` and inspect `checkpoint_hooks` in `richi setup --agent codex --status`. Substitute your agent ID for `codex`. The installed launcher must support hooks even in dev mode.
-- **The mode says “Обновите хуки” (update hooks).** Each agent has its own copy of the handler. After updating the launcher, refresh the integration for each affected agent. Click **Обновить** or run `richi setup --agent codex` again to keep the current mode. Check permissions in the client and start a new chat.
-- **Richi timed out.** The agent can keep working. If Richi has never verified the chat context, it skips the missed event. Otherwise, on the next event it can use up to 8 signals from the last 10 minutes, without prompts, commands or output. The chat binding, agent, project, path, mode and task assignment must still match. A delayed `Stop` never triggers a paid follow-up. [Check the task journal manually](#check) with `checkpoint list`.
-- **No active task.** Without an assignment the agent can leave a short handoff in its reply. The hook cannot create a task. If the chat has multiple assignments in this project or the owner cannot be verified, Richi stays quiet.
+For a [custom client](../skills/richi/references/CHECKPOINTS.md#other-clients), verify its registration with `richi skill-sources list` and check how the adapter handles `action` and `message`. Only built-in integrations appear in the installation status below.
+
+1. **Check the installation.** Run `richi agents --status` and find your [agent ID](#clients). Look for `status` set to `configured` and `checkpoint_hooks` set to `remind` or `once`. If the mode is missing, check that the installed launcher lists `--checkpoint-hooks` in `richi setup --help`, even in dev mode. If the map says **Обновите хуки** (Update hooks), click **Обновить** on each affected row and review permissions again.
+2. **Check the chat.** A saved mode alone cannot confirm delivery. In a new chat, ask the agent to verify the workspace with `richi chat current` and the project with `richi project check .` from the repository. Follow the [chat ID instructions](#clients). The client environment variable `RICHI_CHECKPOINT_HOOKS=off` silences both hooks and the rules hint.
+3. **Check the result.** After the next planned test, ask the agent whether it received a reminder and what changed. For an important finding, ask it to save a checkpoint and [check the journal](#check). There is no need to rerun a trial to trigger a hook.
+
+### When a reminder can be missing
+
+- **Richi timed out.** The agent can keep working. If Richi has never verified the chat context, it skips the missed event. Otherwise the built-in handler can recover up to 8 signals from the last 10 minutes on the next event, without prompts, commands or output. The chat binding, agent, project, path, mode, task assignment and journal revision must still match. A delayed `Stop` never triggers a paid follow-up.
+- **Unclear assignment.** Richi stays quiet if the chat has several assignments in this project or the owner cannot be verified. A chat with no assignment can still get a reminder. The agent can leave a short handoff in its reply. The hook cannot create a task.
 - **This chat is part of a Richi scenario.** If the chat started a project or workspace scenario or holds an active step in it, ordinary chat prompts pause while that scenario runs or waits for input. The scenario has its own checkpoint requirements.
-- **Hooks are on but nothing happened.** Check the chat binding, project, Codex hook approvals and whether the client environment sets `RICHI_CHECKPOINT_HOOKS=off`. That override silences both hooks and the rules hint. Clients deliver different events. For an important finding, ask explicitly for a checkpoint and verify it in the journal.
 
 [Client events, limitations and other integrations](../skills/richi/references/CHECKPOINTS.md#ordinary-chat-events)

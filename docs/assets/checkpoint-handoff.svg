@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="544" height="372" viewBox="0 0 544 372" role="img" aria-labelledby="title description">
   <title id="title">How a decision reaches the next chat</title>
-  <desc id="description">Claude Code records a rejection. Codex reads it in the journal. Keep the rejection for two workers. Compare conditions for four.</desc>
+  <desc id="description">The first agent records a rejection. The next agent reads it in the journal. Keep the rejection for two workers. Compare conditions for four.</desc>
   <defs><marker id="end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#7488ac"/></marker></defs>
   <g font-family="Arial, Helvetica, sans-serif">
     <rect x="1" y="1" width="542" height="370" rx="16" fill="#f5f8fe" stroke="#d1dcec"/>
     <rect x="18" y="18" width="508" height="53" rx="10" fill="#ffffff" stroke="#c0cfe4"/>
-    <text x="36" y="51" text-anchor="start" font-size="18" font-weight="700" fill="#233a60">Claude Code</text>
+    <text x="36" y="51" text-anchor="start" font-size="18" font-weight="700" fill="#233a60">First chat</text>
     <text x="504" y="51" text-anchor="end" font-size="18" font-weight="400" fill="#233a60">Records why the batch failed</text>
     <path d="M272 71v20" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
     <rect x="18" y="94" width="508" height="72" rx="10" fill="#223967" stroke="none"/>
@@ -13,7 +13,7 @@
     <text x="272" y="148" text-anchor="middle" font-size="17" font-weight="400" fill="white">50 rows  ·  2 workers  ·  230 ms against a 200 ms target</text>
     <path d="M272 166v20" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
     <rect x="18" y="189" width="508" height="53" rx="10" fill="white" stroke="#c0cfe4"/>
-    <text x="36" y="222" text-anchor="start" font-size="18" font-weight="700" fill="#233a60">Codex</text>
+    <text x="36" y="222" text-anchor="start" font-size="18" font-weight="700" fill="#233a60">Next chat</text>
     <text x="504" y="222" text-anchor="end" font-size="18" font-weight="400" fill="#233a60">How many workers are there now?</text>
     <path d="M272 242V259H140V277" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
     <path d="M272 259H404V277" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
