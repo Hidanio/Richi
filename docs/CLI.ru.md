@@ -12,6 +12,7 @@ Antigravity передайте `--agent claude`, `--agent cursor` или `--agen
 хуков или удалить их, укажите `--checkpoint-hooks off`. При повторном запуске
 без этого параметра сохраняется текущий режим. Для Codex его можно проверить
 в поле `checkpoint_hooks` команды `richi setup --agent codex --status`.
+[Как проверить применимость прежнего решения](CHECKPOINT_HOOKS.ru.md#check)
 
 `richi config show` показывает выбранные настройки и runtime. В обычном
 терминале параметры базы и конфигурации ставятся перед подкомандой:

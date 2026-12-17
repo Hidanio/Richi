@@ -174,6 +174,8 @@ richi map
 
 On releases with [checkpoint hooks](docs/SETUP.md#checkpoint-hooks), new connections start in `remind` mode. Reminders never request an extra turn in this mode. To skip these hooks, add `--checkpoint-hooks off` to the installer command. To disable them later for Claude Code, run `richi setup --agent claude --checkpoint-hooks off --yes`. In Codex, review and approve the hook commands in `/hooks` before use.
 
+[See how a second agent can use a failed experiment](docs/CHECKPOINT_HOOKS.md). The guide compares reminder modes and shows a handoff from Claude Code to Codex.
+
 Start a new chat with your agent and ask it to run the built-in **`onboarding`** scenario (or open `/onboarding` from `richi map`) for a 3-minute guided tour of EDOS on your own store. To connect additional agents (`codex`, `cursor`, `antigravity`), run `richi agents` or rerun the installer with `--agent <name>`.
 
 <details>
@@ -227,6 +229,7 @@ All guides are maintained in **English** and **Russian** (`*.md` / `*.ru.md`) an
 | Area | Guides |
 |---|---|
 | **Setup & CLI** | [Installation](docs/INSTALLATION.md) · [Agent Setup & Offline Install](docs/SETUP.md) · [CLI Reference](docs/CLI.md) · [Workspaces](docs/WORKSPACES.md) · [Updates](docs/UPDATES.md) · [Migration](docs/MIGRATION.md) |
+| **Task checkpoints** | [Choose a hook mode and hand off a task](docs/CHECKPOINT_HOOKS.md) · [Checkpoint commands](skills/richi/references/CHECKPOINTS.md) |
 | **Workflows & Storage** | [Scenarios & Visual DAGs](docs/SCENARIOS.md) · [Artifact Store & SQLite Storage](docs/STORAGE.md) · [Tools Catalog](docs/TOOLS.md) · [Agent Skill (`SKILL.md`)](skills/richi/SKILL.md) |
 | **Benchmarks & Evals** | [Semantic Recall Eval](docs/SEMANTIC_RECALL_EVAL.md) · [Compact Output Eval](docs/COMPACT_OUTPUT.md) · [Agent Workflow Eval](docs/AGENT_WORKFLOW_EVAL.md) · [Retrieval & Storage Eval](docs/RETRIEVAL_STORAGE_EVAL.md) · [CLI Startup](docs/CLI_STARTUP.md) |
 | **Development** | [Testing Guide](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Evaluation Harness](evals/README.md) |

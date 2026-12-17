@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="544" height="316" viewBox="0 0 544 316" role="img" aria-labelledby="title description">
+  <title id="title">Три ответа на подсказку Richi</title>
+  <desc id="description">После теста агент решает, добавить ли точку, указать существующую или объяснить пропуск.</desc>
+  <defs><marker id="end" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 8 4 0 8Z" fill="#7488ac"/></marker></defs>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <rect x="1" y="1" width="542" height="314" rx="16" fill="#f5f8fe" stroke="#d1dcec"/>
+    <rect x="18" y="18" width="202" height="65" rx="10" fill="#ffffff" stroke="#c0cfe4"/>
+    <text x="119" y="44" text-anchor="middle" font-size="18" font-weight="700" fill="#142747">Тест завершён</text>
+    <text x="119" y="67" text-anchor="middle" font-size="17" font-weight="400" fill="#425779">Есть результат</text>
+    <path d="M220 50H249" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="252" y="18" width="274" height="65" rx="10" fill="#223967" stroke="none"/>
+    <text x="389" y="44" text-anchor="middle" font-size="18" font-weight="700" fill="white">Richi напоминает</text>
+    <text x="389" y="67" text-anchor="middle" font-size="17" font-weight="400" fill="white">Что изменилось?</text>
+    <path d="M389 83V100H31V268" stroke="#7488ac" stroke-width="2" fill="none"/>
+    <path d="M31 141h23" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="58" y="116" width="468" height="50" rx="10" fill="white" stroke="#dae2ed"/>
+    <text x="74" y="147" text-anchor="start" font-size="18" font-weight="400" fill="#233a60">Новый вывод</text>
+    <path d="M236 141h38" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="289" y="122" width="230" height="38" rx="10" fill="#e1f4ef" stroke="none"/>
+    <text x="404" y="147" text-anchor="middle" font-size="18" font-weight="700" fill="#17624e">Записать точку</text>
+    <path d="M31 204h23" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="58" y="179" width="468" height="50" rx="10" fill="white" stroke="#dae2ed"/>
+    <text x="74" y="210" text-anchor="start" font-size="18" font-weight="400" fill="#233a60">Уже записано</text>
+    <path d="M236 204h38" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="289" y="185" width="230" height="38" rx="10" fill="#e4edff" stroke="none"/>
+    <text x="404" y="210" text-anchor="middle" font-size="18" font-weight="700" fill="#264da4">Указать точку</text>
+    <path d="M31 267h23" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="58" y="242" width="468" height="50" rx="10" fill="white" stroke="#dae2ed"/>
+    <text x="74" y="273" text-anchor="start" font-size="18" font-weight="400" fill="#233a60">Нет изменений</text>
+    <path d="M236 267h38" stroke="#7488ac" stroke-width="2" fill="none" marker-end="url(#end)"/>
+    <rect x="289" y="248" width="230" height="38" rx="10" fill="#e9edf4" stroke="none"/>
+    <text x="404" y="273" text-anchor="middle" font-size="18" font-weight="700" fill="#354b6e">Объяснить пропуск</text>
+  </g>
+</svg>

@@ -12,6 +12,7 @@ in `remind` mode. Set `--checkpoint-hooks once` for an extra review at stop
 or `--checkpoint-hooks off` to skip or remove the hooks. Omitting the option
 on a connected agent keeps its current mode. For Codex, check the
 `checkpoint_hooks` field in `richi setup --agent codex --status`.
+See [how to check whether a previous decision still applies](CHECKPOINT_HOOKS.md#check).
 
 Use `richi config show` to inspect the selected settings and runtime. In a
 regular terminal, put database and configuration options before the subcommand:

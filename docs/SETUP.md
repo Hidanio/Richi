@@ -353,6 +353,8 @@ even with dev mode on.
 <a id="checkpoint-hooks"></a>
 ## Checkpoint reminders in ordinary chats
 
+[Compare modes and follow a handoff from Claude Code to Codex](CHECKPOINT_HOOKS.md) before choosing a setting.
+
 Check that `richi setup --help` lists `--checkpoint-hooks`. The installed
 launcher supplies this option, even in dev mode. On first connection, setup
 enables `remind` for the selected agent unless you choose another mode.
