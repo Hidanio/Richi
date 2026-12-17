@@ -402,8 +402,10 @@ def _remember_timeout(agent, chat, cwd, mode, signal, attempt, started, workspac
             if delivery and delivery[0] == attempt:
                 # The CLI committed but the reply missed the host deadline.
                 # Never repeat a paid continuation.
-                state["restore" if delivery[1] == "restore" else "deferred"] = True
-                state.setdefault("recover_by", int(time.time()) + 600)
+                # A context refresh must not shorten a live outcome's lifetime.
+                if delivery[1] != "restore" or not state.get("pending"):
+                    state["restore" if delivery[1] == "restore" else "deferred"] = True
+                    state.setdefault("recover_by", int(time.time()) + 600)
                 state.pop("delivering")
             elif state.get("boundary_ns", 0) <= started and signal["event"] not in ("ack", "tick"):
                 # A new turn, changed scope or explicit dismissal wins over a late writer.

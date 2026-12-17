@@ -181,7 +181,8 @@ def _recover(state, event, context, mode, route, now):
             if identity and previous["event"] in ("result", "failure"):
                 state["seen"] = state["seen"][-31:] + [identity]
             if not late and previous["event"] in ("stop", "cancel"):
-                state["review_allowed"] = False
+                state.update(closed=True, pending=False, notified=False, review_allowed=False)
+                state.pop("delivering", None)
             continue
         # A late Stop may close a turn, but can never extend a later one.
         # Only the current, live Stop can ask for one additional review.

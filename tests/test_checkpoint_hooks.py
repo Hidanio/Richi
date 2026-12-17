@@ -463,7 +463,18 @@ class RecoveryTests(unittest.TestCase):
             if kind == "cancel":
                 self.args.project_path = Path("/repo/sub")
             with patch("time.time", return_value=hooks.time.time() + (610 if kind == "stop" else 0)):
+                self.deliver("result", turn=kind, id=kind + "-late-child", silent=True)
                 self.assertEqual(self.deliver("stop", turn=kind), "none")
+
+    def test_lost_context_refresh_cannot_expire_a_live_outcome(self):
+        self.deliver("prompt")
+        self.assertEqual(self.deliver("result"), "remind")
+        with patch.dict(os.environ, RICHI_CHECKPOINT_ATTEMPT="a" * 64):
+            self.assertEqual(self.deliver("compact"), "remind")
+        self.expire("compact")
+        self.args.project_path = Path("/repo/sub")
+        with patch("time.time", return_value=hooks.time.time() + 700):
+            self.assertEqual(self.deliver("stop"), "continue")
 
     def test_busy_or_unverified_cache_does_not_invent_a_reminder(self):
         self.expire("result")
