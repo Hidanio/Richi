@@ -403,13 +403,18 @@ def term_weights(conn, terms, states, has_fts, *, history=None):
     states_sql = ",".join("?" for _ in states)
     admissible = "e.knowledge_state IN (" + states_sql + ")"
     if has_fts and history is None:
-        subqueries = ["(SELECT count(*) FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
-                      "WHERE 1=1 AND entries_fts MATCH ? AND " + admissible + ")" for _ in terms]
+        # Look up the state by rowid for each FTS hit. With statistics from a
+        # nearly empty store, even an FTS-first join can rescan entries per hit.
+        term_count = (
+            "(SELECT count(*) FROM entries_fts WHERE entries_fts MATCH ? "
+            "AND (SELECT e.knowledge_state FROM entries e WHERE e.rowid = entries_fts.rowid) "
+            "IN (" + states_sql + "))"
+        )
         values = list(states)
         for term in terms:
             values += [fts_expression([term])] + states
         row = conn.execute("SELECT (SELECT count(*) FROM entries e WHERE 1=1 AND " + admissible + "), " +
-                           ", ".join(subqueries), values).fetchone()
+                           ", ".join([term_count] * len(terms)), values).fetchone()
         total, counts = row[0], dict(zip(terms, row[1:]))
     else:
         total, counts = 0, dict.fromkeys(terms, 0)
