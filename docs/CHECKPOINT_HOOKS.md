@@ -13,7 +13,7 @@ Save a **checkpoint** in the task journal so the next agent can tell the differe
 <a id="modes"></a>
 ## Which mode should I use?
 
-Start with `remind` for prompts without extra model calls. The agent receives the prompt. You might never see a notification.
+Start with `remind` to prompt the agent without extra model calls. The agent receives the prompt. You might never see a notification.
 
 | Mode in the map | Choose it when | What happens |
 | --- | --- | --- |
@@ -34,7 +34,10 @@ Suppose the agent runs `go test` or `pytest` and the client reports an outcome. 
 
 ![After a prompt, the agent can record a new finding, cite an existing checkpoint or dismiss a repeat.](assets/checkpoint-review.svg)
 
-If a finding changes the next step, ask the agent to record it on the task. If a current checkpoint already covers the result, the agent can cite it with `--covered`. If nothing changed, the agent can explain why with `--skip`. Both dismiss the reminder without adding a checkpoint.
+If a finding changes the next step, ask the agent to record it on the task. In a bound chat the agent can also dismiss the reminder without adding a checkpoint.
+
+- **Already recorded.** The agent can use `--covered` to cite a current checkpoint that needs no recheck. This requires a single confirmed assignment in the project for that chat.
+- **Nothing changed.** The agent can use `--skip` to give a short reason. Neither option satisfies mandatory task or scenario checks.
 
 **What to ask in chat**
 
@@ -49,7 +52,7 @@ If a finding changes the next step, ask the agent to record it on the task. If a
 | Evidence | Row 2 in the trial report and comment 4 in the owner’s review. |
 | Next step | Check the worker count in the target environment. Reconsider the decision if the count changes. |
 
-Include exact links to the evidence in your own record. The [complete example](../skills/richi/references/CHECKPOINTS.md#record-a-decision-or-attempt) uses fictional URLs. If you pause before reaching a decision, record where you stopped and what remains unknown.
+Include exact links to the evidence in your own record. The [complete example](../skills/richi/references/CHECKPOINTS.md#record-a-decision-or-attempt) uses fictional URLs.
 
 <a id="handoff"></a>
 ## How do I continue in a different chat?
@@ -58,31 +61,39 @@ Both chats need access to the same Richi database, workspace and registered proj
 
 ![Claude Code saves a decision in the task journal. Codex reads it in another chat and checks whether the conditions still hold.](assets/checkpoint-handoff.svg)
 
-**For a second opinion**, open the task card on the board. Select the project if the task is shared. In **Task timeline**, expand the checkpoint and check its sources. Choose **Continue research → Copy chat prompt**, review the text and share it with the other agent. Reading the journal does not require a change of owner.
+Open the task card on the board. Select the project if the task is shared. In **Task timeline**, expand the checkpoint and check **Sources and links**.
+
+**For a second opinion**, leave the task with the first agent. The second agent can read the journal without claiming the task. Give it a read-only request.
+
+> Give me a second opinion on checkpoint `batch-1` for task `task:EXAMPLE-17` in project `demo`. Read the journal and sources. Does the conclusion apply to four workers? Do not claim the task, write anything or run trials.
 
 **To transfer responsibility**, also hand over the board assignment.
 
 1. In the first chat, ask Claude Code to save important findings, check the journal and release the task with `tracker release`. The task returns to Planned. Releasing it does not create a checkpoint.
-2. In the new chat, confirm the same workspace and project. Ask Codex to run `tracker claim` with the current revision and load the task rules for its new assignment. The old `claim_id` stays in the first chat.
-3. Before continuing, ask the agent to check the journal and evidence. [Assignment steps and recovery if the original chat is unavailable](../skills/richi/references/TRACKER.md)
+2. In the new chat, confirm the same workspace and project. Ask Codex to run `tracker claim` with the current revision and load the task rules with `rules show --task` using the new assignment details. The old `claim_id` stays in the first chat. [Recover a task if the original chat is unavailable](../skills/richi/references/TRACKER.md#other-paths)
+3. The `checkpoint_hint` field in the `tracker claim` response gives the command to read the journal. Ask Codex to read the entries and check the evidence. When loading general project rules, Richi may also return a `checkpoint_reminder`.
 
-**A first message for Codex**
+For a task summary, choose **Continue research → Copy chat prompt**. For one topic, choose **Continue topic** on that checkpoint. Review the text before sending it. The task prompt includes up to eight settled topics.
+
+**A request after the handoff**
 
 > Continue task `task:EXAMPLE-17` in project `demo`. Read the journal first. Why did we reject batches of 50 rows? Check the worker count in the target environment. Tell me what still applies and what needs another look. Do not start a new trial yet.
 
-The agent can read the saved decision and its references. Hooks do not forward the first chat’s messages, commands or terminal output. A hint in project rules points to the journal. The agent still needs to read it.
+Hooks do not forward messages, commands or terminal output. Save important findings with a link to the source so the next agent can find them.
 
 <a id="check"></a>
-## How do I know the decision changed what the next agent does?
+## Does the previous decision still apply?
 
-Ask the second agent to name the checkpoint, the condition and the next action. To verify the result from the CLI, run these commands inside the project directory. Substitute your own task ID, project ID, topic and conditions.
+Ask the second agent to name the checkpoint, the condition and the next action. The following example assumes [checkpoint `batch-1`](#record) exists. Substitute your own task ID, project ID, topic and conditions.
+
+Run the commands inside the registered project in a bound chat or a terminal using the same workspace. The project path alone cannot select a workspace. If your regular terminal uses a different workspace, add `-w NAME` immediately after `richi` in each command. In an agent chat, use its existing binding.
 
 ```sh
 richi --project-path . checkpoint list task:EXAMPLE-17 --project demo --topic batch-size
 richi --project-path . checkpoint resume task:EXAMPLE-17 --project demo
 ```
 
-In this example, the journal contains `batch-1`. The `resume` response lists it under `settled` because the owner made a decision. The list of unfinished steps, `items`, can be empty. Check external references yourself. If the checkpoint has `needs_recheck` set, investigate the reason first.
+The `resume` response lists the rejection `batch-1` under `settled` as a constraint. The list of unfinished steps, `items`, can be empty. Check external references yourself. If `needs_recheck` is `true`, investigate the reason first.
 
 ```sh
 richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50 --condition workers=2
@@ -94,14 +105,22 @@ richi --project-path . checkpoint check task:EXAMPLE-17 --project demo --topic b
 | 50 rows, 2 workers | `reuse` | Keep the **rejection** in place. If the evidence is current, skip the repeat. |
 | 50 rows, 4 workers | `compare_changes` | Explain how the change could affect the outcome. Propose a trial with four workers. |
 
-Both commands only compare conditions. Obtain permission for a new trial if you do not already have it. You can [branch the new trial from the original decision](../skills/richi/references/CHECKPOINTS.md#record-a-trial-on-a-side-branch).
+Both commands only compare conditions. You can [branch the new trial from the original decision](../skills/richi/references/CHECKPOINTS.md#record-a-trial-on-a-side-branch). Run the trial only if authorized.
+
+### If the trial pauses
+
+Suppose you prepared the four-worker environment but have no measurements yet. Before pausing, ask the agent to save a separate topic.
+
+> Record the four-worker trial as `in_progress` under `trial-4`. Link to the test configuration. State that there are no measurements yet and the next step is to verify the configuration before running the test.
+
+When you [resume the experiment](../skills/richi/references/CHECKPOINTS.md#recover-interrupted-experiments), `trial-4` appears in `items` and the earlier rejection remains in `settled`. The next agent can see what is ready and which data is still missing.
 
 <a id="diagnose"></a>
 ## Why didn’t the agent get a reminder?
 
 - **No mode in Settings.** Check for `--checkpoint-hooks` in `richi setup --help` and inspect `checkpoint_hooks` in `richi setup --agent codex --status`. Substitute your agent ID for `codex`. The installed launcher must support hooks even in dev mode.
-- **No active task.** Without an assignment the agent can leave a short handoff in its reply. The hook cannot create a task. If the chat has multiple assignments or the owner cannot be verified, Richi stays quiet.
-- **A Richi scenario is active.** The scenario has its own checkpoint requirements. Ordinary chat prompts pause while the scenario runs or waits for input.
+- **No active task.** Without an assignment the agent can leave a short handoff in its reply. The hook cannot create a task. If the chat has multiple assignments in this project or the owner cannot be verified, Richi stays quiet.
+- **This chat is part of a Richi scenario.** If the chat started a project or workspace scenario or holds an active step in it, ordinary chat prompts pause while that scenario runs or waits for input. The scenario has its own checkpoint requirements.
 - **Hooks are on but nothing happened.** Check the chat binding, project, Codex hook approvals and whether the client environment sets `RICHI_CHECKPOINT_HOOKS=off`. That override silences both hooks and the rules hint. Clients deliver different events. For an important finding, ask explicitly for a checkpoint and verify it in the journal.
 
 [Client events, limitations and other integrations](../skills/richi/references/CHECKPOINTS.md#ordinary-chat-events)
