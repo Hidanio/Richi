@@ -128,8 +128,8 @@ def install(args):
                 + agent + (" --checkpoint-hooks " + hooks if hooks else "") + " --dry-run.")
         elif hooks != "off":
             setup_plan["checkpoint_script"] = str(checkpoint_setup.script_path(profile, agent))
-        if agent == "codex" and hooks != "off":
-            setup_plan["checkpoint_trust"] = "Review and approve enabled commands in Codex /hooks."
+        if hooks != "off" and (hooks or not owner):
+            setup_plan["checkpoint_trust"] = checkpoint_setup.permission_hint(agent)
     elif hooks:
         raise ConfigError("Checkpoint hooks are unavailable for " + agent)
     if args.dry_run:
@@ -221,6 +221,7 @@ def main(argv=None):
     try:
         result = install(args)
         print(json.dumps(result, indent=2))
+        checkpoint_setup.show_notice(result)
         return 0
     except (ConfigError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc), "recovery": "Existing instructions and stores are preserved. Resolve the reported conflict and rerun the same command."}), file=sys.stderr)

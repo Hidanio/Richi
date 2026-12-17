@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 
 MAX_INPUT = 1024 * 1024
@@ -185,11 +186,6 @@ def _exit_code(agent, data):
         response = _json(data.get("tool_output", ""))
     else:
         response = data.get("tool_response")
-    if isinstance(response, str) and agent == "codex":
-        match = re.match(r"(?:(?:Chunk ID|Wall time): [^\n]*\n){0,2}Process exited with code (-?\d+)(?:\n|$)", response)
-        if match:
-            return int(match[1])
-        response = _json(response)
     if not isinstance(response, dict) or response.get("interrupted") or response.get("backgroundTaskId"):
         return
     metadata = response.get("metadata")
@@ -226,6 +222,13 @@ def _tool(agent, data, chat, failed):
         if agent == "cursor" and _technical(name):
             return "tick", None
         return
+    if agent == "codex" and isinstance(data.get("tool_response"), str):
+        # Codex sends raw output (even an empty string) after a check exits.
+        # The event proves completion. Output alone cannot prove success or acknowledge a put.
+        if (kind == "check" and _technical(identity) and _technical(data.get("turn_id"))
+                and not data.get("interrupted") and not data.get("backgroundTaskId")):
+            return "result", identity
+        return
     code = 1 if failed else _exit_code(agent, data)
     if code is None or (kind == "ack" and code):
         return
@@ -249,7 +252,20 @@ def _stop(agent, data):
     return "stop", not safe or any(data.get(k) for k in ("background_tasks", "session_crons", "error"))
 
 
-def _signal(agent, data, chat, name):
+def _codex_spawn(data):
+    # Only the native spawn tool returns a parent-to-child receipt. A shell
+    # printing the same JSON must not register an agent.
+    raw = data.get("tool_response")
+    if (not _technical(data.get("turn_id")) or not _technical(data.get("tool_use_id"))
+            or data.get("is_interrupt") or data.get("interrupted") or data.get("backgroundTaskId")):
+        return
+    if isinstance(raw, str) and len(raw) <= 2048:
+        raw = _json(raw)
+    if isinstance(raw, dict) and set(raw) <= {"agent_id", "nickname"} and _technical(raw.get("agent_id")):
+        return raw["agent_id"]
+
+
+def _signal(agent, data, chat, name, mode):
     child = name in ("SubagentStop", "subagentStop")
     if (not child and (data.get("agent_id") or data.get("subagent_id") or data.get("agent_transcript_path"))
             or any(data.get(k) for k in ("parent_conversation_id", "is_parallel_worker", "is_background_agent",
@@ -289,6 +305,11 @@ def _signal(agent, data, chat, name):
         event = "cancel"
     elif name in ("Stop", "stop"):
         event, continuing = _stop(agent, data)
+    elif agent == "codex" and name == "PostToolUse" and data.get("tool_name") == "spawn_agent":
+        identity = _codex_spawn(data)
+        if not identity:
+            return
+        event, silent = "spawn", True
     elif child:
         # A child completion belongs to its parent. Never feed an instruction
         # back to the child, even if the runtime asks to extend the turn.
@@ -318,6 +339,11 @@ def _signal(agent, data, chat, name):
     if _technical(identity):
         # A host may reuse the same child or tool ID in a later turn.
         result["id"] = _digest(event, result.get("turn"), identity)
+    if agent == "codex" and (child or event == "spawn"):
+        result["child"] = _digest("codex-child-v1", mode, identity)
+        if child:
+            # The child's turn is part of the replay ID, never the parent's turn.
+            result.pop("turn", None)
     if silent:
         result["silent"] = True
     if continuing:
@@ -349,21 +375,107 @@ def _native(agent, mode, name, signal, reply):
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": message}}
 
 
+def _bound_workspace(chat):
+    if not os.environ.get("HOME"):
+        return None
+    try:
+        from richi_launcher.chats import pin_chat
+        return pin_chat(chat, {})["workspace"]
+    except (ImportError, KeyError, OSError, ValueError):
+        return None
+
+
+def _remember_timeout(agent, chat, cwd, mode, signal, attempt, started, workspace):
+    """Leave a bounded signal only in an already verified chat cache.
+
+    The bridge is copied into the agent profile and can run with an older
+    launcher. Never open a knowledge store or choose a default workspace here.
+    """
+    from contextlib import closing
+    from pathlib import Path
+    import sqlite3
+    import stat
+
+    if not workspace or workspace != _bound_workspace(chat):
+        return
+    base = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+    directory = base / "richi-checkpoint-hooks"
+    database = directory / "events.sqlite3"
+    if not database.is_file():
+        return
+    for path, check in ((directory, stat.S_ISDIR), (database, stat.S_ISREG)):
+        info = path.lstat()
+        if not check(info.st_mode) or info.st_uid != os.getuid():
+            return
+    if directory.stat().st_mode & 0o077:
+        return
+    key = _digest(workspace, agent, chat)
+    route = _digest("checkpoint-path-v1", str(Path(cwd)), mode)
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=0.15)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT state FROM chats WHERE key=? AND touched>=?",
+                             (key, int(time.time()) - 86400)).fetchone()
+            if not row:
+                return
+            state = _json(row[0])
+            if state.get("route") != route:
+                return
+            delivery = state.get("delivering")
+            if delivery and delivery[0] == attempt:
+                # The CLI committed but the reply missed the host deadline.
+                # Never repeat a paid continuation.
+                # A context refresh must not shorten a live outcome's lifetime.
+                if delivery[1] != "restore" or not state.get("pending"):
+                    state["restore" if delivery[1] == "restore" else "deferred"] = True
+                    state.setdefault("recover_by", int(time.time()) + 600)
+                state.pop("delivering")
+            elif state.get("boundary_ns", 0) <= started and signal["event"] not in ("ack", "tick"):
+                # A new turn, changed scope or explicit dismissal wins over a late writer.
+                batch = state.get("delayed", [])
+                if batch and batch[-1][1] == signal:
+                    return
+                batch.append([int(time.time()), signal])
+                state["delayed"] = batch[-8:]
+            else:
+                return
+            db.execute("UPDATE chats SET state=? WHERE key=?",
+                       (json.dumps(state, separators=(",", ":")), key))
+            db.commit()
+    except (sqlite3.Error, IndexError):
+        return
+
+
 def _invoke(agent, mode, data, name):
     scope = _scope(agent, data)
     if not scope:
         return {}
     chat, cwd = scope
-    signal = _signal(agent, data, chat, name)
+    signal = _signal(agent, data, chat, name, mode)
     if not signal:
         return {}
-    result = subprocess.run(
-        [sys.executable, "-I", "-m", "richi", "--chat", chat, "--project-path", cwd, "--compact-json",
-         "checkpoint", "hook", "--agent", agent, "--mode", mode],
-        input=json.dumps(signal).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2)
+    # Leave time for the interpreter, cache handoff and native response inside
+    # the host's five seconds (three for Interrupt).
+    started = time.time_ns()
+    workspace = _bound_workspace(chat)
+    if not workspace:
+        return {}
+    attempt = os.urandom(32).hex()
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "richi", "--chat", chat, "--project-path", cwd, "--compact-json",
+             "checkpoint", "hook", "--agent", agent, "--mode", mode],
+            input=json.dumps(signal).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            # The launcher rejects a workspace that differs from the binding.
+            env=dict(os.environ, RICHI_CHECKPOINT_ATTEMPT=attempt, RICHI_WORKSPACE=workspace),
+            timeout=2 if signal["event"] == "cancel" else 3.5)
+    except subprocess.TimeoutExpired:
+        _remember_timeout(agent, chat, cwd, mode, signal, attempt, started, workspace)
+        return {}
     if result.returncode or len(result.stdout) > MAX_REPLY:
         return {}
-    return _native(agent, mode, name, signal, _json(result.stdout))
+    output = _native(agent, mode, name, signal, _json(result.stdout))
+    return output if not output or workspace == _bound_workspace(chat) else {}
 
 
 def run(argv, stream):
@@ -387,7 +499,8 @@ def run(argv, stream):
         if os.environ.get("RICHI_CHECKPOINT_HOOKS") != "off":
             output = _invoke(agent, mode, data, name)
             return output or fallback
-    except (AttributeError, OSError, ValueError, TypeError, RecursionError, subprocess.SubprocessError):
+    except (AttributeError, ImportError, KeyError, OSError, ValueError, TypeError,
+            RecursionError, subprocess.SubprocessError):
         pass
     return fallback
 

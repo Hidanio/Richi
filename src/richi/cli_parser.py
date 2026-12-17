@@ -365,7 +365,7 @@ def add_tracker_commands(commands, limit, positive_int):
                             help="Unique key for this change; reuse it with identical arguments when retrying")
 
 
-def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
+def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
 
@@ -392,6 +392,9 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded):
     cli.add_argument("-h", "--help", action="help", help="Show this help and exit")
     # Without a command the runtime prints a short overview instead of an error.
     commands = cli.add_subparsers(dest="command", parser_class=Tree)
+    if checkpoint_only:
+        add_checkpoint_commands(commands, bounded)
+        return cli
     for name, summary in LAUNCHER_COMMANDS.items():
         commands.add_parser(name, help=summary).add_argument(
             "arguments", nargs=argparse.REMAINDER, help="Parsed by the installed launcher")

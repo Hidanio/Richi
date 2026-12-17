@@ -162,13 +162,15 @@ class StatusDiagnosticsTests(unittest.TestCase):
             report = status.inspect(self.db, linked, all_projects=True)
         self.assertEqual(report["project"]["status"], "matched")
         self.assertEqual(report["project"]["match"], "git_common_dir")
-        self.assertEqual(git.call_count, 4)
+        probe = ["rev-parse", "--show-toplevel", "--git-common-dir"]
+        expected = [(main, probe), (linked, probe)]
+        self.assertCountEqual([call.args for call in git.call_args_list], expected)
         self.register("two", linked)
         with patch.object(git_evidence, "_git", wraps=git_evidence._git) as git:
             report = status.inspect(self.db, linked, all_projects=True)
         self.assertEqual(report["project"]["status"], "ambiguous")
         self.assertEqual(report["projects"]["counts"], {"ambiguous": 2})
-        self.assertEqual(git.call_count, 4)
+        self.assertCountEqual([call.args for call in git.call_args_list], expected)
 
     def test_output_limit_prioritizes_problems_and_counts_full_audit(self):
         self.register("a-ready", self.directory("ready"))

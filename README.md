@@ -172,9 +172,11 @@ richi project scan ~/code --apply
 richi map
 ```
 
-On releases with [checkpoint hooks](docs/SETUP.md#checkpoint-hooks), new connections start in `remind` mode. Reminders never request an extra turn in this mode. To skip these hooks, add `--checkpoint-hooks off` to the installer command. To disable them later for Claude Code, run `richi setup --agent claude --checkpoint-hooks off --yes`. In Codex, review and approve the hook commands in `/hooks` before use.
+On releases with [checkpoint hooks](docs/SETUP.md#checkpoint-hooks), new Claude Code, Codex, Cursor and Antigravity connections use `remind`. A hint goes to the agent without an extra model call. The agent decides what to save in the task journal. To skip these hooks, add `--checkpoint-hooks off` before `--yes` in the installer command.
 
-[See how a second agent can use a failed experiment](docs/CHECKPOINT_HOOKS.md). The guide compares reminder modes and shows a handoff from Claude Code to Codex.
+Run `richi agents --status` to see each agent’s mode or `richi agents` to change it. Check the permissions in the selected client before starting a new chat. In Codex, review and approve Richi’s commands in `/hooks` or Settings → Hooks.
+
+[Compare modes and hand off a task without repeating a failed experiment](docs/CHECKPOINT_HOOKS.md). For other clients, see [how to send chat events to Richi](skills/richi/references/CHECKPOINTS.md#other-clients).
 
 Start a new chat with your agent and ask it to run the built-in **`onboarding`** scenario (or open `/onboarding` from `richi map`) for a 3-minute guided tour of EDOS on your own store. To connect additional agents (`codex`, `cursor`, `antigravity`), run `richi agents` or rerun the installer with `--agent <name>`.
 

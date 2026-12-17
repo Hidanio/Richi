@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import sys
 
 from . import agent_adapters
 from .config import ConfigError, _unique_object
@@ -28,6 +29,22 @@ BRIDGE_PATH = re.compile(
 def script_path(profile, agent):
     # CODEX_HOME and CLAUDE_CONFIG_DIR can legitimately be the same directory.
     return profile / "richi" / agent / SCRIPT
+
+
+def permission_hint(agent):
+    if agent == "codex":
+        return ("In Codex, open /hooks or Settings > Hooks. Review and trust Richi's "
+                "checkpoint_bridge.py commands. Codex skips new or changed commands until you trust them.")
+    return ("If " + agent_adapters.get(agent).LABEL + " asks for permission, "
+            "review and allow Richi's checkpoint_bridge.py commands.")
+
+
+def show_notice(result):
+    """Keep the next step visible below the JSON when setup runs in a terminal."""
+    if (result.get("status") == "configured" and result.get("checkpoint_hooks_changed")
+            and result.get("checkpoint_hooks") in ("remind", "once")
+            and sys.stderr is not None and sys.stderr.isatty()):
+        print(permission_hint(result["agent"]) + " Start a new chat.", file=sys.stderr)
 
 
 def _entries(agent, python, script, mode, events):
@@ -267,6 +284,7 @@ def plan(ctx, agent, current, operations, *, files, requested=None, status=False
                   events=list(old if status else new), backups=str(root / "setup-backups"))
     if status:
         return dict(result, status="repair_required" if changes else "configured"), ops
-    result["next_step"] = ("Review and trust the hooks in /hooks or Settings > Hooks before starting a new chat."
-                           if agent == "codex" and new else "Start a new chat to pick up the configuration.")
+    # A session hook can change in the same file without affecting checkpoint commands.
+    result["checkpoint_hooks_changed"] = old != new or script_op["before"] != script_op["after"]
+    result["next_step"] = "Start a new chat to pick up the configuration."
     return dict(result, status="planned"), ops

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import test_agent_setup
-from richi_launcher import agent_adapters, agent_setup, checkpoint_setup, installation, setup_files
+from richi_launcher import agent_adapters, agent_setup, checkpoint_setup, cli, installation, setup_files
 from richi_launcher.config import ConfigError
 
 
@@ -175,6 +175,50 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
                 self.assertTrue(Path(result["skill"]).is_symlink())
                 self.assertIn("--mode once", Path(result["settings"]).read_text())
                 self.assertEqual(self.configure("--agent", agent)["checkpoint_hooks"], "once")
+
+    def test_terminal_notice_follows_only_applied_checkpoint_changes(self):
+        def launch(*args, terminal=True):
+            output, errors = io.StringIO(), io.StringIO()
+            errors.isatty = lambda: terminal
+            with patch("sys.stdout", output), patch("sys.stderr", errors):
+                self.assertEqual(cli.main(["--compact-json", *args]), 0, errors.getvalue())
+            return json.loads(output.getvalue()), errors.getvalue()
+
+        self.assertEqual(launch("setup", "--dry-run")[1], "")
+        configured, notice = launch("setup", "--yes")
+        for text in ("/hooks", "Settings > Hooks", "trust", "checkpoint_bridge.py", "new"):
+            self.assertIn(text, configured["next_step"])
+            self.assertIn(text, notice)
+        self.assertEqual(notice.count("checkpoint_bridge.py"), 1)
+        self.assertEqual(launch("setup", "--status")[1], "")
+        repeated, quiet = launch("setup", "--yes")
+        self.assertEqual(quiet, "")
+        self.assertIn("/hooks", repeated["next_step"])
+        self.assertFalse(repeated["checkpoint_hooks_changed"])
+        self.assertEqual(launch("agents", "--status")[1], "")
+        Path(configured["command"]).unlink()
+        repaired, quiet = launch("setup", "--yes")
+        self.assertIn(configured["command"], repaired["changes"])
+        self.assertEqual(quiet, "")
+        changed, notice = launch("setup", "--yes", "--checkpoint-hooks", "once")
+        self.assertIn("Start a new chat", notice)
+        self.assertEqual(launch("setup", "--yes", "--checkpoint-hooks", "off")[1], "")
+        configured, quiet = launch("setup", "--yes", "--checkpoint-hooks", "remind", terminal=False)
+        self.assertEqual(quiet, "")
+        self.assertIn("/hooks", configured["next_step"])
+        with patch.object(agent_setup, "agents_command", return_value=changed):
+            self.assertEqual(launch("agents")[1], notice)
+        with patch.object(agent_setup, "agents_command", return_value=dict(changed, status="cancelled")):
+            self.assertEqual(launch("agents")[1], "")
+
+    def test_other_agents_prompt_only_if_the_client_requests_permission(self):
+        for agent in ("claude", "cursor", "antigravity"):
+            with self.subTest(agent=agent):
+                result = self.configure("--agent", agent)
+                self.assertIn("If " + agent_adapters.get(agent).LABEL + " asks for permission", result["next_step"])
+                self.assertIn("checkpoint_bridge.py", result["next_step"])
+                self.assertNotIn("/hooks", result["next_step"])
+                self.assertNotIn("permission", self.hooks(agent, "off")["next_step"])
 
     def test_first_off_and_legacy_setup_ignore_unmanaged_files(self):
         for agent, relative in (("codex", ".codex"), ("antigravity", ".gemini/config")):

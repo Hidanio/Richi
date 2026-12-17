@@ -48,10 +48,9 @@ def _marker(path):
 
 
 def _repository(path, worktrees=False):
-    root = git_evidence.git_path(path, "--show-toplevel")
+    root, common = git_evidence.git_paths(path, "--show-toplevel", "--git-common-dir")
     if root != path:
         raise ValueError("Git marker does not describe this checkout")
-    common = git_evidence.git_path(root, "--git-common-dir")
     result = {"repo_path": str(root), "git_common_dir": str(common)}
     if worktrees:
         output, _ = git_evidence._git(root, ["worktree", "list", "--porcelain", "-z"], maximum=65536)

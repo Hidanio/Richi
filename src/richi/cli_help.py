@@ -231,7 +231,7 @@ set by Richi for its own processes; do not set them yourself:
   RICHI_ACTIVE_RUNTIME, RICHI_ACTIVE_CONFIG, RICHI_ACTIVE_WORKSPACE,
   RICHI_INSTALLATION_ROOT, RICHI_INSTALLATION_GENERATION,
   RICHI_INSTALLATION_LEASE_FD, RICHI_MAPS_PASSIVE, RICHI_MAP_PROBE,
-  RICHI_MAP_LISTEN_FD
+  RICHI_MAP_LISTEN_FD, RICHI_CHECKPOINT_ATTEMPT
 """),
 }
 
@@ -532,17 +532,24 @@ DETAILS = {
                   ("Inspect interrupted work", "richi checkpoint resume task:EXAMPLE-17 --project demo")),
         see=("brief", "entry get", "tracker history", "cleanup report"), guide="CHECKPOINTS.md"),
     "checkpoint hook": dict(about="""
-        Ordinary chat integrations pass one normalized event on stdin, with
-        global --chat and --project-path. Use --event for a single manual
-        signal. The default mode only reminds. In once mode a pending outcome
-        can request one final review at stop. The response never records a
-        decision or starts a task. A private, temporary cache suppresses repeats.
-        --covered checks an existing point, and --skip acknowledges an outcome
-        without retaining the explanation. Neither bypasses a scenario or
-        experiment requirement. Set RICHI_CHECKPOINT_HOOKS=off to opt out.""",
-        examples=(("Restore an active assignment", "richi --project-path . checkpoint hook --agent codex --event resume"),
-                  ("An outcome changed nothing", 'richi --project-path . checkpoint hook --agent codex --skip "No new evidence"')),
-        see=("checkpoint list", "checkpoint put", "setup")),
+        Use a bound chat and the checked project path. Richi detects the
+        current agent. If ambiguous, pass --agent with the client's ID
+        (claude, cursor, antigravity, codex or a registered custom ID).
+        Keep the chat ID supplied by the client. In Cursor, put the exact
+        --chat cursor:<id> from sessionStart after richi on every call.
+
+        Use --covered for a current checkpoint on the
+        chat's single confirmed assignment or --skip for an unchanged outcome.
+        Neither writes a checkpoint or satisfies a task or scenario requirement.
+
+        Adapters send one normalized event on stdin or a signal with --event.
+        Sending resume changes temporary reminder state. To read the journal,
+        use checkpoint list or checkpoint resume TASK. Only once mode can
+        request a final review at a normal stop with an outstanding result.
+        Set RICHI_CHECKPOINT_HOOKS=off to silence hooks and rules hints.""",
+        examples=(("Cite the current checkpoint", "richi --project-path . checkpoint hook --covered c1"),
+                  ("An outcome changed nothing", 'richi --project-path . checkpoint hook --skip "No new evidence"')),
+        see=("checkpoint list", "checkpoint resume", "checkpoint put", "setup")),
     "checkpoint list": dict(about="""
         Read items for the exact task in one project. Use --history to trace
         changes. If has_more is true, pass next_offset to --offset. Check the
