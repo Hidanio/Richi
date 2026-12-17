@@ -403,7 +403,9 @@ def term_weights(conn, terms, states, has_fts, *, history=None):
     states_sql = ",".join("?" for _ in states)
     admissible = "e.knowledge_state IN (" + states_sql + ")"
     if has_fts and history is None:
-        subqueries = ["(SELECT count(*) FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
+        # Keep FTS5 first. With a state index, SQLite 3.43 can otherwise
+        # repeat the MATCH query for every entry in the selected states.
+        subqueries = ["(SELECT count(*) FROM entries_fts CROSS JOIN entries e ON entries_fts.rowid = e.rowid "
                       "WHERE 1=1 AND entries_fts MATCH ? AND " + admissible + ")" for _ in terms]
         values = list(states)
         for term in terms:

@@ -413,6 +413,27 @@ class SearchIndexTests(unittest.TestCase):
             search_index.build(self.conn, memory)
         self.assertEqual(self.snapshot(before), before)
 
+    def test_term_counts_look_up_entries_by_rowid_after_fts_matches(self):
+        if not recall.table_exists(self.conn, "entries_fts"):
+            self.skipTest("FTS5 unavailable")
+        self.insert("entry", "one", title="Receipt transport")
+        self.insert("entry", "two", title="Transport")
+        self.insert("entry", "three", title="Receipt pending", knowledge_state="hypothesis")
+        self.build()
+        terms = ["transport", "receipt", "pending"]
+        for states in (["confirmed"], ["confirmed", "hypothesis"]):
+            with self.subTest(states=states):
+                db = mock.Mock(wraps=self.conn)
+                actual = recall.term_weights(db, terms, states, has_fts=True)
+                self.assertEqual(actual, recall.term_weights(self.conn, terms, states, has_fts=False))
+
+                # The total can use a state index. Each term should visit entries
+                # by rowid instead of probing FTS5 once per admissible entry.
+                sql, params = db.execute.call_args.args
+                plan = [row[3] for row in self.conn.execute("EXPLAIN QUERY PLAN " + sql, params)]
+                lookups = [step for step in plan if "INTEGER PRIMARY KEY" in step]
+                self.assertEqual(len(lookups), len(terms), plan)
+
     def test_prefix_and_state_kind_filters_have_index_plans(self):
         from richi import query_filters
 
