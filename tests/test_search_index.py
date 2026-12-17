@@ -414,12 +414,25 @@ class SearchIndexTests(unittest.TestCase):
         self.assertEqual(self.snapshot(before), before)
 
     def test_term_counts_look_up_entries_by_rowid_after_fts_matches(self):
+        self.check_term_counts(indexed=True, early_stats=False)
+
+    def test_term_counts_after_growth_without_state_index(self):
+        self.check_term_counts(indexed=False, early_stats=True)
+
+    def test_term_counts_after_growth_with_state_index(self):
+        self.check_term_counts(indexed=True, early_stats=True)
+
+    def check_term_counts(self, *, indexed, early_stats):
         if not recall.table_exists(self.conn, "entries_fts"):
             self.skipTest("FTS5 unavailable")
         self.insert("entry", "one", title="Receipt transport")
+        if indexed:
+            self.build()
+        if early_stats:
+            # A store optimized before import can retain a one-row estimate.
+            self.conn.execute("ANALYZE entries")
         self.insert("entry", "two", title="Transport")
-        self.insert("entry", "three", title="Receipt pending", knowledge_state="hypothesis")
-        self.build()
+        self.insert("entry", "three", title="Receipt", summary="Pending", knowledge_state="hypothesis")
         terms = ["transport", "receipt", "pending"]
         for states in (["confirmed"], ["confirmed", "hypothesis"]):
             with self.subTest(states=states):
