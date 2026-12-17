@@ -71,6 +71,7 @@ COMMANDS = (
     ('edge put', 'write', 'write', 'Create/replace an explicit sourced edge with optimistic concurrency.', 'GRAPH.md'),
     ('sources capture', 'git', 'write', 'Capture Git-backed evidence into local content-addressed artifacts.', 'GIT_CAPTURE.md'),
     ('sources attach', 'write', 'write', 'Attach captured evidence using the current record version.', 'GIT_CAPTURE.md'),
+    ('checkpoint hook', 'checkpoints', 'conditional', 'Deliver a chat reminder for a verified project. Only temporary delivery state changes.', 'CHECKPOINTS.md'),
     ('checkpoint list', 'checkpoints', 'read', 'Read current task decisions and attempts, optionally with their history.', 'CHECKPOINTS.md'),
     ('checkpoint check', 'checkpoints', 'read', 'Compare proposed conditions with the latest checkpoint before a retry.', 'CHECKPOINTS.md'),
     ('checkpoint put', 'checkpoints', 'write', 'Append a sourced task checkpoint against the last known ID for its topic.', 'CHECKPOINTS.md'),

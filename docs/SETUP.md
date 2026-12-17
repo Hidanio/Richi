@@ -24,6 +24,13 @@ The installer puts a fixed release in `~/.local/share/richi/venv`, creates the
 Omitting `--agent` selects Codex. Omitting `--yes` lets you inspect the plan
 and confirm it in a terminal.
 
+If `install.sh --help` lists `--checkpoint-hooks`, new connections use
+[checkpoint reminders](#checkpoint-hooks) in `remind` mode by default.
+To skip checkpoint hooks, add `--checkpoint-hooks off` before `--yes` in the
+command above. For one extra review at stop, use `--checkpoint-hooks once`.
+In Codex, review and approve the hook commands in `/hooks` or Settings → Hooks
+before use.
+
 Open a new chat in the selected agent and choose its workspace. The agent can
 initialize an empty store after selection. Open a new terminal for the PATH
 change or use `~/.local/bin/richi` immediately. The installer can run before you have a workspace database. It leaves existing
@@ -220,10 +227,12 @@ and installation generations intact for recovery. If files changed after a
 crash, back up both versions and reconcile the reported path before retrying;
 automatic recovery refuses to overwrite those edits.
 
-To remove this Richi installation manually, first disable automatic updates. For
-Antigravity, remove the dedicated `~/.gemini/config/rules/richi.md` rule file
-(or legacy `richi-project-memory.md` on unmigrated 1.2–1.4 profiles). For Cursor,
-remove the Richi `sessionStart` entry from `~/.cursor/hooks.json` and the dedicated
+To remove this Richi installation manually, first disable automatic updates
+and [turn off checkpoint hooks](#checkpoint-hooks) for each agent that uses
+them. For Antigravity, remove the dedicated rule file
+`~/.gemini/config/rules/richi.md` (or legacy `richi-project-memory.md` on
+unmigrated 1.2–1.4 profiles). For Cursor, remove the Richi `sessionStart`
+entry from `~/.cursor/hooks.json` and the dedicated
 `~/.cursor/richi/session_start.py` and `~/.cursor/rules/richi.mdc` (or legacy
 `richi-project-memory.mdc`) files. For Codex or Claude Code, remove only the `richi:project-memory` block
 from the reported global instruction file. For Claude Code also remove the Richi
@@ -238,8 +247,11 @@ the integration never requires deleting the whole AGENTS.md file.
 
 If Richi is already installed, start with `richi agents --status` in a terminal.
 This read-only command lists the clients this package supports, whether it
-detected each client and whether it is configured. Run `richi agents` to open
-the interactive menu. Connect each client you want to use.
+detected each client and which checkpoint mode each connection uses. Run
+`richi agents` to open the interactive menu. Select a connected agent to
+change its mode or turn off checkpoint hooks. New connections default to
+`remind`. To select another mode from the start, use
+[setup with an explicit mode](#checkpoint-hooks).
 
 On Richi 1.0.1, use `richi setup --yes` to connect Codex and `richi setup --status`
 to inspect it. That launcher predates the agents menu and the `--agent` option.
@@ -337,6 +349,75 @@ Richi checks that each configured agent has a compatible adapter in the selected
 release before activation. This applies to Cursor and Antigravity when rolling back to a package
 that predates their adapters. Launcher changes require installing a new package,
 even with dev mode on.
+
+<a id="checkpoint-hooks"></a>
+## Checkpoint reminders in ordinary chats
+
+[Compare modes and follow a handoff from Claude Code to Codex](CHECKPOINT_HOOKS.md) before choosing a setting.
+
+Check that `richi setup --help` lists `--checkpoint-hooks`. The installed
+launcher supplies this option, even in dev mode. On first connection, setup
+enables `remind` for the selected agent unless you choose another mode.
+When setup asks for confirmation, you can type `once`, `off` or `remind`
+instead of `y`. Review the revised plan and confirm it with `y`.
+Running setup again without the option preserves the current mode, including
+`off`. Agents connected before this feature stay on `off` until you enable
+hooks for them.
+
+| Mode | What happens |
+| --- | --- |
+| `remind` | Richi can prompt the agent to check a result during the turn. It never requests another turn. |
+| `once` | If a result still needs review at a normal stop, Richi can request one extra review. This can cost another model call. |
+| `off` | Setup skips checkpoint hooks on first connection or removes the managed checkpoint hooks for this agent. Other hooks stay in place. |
+
+For a connected agent, open the map with `richi map`. Go to **Settings → Checkpoint hooks**
+(**Настройки → Хуки чекпоинтов**). Expand the agent’s row. Select **Хуки выключены**
+(`off`), **Только подсказка агенту** (`remind`) or **Подсказка и проверка в конце**
+(`once`) and save. If you collapse a row before saving, it shows the current
+mode and an unsaved change indicator.
+The choice applies across your workspaces. A read-only tab shows the saved
+modes. Reopen the map from the terminal to edit. If another tab or the CLI
+changed a mode, the map asks you to review the latest choice before saving.
+Changing a mode leaves the agent's other settings intact.
+
+Choose a mode when connecting the agent or change it later with the same
+option. This example previews reminders for Codex, applies them and checks
+the installed mode. Substitute `claude`, `cursor` or `antigravity` as needed.
+
+```sh
+richi setup --agent codex --checkpoint-hooks remind --dry-run
+richi setup --agent codex --checkpoint-hooks remind --yes
+richi setup --agent codex --status
+```
+
+For a connected agent, the `checkpoint_hooks` field in the `--status` output
+shows `remind`, `once` or `off`.
+
+To allow a final review, use `richi setup --agent codex --checkpoint-hooks once --yes`.
+To connect without checkpoint hooks or disable them later, use
+`richi setup --agent codex --checkpoint-hooks off --yes`. A brief reminder
+for an active assignment remains in project rules. Set
+`RICHI_CHECKPOINT_HOOKS=off` in the client's environment to silence both
+the hooks and the rules hint.
+
+Check the paths in the preview. With hooks enabled, setup installs a small
+Python script in the agent profile and updates Claude's `settings.json` or
+the other clients' `hooks.json`. Backups use the usual setup directory.
+An edited registration or script stops the change. Review those edits
+before retrying. If Codex and Claude share a profile directory, each keeps
+its own script. Codex, Cursor and Antigravity use different formats for
+`hooks.json`. Use separate files or enable checkpoint hooks for just one
+agent per file. In Codex, review the commands and approve them in `/hooks`
+or Settings → Hooks. Start a new chat to pick up the changes.
+
+Before uninstalling Richi or rolling back to a launcher without this option,
+disable checkpoint hooks for each connected agent. After upgrading, repeat
+setup with the chosen mode to refresh the script and its event list.
+
+Check the event support in your version of [Codex](https://learn.chatgpt.com/docs/hooks), [Claude Code](https://code.claude.com/docs/en/hooks),
+[Cursor](https://cursor.com/docs/agent/hooks) or [Antigravity](https://antigravity.google/docs/hooks/).
+See [checkpoint events and limits](../skills/richi/references/CHECKPOINTS.md)
+for custom clients, privacy and handling missed events.
 
 ## Adding another agent to Richi
 

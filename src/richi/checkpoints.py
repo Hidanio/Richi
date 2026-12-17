@@ -1819,6 +1819,10 @@ def write_report(output_path, payload, settings=None):
 
 
 def run(conn, args, checked_project, items, settings, api, *, defer_post=False):
+    if args.action == "hook":
+        from .checkpoint_data import hooks
+        return hooks.run(conn, checked_project, args, items, settings.workspace,
+                         open_journal=open_journal, skip_reason=skip_reason)
     project = args.project if args.project is not None else checked_project
     if not project:
         raise api.usage("Supply --project or global --project-path", "richi help checkpoint " + args.action)

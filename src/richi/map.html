@@ -94,6 +94,7 @@
         <nav class="settings-sections" aria-label="Разделы настроек">
           <a id="indexes-link" href="#settings" aria-current="page">Индексы поиска</a>
           <a id="writing-link" href="#settings/writing">Технические тексты</a>
+          <a id="hooks-link" href="#settings/hooks">Хуки чекпоинтов</a>
           <div class="settings-maintenance" role="group" aria-labelledby="maintenance-label">
             <strong id="maintenance-label">Обслуживание</strong>
             <a id="punisher-link" href="#settings/punisher">Память и свежесть</a>
@@ -150,6 +151,15 @@
           <p id="writing-status" class="index-feedback" role="status"></p>
           <button type="button" id="writing-retry" hidden>Повторить загрузку</button>
         </form>
+        <section id="hooks-section" class="tools-panel" aria-labelledby="hooks-heading" hidden>
+          <h3 id="hooks-heading" tabindex="-1">Хуки чекпоинтов</h3>
+          <p class="index-detail">Раскройте строку агента, чтобы выбрать режим для всех рабочих пространств. Агент сам решает, что записать в чекпоинт.</p>
+          <p id="hooks-access" class="index-detail" hidden>Только чтение. Чтобы менять режимы, откройте карту из терминала. <code id="hooks-map-command">richi map</code></p>
+          <p id="hooks-status" class="index-feedback" role="status"></p>
+          <button type="button" id="hooks-retry" hidden>Повторить загрузку</button>
+          <div id="hooks-list"></div>
+          <p id="hooks-guide" class="index-detail" hidden>Чтобы отключить и хуки, и подсказки в правилах, задайте <code>RICHI_CHECKPOINT_HOOKS=off</code> в окружении агента.</p>
+        </section>
         <section id="punisher-section" aria-labelledby="punisher-heading" hidden>
           <div class="disk-top">
             <h3 id="punisher-heading" tabindex="-1" class="fresh-heading"><img class="fresh-icon" src="/notification-punisher.webp" width="26" height="26" alt="">Память и свежесть</h3>
@@ -457,6 +467,7 @@
 <script defer src="/assets/scenario_tasks.js"></script>
 <script defer src="/assets/scenario_run_window.js"></script>
 <script defer src="/assets/freshness.js"></script>
+<script defer src="/assets/hook_settings.js"></script>
 <script defer src="/assets/boot.js"></script>
 </body>
 </html>

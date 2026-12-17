@@ -1346,6 +1346,9 @@ def _run_store(args, cli, settings, held_guards):
                                          project_path=project_path)
         writing = getattr(args, "action", None) in {"put", "upsert"}
         items = payload(args.json) if writing else None
+        if args.command == "checkpoint" and args.action == "hook":
+            from .checkpoint_data import hooks
+            items = hooks.read_event(args)
         # Like a payload, a rule or scenario change is read before the store is locked: it may wait for stdin.
         rule_request = rules.read_request(args, sys.modules[__name__]) if writing_rules else None
         scenario_request = scenario_commands.read_request(args, sys.modules[__name__]) if args.command == "scenario" else None

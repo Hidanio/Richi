@@ -6,8 +6,13 @@ English | [Русский](CLI.ru.md)
 Use `richi agents --status` to see which local clients Richi detects and which
 are connected. Setup defaults to Codex. Select Claude Code, Cursor or
 Antigravity with `--agent claude`, `--agent cursor` or `--agent antigravity`.
-Setup applies to the installation and runs before workspace selection. See the
-[setup guide](SETUP.md).
+Setup applies to the installation and runs before workspace selection.
+New connections use [checkpoint reminders](SETUP.md#checkpoint-hooks)
+in `remind` mode. Set `--checkpoint-hooks once` for an extra review at stop
+or `--checkpoint-hooks off` to skip or remove the hooks. Omitting the option
+on a connected agent keeps its current mode. For Codex, check the
+`checkpoint_hooks` field in `richi setup --agent codex --status`.
+See [how to check whether a previous decision still applies](CHECKPOINT_HOOKS.md#check).
 
 Use `richi config show` to inspect the selected settings and runtime. In a
 regular terminal, put database and configuration options before the subcommand:

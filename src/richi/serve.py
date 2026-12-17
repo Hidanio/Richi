@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, urlsplit
 from richi_launcher.config import resolve_settings, ConfigError
 from richi_launcher.runtime import (LAUNCHER_ROOT, bootstrap_command, current_runtime,
                                     resolve_runtime, runtime_command, lease_fds)
+from .checkpoint_data import map_settings as hook_settings
 from .sanitizer import ScanProgress
 from .map_preflight import check_database, preflight
 from .memory import Parser, MemoryError, SUPPORTED_VERSIONS
@@ -59,7 +60,7 @@ MAP_ASSETS = {
     **dict.fromkeys(("markdown.css", "scenario_run_window.css"), "text/css; charset=utf-8"),
     **dict.fromkeys(("markdown.js", "core.js", "onboarding.js", "rules.js", "scenarios.js",
                      "scenario_blocks.js", "scenario_tasks.js", "scenario_run_window.js",
-                     "freshness.js", "boot.js"), "application/javascript; charset=utf-8"),
+                     "freshness.js", "hook_settings.js", "boot.js"), "application/javascript; charset=utf-8"),
 }
 API_VERSION = 4
 # The richi_launcher.maps protocol this runtime speaks (maps.API_VERSION).
@@ -1171,6 +1172,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "Git navigation is unavailable", "code": "git_unavailable"})
                 finally:
                     git_lock.release()
+            if url.path == "/api/checkpoint-hooks" and not url.query:
+                return hook_settings.handle(self, agents_read_lock)
             if url.path == "/api/writing-skill" and not url.query:
                 return self.writing_preference()
             if url.path == "/api/rules" and not url.query:
@@ -1302,7 +1305,7 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             path = urlsplit(self.path)
             if path.path not in ({"/api/session", "/api/notifications/read", "/api/rules", "/api/agents",
                                  "/api/scenarios", "/api/scenarios/inline", "/api/scenarios/feedback", "/api/scenario-feedback",
-                                 "/api/search-indexes/build", "/api/tracker", "/api/writing-skill",
+                                 "/api/search-indexes/build", "/api/tracker", "/api/writing-skill", "/api/checkpoint-hooks",
                                  "/api/freshness/check", "/api/freshness/action", "/api/freshness/policy", "/api/freshness/handoff",
                                  "/api/sanitizer/configure", "/api/sanitizer/check",
                                  "/api/sanitizer/prepare-delete", "/api/sanitizer/delete", "/api/sanitizer/trash"} | serve_artifacts.POST_PATHS) or path.query:
@@ -1361,6 +1364,8 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                 return serve_artifacts.handle_post(self, path.path, body, settings=settings, database=database, workspace=workspace,
                                                    locks=storage_locks, store_key=punisher_store_key, api=memory)
 
+            if path.path == "/api/checkpoint-hooks":
+                return hook_settings.handle(self, agents_lock, body)
             if path.path == "/api/writing-skill":
                 return self.writing_preference(body)
             if path.path == "/api/tracker":

@@ -210,6 +210,8 @@ agent chats:
   RICHI_CHAT_ID     stable chat identity for workspace binding; Claude Code
                     setup provides it through its SessionStart hook, and
                     CLAUDECODE=1 marks its shells
+  RICHI_CHECKPOINT_HOOKS
+                    set to off to silence checkpoint hooks and rules hints
   CODEX_THREAD_ID   chat identity supplied by Codex
   ANTIGRAVITY_CONVERSATION_ID
                     chat identity supplied by Antigravity (used as
@@ -529,6 +531,18 @@ DETAILS = {
                   ("Check an earlier trial", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50"),
                   ("Inspect interrupted work", "richi checkpoint resume task:EXAMPLE-17 --project demo")),
         see=("brief", "entry get", "tracker history", "cleanup report"), guide="CHECKPOINTS.md"),
+    "checkpoint hook": dict(about="""
+        Ordinary chat integrations pass one normalized event on stdin, with
+        global --chat and --project-path. Use --event for a single manual
+        signal. The default mode only reminds. In once mode a pending outcome
+        can request one final review at stop. The response never records a
+        decision or starts a task. A private, temporary cache suppresses repeats.
+        --covered checks an existing point, and --skip acknowledges an outcome
+        without retaining the explanation. Neither bypasses a scenario or
+        experiment requirement. Set RICHI_CHECKPOINT_HOOKS=off to opt out.""",
+        examples=(("Restore an active assignment", "richi --project-path . checkpoint hook --agent codex --event resume"),
+                  ("An outcome changed nothing", 'richi --project-path . checkpoint hook --agent codex --skip "No new evidence"')),
+        see=("checkpoint list", "checkpoint put", "setup")),
     "checkpoint list": dict(about="""
         Read items for the exact task in one project. Use --history to trace
         changes. If has_more is true, pass next_offset to --offset. Check the

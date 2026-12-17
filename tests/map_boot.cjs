@@ -14,6 +14,8 @@ function element(tag = 'div') {
     cloneNode() {return Object.assign(element(this.tag), {className:this.className});},
     addEventListener(name, fn) {this.events[name] = fn;},
     setAttribute(key, value) {this.attrs[key] = value;},
+    removeAttribute(key) {delete this.attrs[key];},
+    contains(child) {return descendants(this).includes(child);},
     append(...items) {
       for (const item of items) {
         if (typeof item === 'object') {
@@ -270,5 +272,117 @@ function checkMarkdownCards() {
   const sample = vm.runInContext("renderScenarioCard(entry)", context);
   assert.ok(descendants(sample).some(node => node.tag === 'code' && node.textContent === '[cmd](ra:sample)'));
 }
-checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).then(checkMarkdownCards)
+async function checkHookSettings() {
+  const section = document.getElementById('hooks-list');
+  const status = document.getElementById('hooks-status');
+  const find = (root, tag) => descendants(root).find(node => node.tag === tag);
+  const option = (index, value) => descendants(section.children[index])
+    .find(node => node.tag === 'input' && node.value === value);
+  const select = (index, value) => {
+    const input = option(index, value);
+    input.checked = true;
+    input.events.change();
+  };
+  const submit = index => find(section.children[index], 'form').events.submit({preventDefault() {}});
+  const pending = index => descendants(section.children[index]).find(node=>node.className==='hook-pending');
+  section.querySelector = selector => {
+    assert.equal(selector,'.hook-row[open]');
+    return section.children.find(row=>row.open);
+  };
+  const payload = {
+    editing:false,
+    agents:[{agent:'claude',name:'Claude Code',status:'configured',mode:'remind'},
+            {agent:'codex',name:'Codex',status:'configured',mode:'off'},
+            {agent:'cursor',name:'Cursor',status:'not_configured',mode:null}]
+  };
+  const changes = [];
+  let refuse = false;
+  context.fetch = async (url, opts) => {
+    assert.equal(url, '/api/checkpoint-hooks');
+    if(opts.method === 'POST'){
+      const change = JSON.parse(opts.body);
+      changes.push(change);
+      if(refuse)return {ok:false,status:409,json:async()=>({code:'stale'})};
+      payload.agents.find(item=>item.agent===change.agent).mode=change.mode;
+    }
+    return {ok:true, json:async()=>JSON.parse(JSON.stringify(payload))};
+  };
+  context.location.hash = '#settings/hooks';
+  const refresh = () => vm.runInContext('loadHookSettings()', context);
+  assert.equal(vm.runInContext('settingsSection()', context), 'hooks');
+  await refresh();
+  for(const row of section.children){
+    assert.equal(row.tag,'details');
+    assert.equal(row.open,false);
+    assert.equal(row.attrs.name,'checkpoint-agents');
+    assert.equal(row.firstElementChild.tag,'summary');
+  }
+  assert.ok(find(section, 'fieldset').disabled);
+  assert.ok(!find(section, 'button'));
+  assert.ok(!find(section.children[2], 'form'));
+  assert.match(section.children[2].textContent,/richi setup --agent cursor/);
+  vm.runInContext("storeRuleSecret('synthetic-key')", context);
+  payload.editing = true;
+  await refresh();
+  select(1, 'remind');
+  assert.equal(pending(1).hidden,false);
+  section.children[0].open=true;
+  select(0, 'once');
+  assert.match(option(0,'remind').parent.textContent,/Дополнительного вызова модели нет/);
+  assert.match(option(0,'once').parent.textContent,/платный вызов модели.*10 минут.*чата.*рабочем пространстве/);
+  assert.match(find(section.children[0],'summary').textContent,/Только подсказка агенту/);
+  assert.equal(changes.length, 0);
+  submit(0);
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(changes,[{agent:'claude',mode:'once',expected:'remind'}]);
+  assert.match(status.textContent,/сохранён/);
+  assert.equal(option(1,'remind').checked,true);
+  assert.equal(section.children[0].open,true);
+  assert.equal(section.children[1].open,false);
+  assert.equal(pending(0).hidden,true);
+  assert.equal(pending(1).hidden,false);
+  assert.match(find(section.children[0],'summary').textContent,/Подсказка и проверка в конце/);
+  select(0,'off');
+  assert.equal(status.textContent,'');
+  assert.equal(pending(0).hidden,false);
+  select(0,'once');
+  assert.equal(pending(0).hidden,true);
+  section.children[0].open=false;
+  section.children[1].open=true;
+  refuse = true;
+  payload.agents[1].mode = 'once';
+  submit(1);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(status.textContent,/другом окне/);
+  assert.equal(option(1,'once').checked,true);
+  assert.equal(section.children[1].open,true);
+  assert.equal(pending(1).hidden,true);
+  assert.equal(changes.length,2);
+  const fetchSettings = context.fetch;
+  select(0, 'off');
+  context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'busy'})});
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(status.textContent.match(/другая настройка/g).length,1);
+  context.fetch = fetchSettings;
+  await document.getElementById('hooks-retry').events.click();
+  assert.ok(option(0,'off').checked);
+  assert.equal(find(section.children[0],'button').disabled,false);
+  context.fetch = async (url, opts) => opts.method==='POST'
+    ? {ok:false,status:409,json:async()=>({code:'conflict'})} : fetchSettings(url,opts);
+  submit(0);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(status.textContent,/richi setup --agent claude --checkpoint-hooks off --dry-run/);
+  payload.agents.forEach(item=>{item.status='recovery_required';item.mode=null;});
+  await refresh();
+  assert.match(status.textContent,/richi status/);
+  assert.equal(section.children.length,0);
+  assert.equal(document.getElementById('hooks-retry').hidden,false);
+  context.fetch = async () => ({ok:false,status:503,json:async()=>({code:'unsupported'})});
+  await refresh();
+  assert.equal(section.children.length,0);
+  assert.match(status.textContent,/Обновите/);
+}
+checkUnpack().then(checkBlockSelection).then(checkTaskDecisionPreview).then(checkMarkdownCards).then(checkHookSettings)
   .catch(err => {console.error(err); process.exitCode = 1;});

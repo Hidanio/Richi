@@ -97,14 +97,16 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         self.assertLessEqual(len(self.rule.read_bytes()), antigravity_setup.INSTRUCTION_LIMIT)
         self.assertTrue(self.skill.is_symlink())
         self.assertTrue((self.skill / "SKILL.md").is_file())
-        stored = {p: p.read_bytes() for p in (self.rule, self.root / agent_setup.MANIFEST)}
+        stored = {p: p.read_bytes() for p in (self.rule, self.root / agent_setup.MANIFEST,
+                                               self.profile / "hooks.json", self.profile / "richi/antigravity/checkpoint_bridge.py")}
         self.connect()
         for path, data in stored.items():
             self.assertEqual(path.read_bytes(), data, str(path))
         status = agent_setup.command(["--agent", "antigravity", "--status"])
         self.assertEqual((status["status"], status["changes"]), ("configured", []))
         discovered = agent_setup.agents_command(["--status"])["agents"]
-        self.assertIn({"agent": "antigravity", "detected": True, "status": "configured"}, discovered)
+        self.assertIn({"agent": "antigravity", "detected": True, "status": "configured",
+                       "checkpoint_hooks": "remind"}, discovered)
         self.assertFalse((self.home / ".codex").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertFalse((self.home / ".cursor").exists())
@@ -138,6 +140,9 @@ class AntigravitySetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCas
         with self.assertRaisesRegex(ConfigError, "24 KB"):
             antigravity_setup.instruction_file(b"x" * antigravity_setup.INSTRUCTION_LIMIT)
 
+        # Even with an edited instruction, the user can still disable hook delivery.
+        self.connect("--checkpoint-hooks", "off")
+        self.assertFalse((self.profile / "richi/antigravity/checkpoint_bridge.py").exists())
         # Competing richi skill inside an enabled Antigravity plugin blocks setup until reconciled.
         self.rule.unlink()
         self.skill.unlink()

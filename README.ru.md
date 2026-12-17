@@ -163,6 +163,10 @@ richi project scan ~/code --apply
 richi map
 ```
 
+Если релиз поддерживает [хуки контрольных точек](docs/SETUP.ru.md#checkpoint-hooks), при первом подключении включается режим подсказок `remind`. Он не запрашивает дополнительный вызов модели. Чтобы пропустить установку этих хуков, добавьте к команде установщика `--checkpoint-hooks off`. Чтобы отключить их позже для Claude Code, выполните `richi setup --agent claude --checkpoint-hooks off --yes`. В Codex перед началом работы проверьте команды в `/hooks` и подтвердите доверие.
+
+[Как передать задачу другому агенту и не повторить неудачный эксперимент](docs/CHECKPOINT_HOOKS.ru.md) — сравнение режимов и пример передачи от Claude Code к Codex.
+
 Откройте новый чат с агентом и попросите запустить встроенный сценарий **`onboarding`** (или откройте `/onboarding` из `richi map`), чтобы за 3 минуты пройти живое знакомство с EDOS на вашей базе. Дополнительных агентов (`codex`, `cursor`, `antigravity`) можно подключить через `richi agents` или повторным запуском установщика с `--agent <имя>`.
 
 <details>
@@ -214,6 +218,7 @@ richi project add ~/code/atlas-billing --id atlas-billing
 | Раздел | Документация |
 |---|---|
 | **Установка и CLI** | [Установка](docs/INSTALLATION.ru.md) · [Настройка агентов и офлайн-установка](docs/SETUP.ru.md) · [Справочник CLI](docs/CLI.ru.md) · [Рабочие области](docs/WORKSPACES.ru.md) · [Обновления](docs/UPDATES.ru.md) · [Миграция](docs/MIGRATION.ru.md) |
+| **Чекпоинты задачи** | [Выбор режима хуков и передача задачи](docs/CHECKPOINT_HOOKS.ru.md) · [Команды для работы с чекпоинтами](skills/richi/references/CHECKPOINTS.ru.md) |
 | **Сценарии и Хранилище** | [Сценарии и визуальные DAG](docs/SCENARIOS.ru.md) · [Хранилище артефактов и SQLite](docs/STORAGE.ru.md) · [Каталог инструментов](docs/TOOLS.ru.md) · [Скилл агента (`SKILL.ru.md`)](skills/richi/SKILL.ru.md) |
 | **Бенчмарки и оценки** | [Семантический поиск](docs/SEMANTIC_RECALL_EVAL.ru.md) · [Компактный вывод](docs/COMPACT_OUTPUT.ru.md) · [Оценка сценариев агента](docs/AGENT_WORKFLOW_EVAL.ru.md) · [Поиск и рост хранилища](docs/RETRIEVAL_STORAGE_EVAL.ru.md) · [Запуск CLI](docs/CLI_STARTUP.ru.md) |
 | **Разработка** | [Тестирование](docs/TESTING.ru.md) · [Релизы](docs/RELEASING.ru.md) · [Методика оценок](evals/README.ru.md) |

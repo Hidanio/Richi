@@ -1161,6 +1161,9 @@ def setup_parser():
     mode.add_argument("--status", action="store_true", help="Inspect the installed integration without writing")
     parser.add_argument("--agent", choices=tuple(agent_adapters.AGENTS), default="codex",
                         help="Agent to connect (default: %(default)s)")
+    parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
+                        help="Use remind for hints (new connections), once for up to one extra review, "
+                             "or off to disable. Omit to keep the current mode.")
     parser.add_argument("--replace-skill", action="store_true", help="Back up an existing skill outside skill discovery before replacing its directory or link")
     parser.add_argument("--no-path", action="store_true", help="Do not add PATH instructions to shell profiles on first setup")
     return document(parser, "Connect this installation to an AI agent.", """
@@ -1168,19 +1171,37 @@ def setup_parser():
         user, so every new chat of that agent can use Richi. Existing instructions
         are preserved and changed files are backed up. Without --yes an
         interactive terminal asks for confirmation; preview with --dry-run first.
-        Setup is installation-wide: workspace and storage options are rejected.""",
+        Setup is installation-wide: workspace and storage options are rejected.
+        First setup enables checkpoint reminders for supported agents. Repeat
+        setup keeps the current mode. Older connections without hooks stay off.
+        Use --status to check the mode. In Codex, review trust in /hooks.""",
                     examples=(("Preview, then apply for Codex", ("richi setup --dry-run", "richi setup --yes")),
                               ("Connect Claude Code", "richi setup --agent claude --yes"),
                               ("Connect Cursor", "richi setup --agent cursor --yes"),
                               ("Connect Antigravity", "richi setup --agent antigravity --yes"),
-                              ("Is the integration intact?", "richi setup --status --agent claude")),
+                              ("Is the integration intact?", "richi setup --status --agent claude"),
+                              ("Connect without checkpoint hooks", "richi setup --agent codex --checkpoint-hooks off --yes"),
+                              ("Allow a final review", "richi setup --agent claude --checkpoint-hooks once --dry-run")),
                     see=("agents", "start"), guide="docs/SETUP.md")
 
 
 def _setup_plan(ctx, args):
-    record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
+    from . import checkpoint_setup
+    current = _load(ctx, args.agent)
+    if args.status:
+        return checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
+                                     requested=args.checkpoint_hooks, status=True)
+    try:
+        record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
+    except ConfigError as exc:
+        # Keep removal available when ordinary setup cannot repair a user edit.
+        if not current or args.checkpoint_hooks != "off" or args.replace_skill:
+            raise
+        hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, [], files=files, requested="off")
+        return dict(hooks, agent_setup_problem=str(exc)), ops
+    hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, ops, files=files, requested=args.checkpoint_hooks)
     changed = [op["path"] for op in ops if op["before"] != op["after"]]
-    result = {"status": "planned", "agent": args.agent, "scope": "user",
+    result = {**hooks, "status": "planned", "agent": args.agent, "scope": "user",
               "changes": changed, "skill": record["skill"], "skill_link": _link_target(record),
               "skill_mode": _mode(record),
               "instructions": record["instructions"],
@@ -1188,6 +1209,8 @@ def _setup_plan(ctx, args):
               "skill_backups": [op["backup"] for op in ops if "backup" in op],
               "next_step": "Open a new " + agent_adapters.get(args.agent).LABEL + " chat and choose its workspace. Open a new terminal for PATH changes.",
               "path_configured": bool(record["profiles"])}
+    if args.agent == "codex" and hooks.get("checkpoint_hooks") in ("remind", "once"):
+        result["next_step"] = hooks["next_step"] + " " + result["next_step"]
     return result, ops
 
 
@@ -1197,11 +1220,15 @@ def _status(ctx, agent, record, pending):
     if record is None:
         return {"status": "not_configured"}
     # Replanning also detects shadowed/edited instructions and broken links.
+    from . import checkpoint_setup
     _, operations = plan(ctx, agent=agent, inspect_only=True)
+    hooks, operations = checkpoint_setup.plan(ctx, agent, record, operations, files=files, status=True)
     drift = [op["path"] for op in operations if op["before"] != op["after"]]
     result = dict(record, status="repair_required" if drift else "configured", changes=drift,
                   pending_recovery=False, skill_mode=_mode(record),
                   skill_link=_link_target(record))
+    if hooks:
+        result["checkpoint_hooks"] = hooks["checkpoint_hooks"]
     if record.get("dev_source"):
         try:
             dev_skill(record["dev_source"], Path(record["skill"]).name)
@@ -1212,12 +1239,12 @@ def _status(ctx, agent, record, pending):
 
 def _inspect(ctx, args):
     pending = (Path(ctx["root"]) / files.JOURNAL).exists()
-    if args.status or pending:
+    if pending or (args.status and not args.checkpoint_hooks):
         return _status(ctx, args.agent, _load(ctx, args.agent), pending)
     return _setup_plan(ctx, args)[0]
 
 
-def _preview(ctx, inspect, *args):
+def _preview(ctx, inspect, *args, blocking=True):
     """Read a complete setup transaction without creating lock files on first use."""
     import fcntl
     lock = Path(ctx["root"]) / "state.lock"
@@ -1233,11 +1260,102 @@ def _preview(ctx, inspect, *args):
             if not lock.exists():
                 return result
     with lock.open("rb") as stream:
-        fcntl.flock(stream, fcntl.LOCK_SH)
+        fcntl.flock(stream, fcntl.LOCK_SH | (0 if blocking else fcntl.LOCK_NB))
         return inspect(ctx, *args)
 
 
-def command(argv):
+class MapError(Exception):
+    """Stable map error without paths or profile content."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+def _map_hook_rows(ctx, records):
+    from . import checkpoint_setup
+    rows = []
+    for agent in checkpoint_setup.EVENTS:
+        status, mode = "not_configured", None
+        if records is None:
+            status = "recovery_required"
+        elif agent in records:
+            try:
+                hooks, _ = checkpoint_setup.plan(ctx, agent, records[agent], [], files=files, status=True)
+                mode = hooks["checkpoint_hooks"]
+                status = "configured" if hooks["status"] == "disabled" else hooks["status"]
+            except (OSError, ValueError, RecursionError):
+                status = "conflict"
+        rows.append({"agent": agent, "status": status, "mode": mode})
+    return rows
+
+
+def _map_hook_records(ctx):
+    from . import installation
+    if (Path(ctx["root"]) / files.JOURNAL).exists():
+        return None
+    state = installation._state(ctx)
+    current = state["current"]
+    if (os.environ.get(installation.bootstrap.GENERATION_ENV, current) != current
+            or state["generations"][current]["prefix"] != ctx["prefix"]):
+        raise MapError("unavailable")
+    return _records(ctx)
+
+
+def map_hook_status():
+    """Report just the installed hook modes, even if an unrelated setup file needs repair."""
+    from . import installation
+    try:
+        return _preview(installation._context(), lambda ctx: _map_hook_rows(ctx, _map_hook_records(ctx)),
+                        blocking=False)
+    except BlockingIOError as exc:
+        raise MapError("busy") from exc
+    except (OSError, ValueError, SyntaxError, RecursionError) as exc:
+        raise MapError("unavailable") from exc
+
+
+def map_hook_change(agent, mode, expected_mode):
+    """Change one connected profile under the same locks and journal as setup."""
+    from . import checkpoint_setup, installation
+    modes = ("off", "remind", "once")
+    if (not isinstance(agent, str) or agent not in checkpoint_setup.EVENTS
+            or mode not in modes or expected_mode not in modes):
+        raise MapError("invalid_request")
+    try:
+        ctx = installation._context()
+        root = Path(ctx["root"])
+        if not (root / MANIFEST).exists() and not (root / files.JOURNAL).exists():
+            raise MapError("not_configured")
+        with installation._locked(ctx, blocking=False), installation._locked(ctx, state=True, blocking=False):
+            records = _map_hook_records(ctx)
+            if records is None:
+                raise MapError("recovery_required")
+            if agent not in records:
+                raise MapError("not_configured")
+            installation._validate_layout(ctx)
+            _seed_capable(ctx)
+            current = records[agent]
+            try:
+                if mode != "off":
+                    # Validate session identity hooks, but never install or repair them from the map.
+                    adapter = agent_adapters.get(agent)
+                    profile, _, _ = adapter.paths(current)
+                    adapter.setup_operations(ctx, profile, current, False)
+                result, ops = checkpoint_setup.plan(ctx, agent, current, [], files=files, requested=mode)
+                if result["previous_checkpoint_hooks"] != expected_mode:
+                    raise MapError("stale")
+                if result["changes"]:
+                    files.finish(ctx, files.begin(ctx, ops))
+            except ConfigError as exc:
+                raise MapError("conflict") from exc
+            return _map_hook_rows(ctx, records)
+    except (installation._InstallationBusy, BlockingIOError) as exc:
+        raise MapError("busy") from exc
+    except (OSError, ValueError, SyntaxError, RecursionError) as exc:
+        raise MapError("unavailable") from exc
+
+
+def command(argv, *, from_menu=False):
     from . import installation
     args = setup_parser().parse_args(argv)
     ctx = installation._context()
@@ -1248,28 +1366,48 @@ def command(argv):
         result = _preview(ctx, _inspect, args)
     if not args.yes and result.get("pending_recovery"):
         raise ConfigError("A setup transaction was interrupted; rerun setup to recover it")
-    if not args.yes and result["changes"]:
+    if not args.yes and (result["changes"] or (from_menu and "checkpoint_hooks" in result)):
         try:
             with open("/dev/tty", "r+") as terminal:
                 # The plan is shown to someone who can answer; without a
                 # terminal stderr holds only the error object.
                 print(json.dumps(result, indent=2), file=sys.stderr)
-                terminal.write("Connect Richi to " + args.agent + " for this user? [y/N] ")
+                question = ("Connect Richi to " + args.agent + " for this user? [y/N] "
+                            if result["changes"] else "Keep the current setup? [y/N] ")
+                choose = "checkpoint_hooks" in result and args.checkpoint_hooks is None
+                if choose:
+                    terminal.write("Checkpoint hooks: " + result["checkpoint_hooks"] +
+                                   ". Type remind, once (extra model call) or off to select another mode.\n")
+                terminal.write(question)
                 terminal.flush()
-                accepted = terminal.readline().strip().lower() in {"y", "yes"}
+                answer = terminal.readline().strip().lower()
+                if choose and answer in ("remind", "once", "off"):
+                    args.checkpoint_hooks = answer
+                    result = _preview(ctx, _inspect, args)
+                    if result.get("pending_recovery"):
+                        raise ConfigError("A setup transaction was interrupted; rerun setup to recover it")
+                    print(json.dumps(result, indent=2), file=sys.stderr)
+                    terminal.write("Apply this revised plan? [y/N] ")
+                    terminal.flush()
+                    answer = terminal.readline().strip().lower()
+                accepted = answer in {"y", "yes"}
         except OSError:
             from .cli import usage
             raise usage("Setup needs a terminal or explicit --yes; use --dry-run to inspect the plan.",
                         "richi help setup")
         if not accepted:
             return dict(result, status="cancelled")
+    confirmed = None if args.yes else result
     with installation._locked(ctx), installation._locked(ctx, state=True):
         files.recover(ctx)
         result, ops = _setup_plan(ctx, args)
+        if confirmed is not None and (confirmed.get("checkpoint_hooks"), confirmed["changes"]) != (
+                result.get("checkpoint_hooks"), result["changes"]):
+            raise ConfigError("Setup plan changed during confirmation; inspect it again")
         if result["changes"]:
             transaction = files.begin(ctx, ops)
             files.finish(ctx, transaction)
-    return dict(result, status="configured")
+    return dict(result, status="repair_required" if "agent_setup_problem" in result else "configured")
 
 
 def agents_parser():
@@ -1293,7 +1431,10 @@ def _agents(ctx):
     for name in agent_adapters.AGENTS:
         item = {"agent": name, "detected": agent_adapters.get(name).detected()}
         try:
-            item["status"] = _status(ctx, name, records.get(name), pending)["status"]
+            state = _status(ctx, name, records.get(name), pending)
+            item["status"] = state["status"]
+            if "checkpoint_hooks" in state:
+                item["checkpoint_hooks"] = state["checkpoint_hooks"]
         except ConfigError as exc:
             item.update(status="conflict", error=str(exc))
         items.append(item)
@@ -1319,7 +1460,9 @@ def agents_command(argv):
         try:
             with open("/dev/tty", "r+") as terminal:
                 for index, item in enumerate(items, 1):
+                    mode = item.get("checkpoint_hooks")
                     terminal.write(str(index) + ". " + item["agent"] + ": " + item["status"] +
+                                   (" [checkpoints: " + mode + "]" if mode else "") +
                                    (" (found)" if item["detected"] else " (not detected)") + "\n")
                 terminal.write(str(len(items) + 1) + ". Check for new agents\n0. Cancel\nChoose: ")
                 terminal.flush()
@@ -1331,5 +1474,5 @@ def agents_command(argv):
         if choice == str(len(items) + 1):
             continue
         if choice in (str(index) for index in range(1, len(items) + 1)):
-            return command(["--agent", items[int(choice) - 1]["agent"]])
+            return command(["--agent", items[int(choice) - 1]["agent"]], from_menu=True)
         return {"status": "cancelled"}

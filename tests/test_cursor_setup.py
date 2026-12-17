@@ -64,7 +64,11 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         configuration = json.loads(self.settings.read_text())
         self.assertEqual(configuration["version"], 1)
         self.assertEqual(configuration["custom"], "kept")
-        self.assertEqual(configuration["hooks"]["stop"], stop)
+        personal, checkpoint = configuration["hooks"]["stop"]
+        self.assertEqual(personal, stop[0])
+        self.assertEqual(shlex.split(checkpoint["command"]),
+                         [str(self.prefix / "bin/python"), "-I", str(self.profile / "richi/cursor/checkpoint_bridge.py"),
+                          "--agent", "cursor", "--mode", "remind"])
         existing, installed = configuration["hooks"]["sessionStart"]
         self.assertEqual(existing, user_start)
         self.assertEqual(shlex.split(installed["command"]), [str(self.prefix / "bin/python"), "-I", str(self.script)])
@@ -82,7 +86,8 @@ class CursorSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         status = agent_setup.command(["--agent", "cursor", "--status"])
         self.assertEqual((status["status"], status["changes"]), ("configured", []))
         discovered = agent_setup.agents_command(["--status"])["agents"]
-        self.assertIn({"agent": "cursor", "detected": True, "status": "configured"}, discovered)
+        self.assertIn({"agent": "cursor", "detected": True, "status": "configured",
+                       "checkpoint_hooks": "remind"}, discovered)
         self.assertFalse((self.home / ".codex").exists())
         self.assertFalse((self.home / ".claude").exists())
         self.assertFalse(list(self.home.rglob("*.sqlite3")))

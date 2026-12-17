@@ -10,7 +10,7 @@ import tempfile
 import uuid
 
 from .config import ConfigError
-from . import releases, setup_files, agent_adapters
+from . import releases, setup_files, agent_adapters, checkpoint_setup
 
 MARKER = ".richi-first-install.json"
 
@@ -60,6 +60,29 @@ def _confirm(plan, yes):
         raise ConfigError("Noninteractive installation requires --yes. Use --dry-run to inspect paths") from exc
 
 
+def _connect(console, args, agent, hooks):
+    setup = [console, "setup", "--yes"]
+    if agent != "codex":
+        setup += ["--agent", agent]
+    if args.replace_skill:
+        setup.append("--replace-skill")
+    if args.no_path:
+        setup.append("--no-path")
+    if hooks:
+        # A pinned wheel or a previous installation can use an older launcher.
+        if "--checkpoint-hooks" not in _run([console, "setup", "--help"]):
+            raise ConfigError("The selected release does not support --checkpoint-hooks. "
+                              "Choose a release that lists this option in richi setup --help.")
+        setup += ["--checkpoint-hooks", hooks]
+    result = json.loads(_run(setup))
+    if result.get("agent_setup_problem"):
+        raise ConfigError("Checkpoint hooks disabled. Agent setup needs repair: " + result["agent_setup_problem"])
+    if hooks and result.get("checkpoint_hooks") != hooks:
+        raise ConfigError("Setup did not confirm --checkpoint-hooks " + hooks +
+                          ". Check richi setup --agent " + agent + " --status.")
+    return result
+
+
 def install(args):
     if bool(args.wheel) != bool(args.manifest) or (args.wheel and args.version):
         raise ConfigError("Use --wheel with --manifest, or --version for an official release")
@@ -79,7 +102,8 @@ def install(args):
     owner = _owner(prefix) if prefix.exists() else None
     agent = getattr(args, "agent", "codex")
     adapter = agent_adapters.get(agent)
-    _, instructions, skill = adapter.paths()
+    profile, instructions, skill = adapter.paths()
+    hooks = getattr(args, "checkpoint_hooks", None)
     setup_plan = {"prefix": str(prefix), "agent": agent, "scope": "user",
                   "runtime": "Fixed release; existing development settings are preserved",
                   "skills_directory": str(skill.parent),
@@ -87,6 +111,27 @@ def install(args):
                   "instructions": str(instructions),
                   "shell_path": not args.no_path, "replace_existing_skill": args.replace_skill,
                   "database": "Existing stores and chat bindings are preserved; choose a workspace in your first chat"}
+    if agent in checkpoint_setup.EVENTS:
+        # Preview must not fetch a release or invoke an existing installation.
+        detail = {
+            None: "Supported releases use remind for new connections and keep existing settings, including off.",
+            "remind": "Send checkpoint reminders without extending a turn.",
+            "once": "Allow one extra checkpoint review. This can cost another model call.",
+            "off": "Skip checkpoint hooks or remove this agent's managed checkpoint hooks.",
+        }
+        setup_plan.update(checkpoint_hooks=hooks or "auto", checkpoint_policy=detail[hooks],
+                          checkpoint_settings=str(profile / ("settings.json" if agent == "claude" else "hooks.json")))
+        if owner:
+            setup_plan["checkpoint_directory"] = str(profile / "richi")
+            setup_plan["checkpoint_path_selection"] = (
+                "Existing registrations keep their script paths. Preview exact changes with richi setup --agent "
+                + agent + (" --checkpoint-hooks " + hooks if hooks else "") + " --dry-run.")
+        elif hooks != "off":
+            setup_plan["checkpoint_script"] = str(checkpoint_setup.script_path(profile, agent))
+        if agent == "codex" and hooks != "off":
+            setup_plan["checkpoint_trust"] = "Review and approve enabled commands in Codex /hooks."
+    elif hooks:
+        raise ConfigError("Checkpoint hooks are unavailable for " + agent)
     if args.dry_run:
         return dict(setup_plan, status="planned")
     if not _confirm(setup_plan, args.yes):
@@ -102,13 +147,6 @@ def install(args):
         except BlockingIOError as exc:
             raise ConfigError("Another installer is running for this prefix; retry after it finishes") from exc
         owner = _owner(prefix) if prefix.exists() else None
-        setup_args = ["setup", "--yes"]
-        if getattr(args, "agent", "codex") != "codex":
-            setup_args += ["--agent", args.agent]
-        if args.replace_skill:
-            setup_args.append("--replace-skill")
-        if args.no_path:
-            setup_args.append("--no-path")
         if owner and owner["phase"] in {"installed", "configured"}:
             console = prefix / "bin/richi"
             if not args.wheel:
@@ -121,7 +159,7 @@ def install(args):
                 releases.verify_wheel(Path(args.wheel), manifest)
                 if owner.get("wheel_sha256") != manifest["wheel"]["sha256"]:
                     raise ConfigError("This prefix already holds a different wheel; use richi update apply or a new prefix")
-            result = json.loads(_run([console, *setup_args]))
+            result = _connect(console, args, agent, hooks)
             _write(prefix / MARKER, dict(owner, phase="configured"))
             return dict(result, prefix=str(prefix), status="configured")
         with tempfile.TemporaryDirectory(prefix="richi-install-") as temporary:
@@ -157,7 +195,7 @@ def install(args):
                   "import richi_bootstrap; assert richi_bootstrap.AGENT_SETUP_PROTOCOL == 1"])
             owner = dict(owner, phase="installed")
             _write(prefix / MARKER, owner)
-            result = json.loads(_run([prefix / "bin/richi", *setup_args]))
+            result = _connect(prefix / "bin/richi", args, agent, hooks)
             _write(prefix / MARKER, dict(owner, phase="configured"))
             return dict(result, prefix=str(prefix), version=manifest["version"], status="configured")
     finally:
@@ -172,6 +210,9 @@ def main(argv=None):
     parser.add_argument("--prefix", type=Path, help="Empty dedicated environment; default ~/.local/share/richi/venv")
     parser.add_argument("--version", help="Official stable X.Y.Z release; default latest")
     parser.add_argument("--agent", choices=tuple(agent_adapters.AGENTS), default="codex")
+    parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
+                        help="Set checkpoint reminders for this agent. On supported releases, new connections "
+                             "default to remind. Existing connections keep their mode. Once can add a model call.")
     parser.add_argument("--replace-skill", action="store_true")
     parser.add_argument("--no-path", action="store_true")
     parser.add_argument("--wheel", type=Path, help="Offline wheel; requires its release manifest")
