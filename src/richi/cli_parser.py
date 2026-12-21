@@ -386,7 +386,7 @@ def _add_recall(commands, limit):
                             help="Do not consult the semantic index even when it exists")
 
 
-def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, recall_only=False):
+def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False, recall_only=False):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
 
@@ -413,6 +413,9 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, reca
     cli.add_argument("-h", "--help", action="help", help="Show this help and exit")
     # Without a command the runtime prints a short overview instead of an error.
     commands = cli.add_subparsers(dest="command", parser_class=Tree)
+    if checkpoint_only:
+        add_checkpoint_commands(commands, bounded)
+        return cli
     if recall_only:
         _add_recall(commands, limit)
         return cli

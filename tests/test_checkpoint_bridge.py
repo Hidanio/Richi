@@ -34,9 +34,20 @@ class CheckpointBridgeTests(unittest.TestCase):
         env = patch.dict(os.environ, {}, clear=True)
         env.start()
         self.addCleanup(env.stop)
+        binding = patch.object(bridge, "_bound_workspace", return_value="demo")
+        self.binding = binding.start()
+        self.addCleanup(binding.stop)
         process = patch.object(bridge.subprocess, "run")
         self.cli = process.start()
         self.addCleanup(process.stop)
+
+    def test_rebinding_cannot_forward_a_reply_from_the_old_workspace(self):
+        self.binding.side_effect = ["first", "second"]
+        self.assertEqual(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})), {})
+        self.assertEqual(self.cli.call_args.kwargs["env"]["RICHI_WORKSPACE"], "first")
+        self.binding.side_effect = [None]
+        self.assertEqual(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})), {})
+        self.cli.assert_not_called()
 
     def invoke(self, agent, data, *, mode="remind", action="remind", in_rules=False):
         self.cli.reset_mock()
@@ -49,8 +60,8 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.cli.assert_called_once()
         data = json.loads(self.cli.call_args.kwargs["input"])
         self.assertEqual(data["event"], event)
-        self.assertLessEqual(set(data), {"event", "turn", "id", "continuing", "silent"})
-        for key in ("turn", "id"):
+        self.assertLessEqual(set(data), {"event", "turn", "id", "continuing", "silent", "child"})
+        for key in ("turn", "id", "child"):
             if key in data:
                 self.assertRegex(data[key], r"^[0-9a-f]{64}$")
         return data
@@ -79,7 +90,8 @@ class CheckpointBridgeTests(unittest.TestCase):
                     "--project-path", "/repo/sub dir", "--compact-json",
                     "checkpoint", "hook", "--agent", agent, "--mode", "remind"])
                 self.assertEqual(self.cli.call_args.kwargs["stderr"], subprocess.DEVNULL)
-                self.assertLess(self.cli.call_args.kwargs["timeout"], 3)
+                self.assertLessEqual(self.cli.call_args.kwargs["timeout"], 3.5)
+                self.assertGreater(self.cli.call_args.kwargs["timeout"], 2)
 
     def test_ambiguous_envelopes_and_subagents(self):
         for agent, data in (
@@ -125,6 +137,7 @@ class CheckpointBridgeTests(unittest.TestCase):
             self.signal("resume")
             self.assertEqual(self.invoke(agent, payload(agent, "Interrupt"), mode="once", action="continue"), {})
             self.signal("cancel")
+            self.assertLess(self.cli.call_args.kwargs["timeout"], 3)
 
     def test_only_technical_ids_cross_process_boundary(self):
         data = bash("python -m unittest test_secret_test", tool_response={"exit_code": 0, "stdout": "test_secret"},
@@ -140,6 +153,32 @@ class CheckpointBridgeTests(unittest.TestCase):
         data["tool_response"] = {"metadata": {"exit_code": 1}}
         self.invoke("codex", data)
         self.assertEqual(self.signal("failure")["turn"], first["turn"])
+
+    def test_codex_plain_check_output_is_a_result_without_a_verdict(self):
+        data = bash("/usr/bin/python3 -I -B -m unittest discover", turn_id="turn1")
+        for output in ("", '{"exit_code":1}', "Process exited with code 1\n",
+                       ".\nRan 1 test in 0.001s\n\nOK\n", "E\nERROR: test_secret\nFAILED (errors=1)\n"):
+            reply = self.invoke("codex", dict(data, tool_response=output))
+            self.assertEqual(reply["hookSpecificOutput"]["additionalContext"], "Hint")
+            signal = self.signal("result")
+            self.assertEqual(set(signal), {"event", "id", "turn"})
+            self.assertNotIn("test_secret", str(self.cli.call_args))
+
+    def test_only_completed_codex_checks_can_use_plain_output(self):
+        data = bash("pytest", turn_id="turn1", tool_response="1 passed")
+        for invalid in (
+            {"tool_response": None}, {"tool_response": {"interrupted": True, "exit_code": 0}},
+            {"tool_response": {"backgroundTaskId": "job", "exitCode": 0}},
+            {"turn_id": None}, {"tool_use_id": None}, {"backgroundTaskId": "job"}, {"interrupted": True},
+            {"tool_input": {"command": "git status"}}, {"tool_input": {"command": "pytest --collect-only"}},
+            {"tool_input": {"command": "richi checkpoint put TASK --json file"}},
+            {"tool_input": {"command": "pytest && echo done"}}, {"readOnly": True},
+        ):
+            with self.subTest(invalid=invalid):
+                self.ignored("codex", dict(data, **invalid))
+        self.ignored("claude", data)
+        with patch.dict(os.environ, CODEX_THREAD_ID="parent"):
+            self.ignored("codex", data)
 
     def test_classify_checks_conservatively(self):
         for cmd in ("pytest", "env TEST=1 python3 -m pytest", "python experiments/a/run.py", "cargo test",
@@ -168,6 +207,8 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.signal("ack")
         self.ignored("codex", bash(cmd, tool_response={"exit_code": 2}))
         self.ignored("codex", bash(cmd, tool_response={}))
+        for raw in ('{"exit_code":0}', "Process exited with code 0\n", "created"):
+            self.ignored("codex", bash(cmd, turn_id="turn1", tool_response=raw))
 
     def test_claude_failure_and_child_report_are_delivered_once(self):
         data = dict(bash("npm test"), hook_event_name="PostToolUseFailure")
@@ -187,13 +228,25 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.ignored("claude", dict(report, tool_response={"status": "async_launched"}))
 
     def test_codex_subagent_stop_reports_to_parent_only(self):
+        spawned = payload("codex", "PostToolUse", tool_name="spawn_agent", tool_use_id="tc1", turn_id="parent",
+                          tool_response=json.dumps({"agent_id": "a1", "nickname": "secret"}))
+        self.assertEqual(self.invoke("codex", spawned, mode="once"), {})
+        receipt = self.signal("spawn")
+        self.assertTrue(receipt["silent"])
+        self.assertNotIn("secret", str(self.cli.call_args.kwargs))
+        for invalid in ({"turn_id": None}, {"tool_use_id": None}, {"tool_response": "failed"},
+                        {"tool_response": '{"agent_id":"x","agent_id":"y"}'}, {"tool_name": "Bash"},
+                        {"tool_response": {"agent_id": "a1", "error": "failed"}}):
+            self.ignored("codex", dict(spawned, **invalid))
         stop = payload("codex", "SubagentStop", agent_id="a1", turn_id="t1", agent_type="reviewer",
                        stop_hook_active=False, agent_transcript_path="/repo/secret", last_assistant_message="secret")
         self.assertEqual(self.invoke("codex", stop, mode="once", action="continue"), {})
         child = self.signal("result")
         self.assertTrue(child["silent"])
+        self.assertEqual(child["child"], receipt["child"])
+        self.assertNotIn("turn", child)
         self.assertNotIn("secret", str(self.cli.call_args.kwargs))
-        self.invoke("codex", dict(stop, turn_id="t2"))
+        self.invoke("codex", dict(stop, turn_id="t2"), mode="once")
         self.assertNotEqual(child["id"], self.signal("result")["id"])
         self.ignored("codex", dict(stop, stop_hook_active=True))
         self.ignored("codex", dict(stop, agent_id=None))

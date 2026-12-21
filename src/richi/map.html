@@ -155,7 +155,10 @@
           <h3 id="hooks-heading" tabindex="-1">Хуки чекпоинтов</h3>
           <p class="index-detail">Раскройте строку агента, чтобы выбрать режим для всех рабочих пространств. Агент сам решает, что записать в чекпоинт.</p>
           <p id="hooks-access" class="index-detail" hidden>Только чтение. Чтобы менять режимы, откройте карту из терминала. <code id="hooks-map-command">richi map</code></p>
-          <p id="hooks-status" class="index-feedback" role="status"></p>
+          <div id="hooks-feedback" role="status" aria-atomic="true">
+            <div id="hooks-status"></div>
+            <div id="hooks-permissions"></div>
+          </div>
           <button type="button" id="hooks-retry" hidden>Повторить загрузку</button>
           <div id="hooks-list"></div>
           <p id="hooks-guide" class="index-detail" hidden>Чтобы отключить и хуки, и подсказки в правилах, задайте <code>RICHI_CHECKPOINT_HOOKS=off</code> в окружении агента.</p>

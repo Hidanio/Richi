@@ -452,12 +452,12 @@ def main(argv=None):
                     _refuse_global_use(chat_id)
             check_selectors(command, tail, selectors)
             _check_values(command, selectors)
-        if command == "agents":
-            from .agent_setup import agents_command
-            return _emit(agents_command(tail), compact_json=compact_json)
-        if command == "setup":
-            from .agent_setup import command as setup_command
-            return _emit(setup_command(tail), compact_json=compact_json)
+        if command in {"agents", "setup"}:
+            from . import agent_setup, checkpoint_setup
+            result = agent_setup.agents_command(tail) if command == "agents" else agent_setup.command(tail)
+            _emit(result, compact_json=compact_json)
+            checkpoint_setup.show_notice(result)
+            return 0
         if command == "update":
             # Installation is independent of workspaces. An optional review
             # runs afterwards through the public CLI with the same chat identity.

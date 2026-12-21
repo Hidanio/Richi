@@ -1036,16 +1036,17 @@ class _RecallParser(CommandParser):
         raise _FullParserRequired
 
 
-def parser(*, recall_only=False):
+def parser(*, checkpoint_only=False, recall_only=False):
     from .cli_parser import build_parser
     return build_parser(_RecallParser if recall_only else CommandParser, limit=limit, positive_int=positive_int,
-                        scan_depth=scan_depth, bounded=bounded, recall_only=recall_only)
+                        scan_depth=scan_depth, bounded=bounded, checkpoint_only=checkpoint_only,
+                        recall_only=recall_only)
 
 
 def _parse_cli(argv, selected_command):
+    argv = list(sys.argv[1:] if argv is None else argv)
     # The launcher supplies a hint. Only a complete, successful parse can select recall.
     if selected_command == "recall":
-        argv = list(sys.argv[1:] if argv is None else argv)
         cli = parser(recall_only=True)
         try:
             args, extras = cli.parse_known_args(argv)
@@ -1054,7 +1055,7 @@ def _parse_cli(argv, selected_command):
         else:
             if args.command == "recall" and not extras:
                 return cli, args
-    cli = parser()
+    cli = parser(checkpoint_only=_bridge_invocation(argv))
     return cli, cli.parse_args(argv)
 
 
@@ -1179,6 +1180,16 @@ def run(args, cli=None):
     )
     with lock_ctx as held_guards:
         artifact_workspace.check_pending(settings)
+        if (args.command == "checkpoint" and args.action == "hook"
+                and args.skip is None and args.covered is None):
+            # A callback has a short host deadline. Keep the same workspace,
+            # read transaction and project check, without loading write handlers.
+            from .checkpoint_data import hooks
+            event = hooks.read_event(args)
+            with closing(connect_workspace(settings.database, readonly=True)) as conn, transaction(conn, write=False):
+                backend(conn)
+                project = projects.ensure_project_context(conn, args.project_path)["id"] if args.project_path else None
+                return hooks.run(conn, project, args, event, settings.workspace, open_journal=None, skip_reason=None)
         return _run_store(args, cli, settings, held_guards)
 
 
@@ -1598,6 +1609,19 @@ def _run_store(args, cli, settings, held_guards):
         raise MemoryError("Unknown command")
     finally:
         conn.close()
+
+
+def _bridge_invocation(argv):
+    # Only the canonical, launcher-pinned invocation can skip the full command
+    # tree. Help and errors still use the regular parser.
+    prefix = argv[:-6]
+    return (len(prefix) in (5, 7) and prefix[::2] in (
+                ["--db", "--project-path", "--compact-json"],
+                ["--db", "--config", "--project-path", "--compact-json"])
+            and all(os.path.isabs(value) for value in prefix[1::2])
+            and argv[-6:-3] == ["checkpoint", "hook", "--agent"]
+            and re.fullmatch(r"[a-z][a-z0-9_-]*", argv[-3]) is not None
+            and argv[-2] == "--mode" and argv[-1] in ("once", "remind"))
 
 
 def main(argv=None, *, selected_command=None):

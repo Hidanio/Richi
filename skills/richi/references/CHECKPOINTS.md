@@ -13,67 +13,118 @@ before switching runtimes.
 
 ## Ordinary chat events
 
-Setup enables `remind` by default for a new Codex, Claude Code, Cursor or
-Antigravity connection. Running setup again preserves the current mode,
-including `off`, unless the user specifies `--checkpoint-hooks` with `remind`,
-`once` or `off` (see `richi help setup`). Existing connections without checkpoint
-hooks stay on `off`. In Codex the user must approve the hooks before use.
+A reminder asks you to review a result. It never saves a checkpoint. Respect
+read-only requests even if the client sends an event. Never rerun a trial to
+trigger a reminder. If the hook stays quiet, still record important decisions
+and failed attempts when authorized.
 
-Use a bound chat in one registered project. With a single active assignment,
-read `checkpoint_reminder` in project rules and check the suggested journal
-before retrying work. A running scenario, several assignments or an uncertain
-claim suppress the hook. Without a task, leave a brief handoff in the reply
-when useful. Never invent a task, save a transcript or repeat an experiment
-to satisfy a hook.
+### Respond to a reminder
 
-A direct test or benchmark such as `pytest` or `go test` with a known outcome,
-or a supported subagent completion, can trigger a review. Routine file edits,
-unknown command formats and background commands without a result can pass
-silently. Cursor may defer hints until a tool event. Antigravity can deliver
-them before the next invocation. Follow the normal checkpoint procedure even
-if the client misses an event. A human read-only request always wins. The
-bridge cannot infer it from prose.
+Use the [bound chat and checked project path](WORKSPACES.md) on every call,
+including commands in hints. In Cursor always insert the exact
+`--chat cursor:<id>` from this conversation's `sessionStart` after `richi`.
+Wait for that ID if it is missing. For other clients see the table below.
+
+1. With one confirmed assignment, check `checkpoint_reminder` in project
+   rules and read the journal with `checkpoint list` or `checkpoint resume`
+   before retrying work. A running scenario, several assignments or an
+   uncertain claim can suppress the hook.
+2. If the result changes the next step, save an authorized checkpoint on
+   the selected task. Without a task, leave a short handoff in your reply
+   when useful. Never invent a task or save the transcript.
+3. For an existing decision or an unchanged result, choose **one** of the
+   commands below. Replace `c1` with the current checkpoint ID for its
+   topic on the chat's single confirmed assignment. It must have
+   `needs_recheck: false`. A short `--skip` reason also works without a task.
+   Both dismiss the review. Task and scenario requirements still apply.
 
 ```sh
-richi --project-path . checkpoint hook --agent codex --event resume
-richi --project-path . checkpoint hook --agent codex --covered c1
-richi --project-path . checkpoint hook --agent codex --skip "No new evidence"
+richi --project-path . checkpoint hook --covered c1
+richi --project-path . checkpoint hook --skip "No new evidence"
 ```
 
-Use the first command to recover context. After a meaningful result, save an
-authorized checkpoint as usual. Alternatively cite a current point for this
-assignment with `--covered` or give a short reason with `--skip`. Both dismiss
-a pending review. Neither satisfies a mandatory scenario or task gate.
-`remind` never requests another turn. `once` can ask for one review on a normal
-stop with an outstanding result. Richi also limits this to once per ten minutes
+Richi detects the agent when the chat and environment identify it
+unambiguously. Otherwise add `--agent ID` after `checkpoint hook` using
+the current client's ID. A mismatched ID can reject a dismissal or silently
+drop an event. Never borrow another chat's ID.
+
+### Built-in clients
+
+| Client and agent ID | Chat identity | When a hint can arrive |
+| --- | --- | --- |
+| Claude Code · `claude` | `RICHI_CHAT_ID` or the exact `--chat claude:<id>` from the startup hook | A direct Bash test can trigger `PostToolUse` or `PostToolUseFailure`. At `SessionStart` Richi suppresses a duplicate hint already in project rules. |
+| Cursor · `cursor` | Explicit `--chat cursor:<id>` on every call | `beforeSubmitPrompt` and `preCompact` stay silent. A subsequent tool event can carry the reminder. |
+| Antigravity · `antigravity` | `ANTIGRAVITY_CONVERSATION_ID` or explicit `--chat antigravity:<id>` | A `run_command` result with an exit code or error can prompt a review at the next `PreInvocation`. Only the root conversation qualifies. |
+| Codex · `codex` | `CODEX_THREAD_ID` | A completed test can trigger a hint even with plain text output. Verify the outcome before saving. An inherited ID from another thread can suppress the event. |
+
+Direct checks such as `pytest` or `go test` can qualify. Routine edits,
+unrecognized commands and background jobs without a result can pass silently.
+When Cursor or Antigravity supplies project roots, the hook needs exactly one
+absolute root and a working directory within it.
+
+A supported subagent completion can prompt the parent. In Codex, Richi pairs
+the `spawn_agent` receipt and `SubagentStop` by a hash of the child ID while
+the parent turn is open. Codex clients 0.144.2 and 0.144.4 did not list
+`Interrupt` in our checks. After an interruption, check the journal manually.
+
+### Setup and delivery
+
+New connections default to `remind`. Setup preserves existing modes, including
+`off` for older connections without hooks, unless the user chooses
+`--checkpoint-hooks` (see `richi help setup`). After a launcher upgrade,
+refresh each affected handler in Settings or repeat setup for that agent
+when requested. Relay permission instructions from `next_step`. Ask the user
+to check the commands in the client (in Codex, `/hooks` or Settings → Hooks)
+and start a new chat. A saved mode alone does not establish client approval.
+
+`remind` never requests another model call. In `once`, an outstanding result
+at a normal stop can trigger one extra review, at most once per ten minutes
 per workspace, agent and chat. Set `RICHI_CHECKPOINT_HOOKS=off` in the host
-environment to silence the bridge and the rules hint.
+environment to silence both the built-in handler and the rules hint.
+
+If the built-in handler times out before Richi verifies the chat context, it
+drops the event. Otherwise the next successful callback can recover up to
+8 signals from the last 10 minutes. The workspace binding, agent, project,
+path, mode, task assignment and journal revision must still match. A delayed
+`Stop` never triggers a paid follow-up. Check `checkpoint list` for the result.
 
 ### Other clients
 
-Register the agent with `richi skill-sources`. Supply its stable chat ID, a
-checked path and `--agent` to `checkpoint hook`. Without `--event`, send one JSON
-object on stdin. For example, a failed test can send this event.
+[Register the agent](AGENT_SKILLS.md#describe-another-agent) with
+`richi skill-sources` when requested. Registration alone installs no hooks.
+The adapter must send events and deliver the response. Replace the fictional
+`local-client` and `local-client:sample` below with the registered agent ID
+and this chat's stable, bound ID. Run from the checked project.
 
-```json
-{"event":"failure","id":"a42a8c0b513b0959154bbe8294dc5c2608c1ac6ae22a622b680dcb4b810594ea"}
+Send one normalized JSON object on stdin (up to 2,048 characters), then
+close stdin. This example sends a failed test result.
+
+```sh
+printf '%s\n' '{"event":"failure","id":"a42a8c0b513b0959154bbe8294dc5c2608c1ac6ae22a622b680dcb4b810594ea"}' | \
+  richi --chat local-client:sample --project-path . checkpoint hook --agent local-client --mode remind
 ```
 
-Send `start` or `resume`, then `prompt` for a new user turn, `result` or
-`failure` for evidence, `compact` for context loss and `stop` or `cancel` at
-the end. `ack` reports a successful checkpoint command. Richi checks the
-assigned journal for a new revision. For optional `id` and `turn`, use
-lowercase SHA-256 digests of technical IDs. Mark automatic continuations
-with `continuing: true`. Set `silent: true` to defer a hint to the next
-`tick`. Deliver `message` for `action: remind` as context. Honor
-`action: continue` only at normal stop in `--mode once`. Ignore `none`,
-errors and timeouts. Never send raw host payloads to the CLI.
+- Send `start` or `resume` when the chat opens, `prompt` for each user turn,
+  `result` or `failure` for evidence, `compact` for context loss and `stop`
+  or `cancel` at the end. Send `ack` after a successful `checkpoint put`.
+  Richi checks the assigned journal for a new revision.
+- For a single signal without JSON, use `--event`. Sending `--event resume`
+  changes temporary delivery state and can reset a pending review. Use
+  `checkpoint resume TASK` to read interrupted work.
+- Optional `id` and `turn` are lowercase SHA-256 digests of technical IDs.
+  Give each event its own ID, reuse it on retries and keep the turn ID
+  stable within a turn. Mark automatic continuations with `continuing: true`.
+  Use `silent: true` to defer delivery to a later event such as `tick`.
+- For `action: remind`, pass `message` to the model as context. If the user
+  allows a final review, pass `--mode once` throughout the turn and honor
+  `action: continue` only at a live normal stop. Pass `message` to the model
+  as the instruction for that single review. Ignore `none`, errors and timeouts.
+  To disable the integration, stop sending events.
 
-The bridge classifies events locally. Richi stores only digests and delivery
-state in a private `richi-checkpoint-hooks` directory under the user cache.
-It remembers up to 32 event IDs per chat and 512 chats, pruning entries
-older than 24 hours on the next event. It does not retain command lines,
-output, prompts or skip explanations. The hook cannot save checkpoints.
+Never send raw host payloads. Richi stores digests and delivery state in a
+private `richi-checkpoint-hooks` directory under the user cache. It retains
+up to 32 event IDs per chat and 512 chats, pruning entries older than 24 hours
+on the next event. It does not retain prompts, commands, output or skip reasons.
 
 ## Resume a task
 

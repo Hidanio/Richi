@@ -1274,6 +1274,20 @@ class RecallStartupTests(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertIsNone(call)
 
+    def test_checkpoint_bridge_keeps_its_own_short_parser(self):
+        bridge = ["--db", "/db", "--project-path", "/repo", "--compact-json",
+                  "checkpoint", "hook", "--agent", "codex", "--mode", "once"]
+        full = memory.parser()
+        for extra, hint in (([], None), ([], "recall"), (["--event", "result"], None)):
+            with self.subTest(extra=extra, hint=hint):
+                argv = bridge + extra
+                (code, _, stderr), call = self.invoke(iter(argv), selected_command=hint)
+                self.assertEqual((code, stderr), (0, ""))
+                args, cli = call.args
+                self.assertEqual(args, full.parse_args(argv))
+                expected = list(help_format.subcommands(full).choices) if extra else ["checkpoint"]
+                self.assertEqual(list(help_format.subcommands(cli).choices), expected)
+
     def test_stale_hint_cannot_choose_the_command(self):
         argv = ["entry", "get", "recall"]
         (code, _, stderr), call = self.invoke(argv, selected_command="recall")
