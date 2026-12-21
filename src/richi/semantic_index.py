@@ -28,18 +28,14 @@ a separate labelled tier and never adds them to lexical results.
 
 import array
 import hashlib
-from http.client import HTTPException
 import ipaddress
 import json
 import math
 import operator
 from pathlib import Path
 import re
-import socket
 import sys
 from urllib.parse import urlparse
-import urllib.error
-import urllib.request
 
 
 VERSION = "2"
@@ -157,16 +153,21 @@ def question_hash(template, model, title, text):
     return hashlib.sha256("\0".join((VERSION, "question", model, template, title, text)).encode("utf-8")).hexdigest()
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def local_request(endpoint, route, payload, timeout, *, maximum=None):
     """POST JSON directly to a validated loopback endpoint without redirects."""
+    # Lexical recall also uses this module for candidate cards.
+    from http.client import HTTPException
+    import socket
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     request = urllib.request.Request(endpoint + route, data=json.dumps(payload).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=timeout) as response:
             data = response.read(maximum + 1) if maximum is not None else response.read()

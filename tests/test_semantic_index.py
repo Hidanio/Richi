@@ -49,6 +49,11 @@ class FakeEmbeddings(BaseHTTPRequestHandler):
         elif self.path == "/v1/embeddings":
             payload = {"data": [{"index": i, "embedding": fake_vector(text)} for i, text in enumerate(body["input"])],
                        "model": body["model"]}
+        elif self.path == "/v1/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/v1/embeddings")
+            self.end_headers()
+            return
         else:
             self.send_error(404)
             return
@@ -59,6 +64,9 @@ class FakeEmbeddings(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def log_request(self, code="-", size="-"):
+        self.server.requests.append((self.command, self.path))
 
     def log_message(self, *args):
         pass
@@ -73,6 +81,7 @@ class SemanticIndexTests(unittest.TestCase):
     def setUp(self):
         fixtures.RecallTests.setUp(self)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeEmbeddings)
+        self.server.requests = []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -379,6 +388,12 @@ class SemanticIndexTests(unittest.TestCase):
         self.assertEqual([item["ref"] for item in value["results"]][:1], ["entry:fact:n2"])
         self.assertEqual(value["selection"]["semantic"]["status"], "unavailable")
         self.assertNotIn("candidates", value)
+
+    def test_local_request_does_not_follow_redirects(self):
+        with self.assertRaises(semantic_index.Unavailable) as error:
+            semantic_index.local_request(self.endpoint, "/redirect", {"model": "fake-embed", "input": ["test"]}, timeout=2)
+        self.assertEqual(self.server.requests, [("POST", "/v1/redirect")])
+        self.assertEqual(error.exception.__cause__.code, 302)
 
     def test_only_local_endpoints_and_explicit_model_changes(self):
         for endpoint in ("http://example.com/v1", "http://10.0.0.5:1234/v1", "ftp://127.0.0.1/v1"):

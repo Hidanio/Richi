@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import re
 
-from .. import artifact_objects, artifact_shortlinks, cleanup
+from .. import artifact_objects, artifact_shortlinks
 from ..errors import MemoryError
 
 
@@ -97,6 +97,7 @@ def _validate_point(conn, project, point, cid, store, api):
         if key in point:
             api.string(point[key], key)
     if "cleanup_experiment" in point:
+        from .. import cleanup
         # A restore does not include live experiment receipts.
         cleanup.validate_experiment_id(point["cleanup_experiment"])
     generated = {"evidence_revisions", "created_at", "task_updated_at"}
