@@ -11,7 +11,6 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
-import tempfile
 from . import graph
 from .artifact_format import digest as payload_digest
 from . import compact
@@ -821,6 +820,7 @@ def _publish_backup(snapshot, destination):
 
 def backup(conn, database, output, label=None):
     """Publish a verified, standalone SQLite snapshot without replacing an existing file."""
+    import tempfile
     from . import artifact_workspace
 
     destination = _backup_destination(database, output, label)
@@ -1024,10 +1024,39 @@ def positive_int(value):
 scan_depth = bounded(0, 20, "max-depth")
 
 
-def parser(*, checkpoint_only=False):
+class _FullParserRequired(Exception):
+    """Help and diagnostics need the complete command tree."""
+
+
+class _RecallParser(CommandParser):
+    def print_help(self, file=None):
+        raise _FullParserRequired
+
+    def error(self, message):
+        raise _FullParserRequired
+
+
+def parser(*, checkpoint_only=False, recall_only=False):
     from .cli_parser import build_parser
-    return build_parser(CommandParser, limit=limit, positive_int=positive_int, scan_depth=scan_depth,
-                        bounded=bounded, checkpoint_only=checkpoint_only)
+    return build_parser(_RecallParser if recall_only else CommandParser, limit=limit, positive_int=positive_int,
+                        scan_depth=scan_depth, bounded=bounded, checkpoint_only=checkpoint_only,
+                        recall_only=recall_only)
+
+
+def _parse_cli(argv, selected_command):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # The launcher supplies a hint. Only a complete, successful parse can select recall.
+    if selected_command == "recall":
+        cli = parser(recall_only=True)
+        try:
+            args, extras = cli.parse_known_args(argv)
+        except _FullParserRequired:
+            pass
+        else:
+            if args.command == "recall" and not extras:
+                return cli, args
+    cli = parser(checkpoint_only=_bridge_invocation(argv))
+    return cli, cli.parse_args(argv)
 
 
 def global_option_rules(path, apply=False):
@@ -1269,7 +1298,7 @@ def _run_artifact(settings, args):
 
 
 def _run_store(args, cli, settings, held_guards):
-    from . import artifact_workspace, rules
+    from . import artifact_workspace, freshness
     database = settings.database
     new_file = not database.exists()
     if args.command == "init" and new_file:
@@ -1287,12 +1316,16 @@ def _run_store(args, cli, settings, held_guards):
     building_index = args.command == "search-index" and args.action == "build"
     semantic_write = args.command == "semantic-index" and (args.action in {"build", "drop"} or
                                                             (args.action == "questions" and args.json is not None))
-    from . import freshness, rules, scenario_commands
-    writing_rules = rules.writes(args)
+    writing_rules = writing_scenarios = False
+    if args.command == "rules":
+        from . import rules
+        writing_rules = rules.writes(args)
+    elif args.command == "scenario":
+        from . import scenario_commands
+        writing_scenarios = scenario_commands.writes(args)
     writing_freshness = freshness.writes(args)
     writing_tracker = args.command == "tracker" and args.action not in {"list", "history"}
     writing_checkpoint = args.command == "checkpoint" and args.action == "confirm"
-    writing_scenarios = scenario_commands.writes(args)
     project_path = getattr(args, "project_path", None)
     writing = args.command in {"init", "migrate"} or getattr(args, "action", None) in {"put", "upsert"} or source_attach or adding_project or applying_scan or storage_apply or building_index or writing_rules or writing_freshness or semantic_write or writing_scenarios or writing_checkpoint
     # Provisioning performs its own registration check and recovers interrupted legacy migrations.
@@ -1591,11 +1624,9 @@ def _bridge_invocation(argv):
             and argv[-2] == "--mode" and argv[-1] in ("once", "remind"))
 
 
-def main(argv=None):
+def main(argv=None, *, selected_command=None):
     try:
-        argv = list(sys.argv[1:] if argv is None else argv)
-        cli = parser(checkpoint_only=_bridge_invocation(argv))
-        args = cli.parse_args(argv)
+        cli, args = _parse_cli(argv, selected_command)
         if args.command in (None, "help"):
             # Help is plain text and never opens a store.
             from . import cli_help

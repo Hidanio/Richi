@@ -365,7 +365,28 @@ def add_tracker_commands(commands, limit, positive_int):
                             help="Unique key for this change; reuse it with identical arguments when retrying")
 
 
-def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False):
+def _add_recall(commands, limit):
+    recall_cmd = commands.add_parser("recall", help="Answer a question with ranked excerpts and linked evidence")
+    recall_cmd.add_argument("query", help=QUESTION)
+    recall_cmd.add_argument("--project", help=BOOST)
+    recall_cmd.add_argument("--where", help="Strict composed filter applied before shortlist and to graph results")
+    recall_cmd.add_argument("--limit", type=limit, default=8)
+    recall_cmd.add_argument("--max-chars", type=compact.max_chars, default=16000)
+    recall_cmd.add_argument("--include-hypotheses", action="store_true")
+    recall_cmd.add_argument("--include-superseded", action="store_true")
+    recall_cmd.add_argument("--explain", action="store_true", help="Explain the actual retrieval stages within the output budget")
+    recall_cmd.add_argument("--expect", metavar="REF", help="Diagnose one expected entry:<id> or entity:<id>; implies --explain")
+    recall_cmd.add_argument("--also", action="append", metavar="TEXT",
+                            help="Another wording of the same question: key terms, synonyms or the other language; up to three. Its matches are unverified candidates, never results")
+    recall_cmd.add_argument("--read-order", metavar="URL",
+                            help="Suggest sources to read using an eight-card shortlist and a local /v1 reranker")
+    recall_cmd.add_argument("--rerank-model", metavar="NAME",
+                            help="Model served by --read-order (default: bge-reranker-v2-m3)")
+    recall_cmd.add_argument("--no-semantic", action="store_true",
+                            help="Do not consult the semantic index even when it exists")
+
+
+def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False, recall_only=False):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
 
@@ -394,6 +415,9 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, chec
     commands = cli.add_subparsers(dest="command", parser_class=Tree)
     if checkpoint_only:
         add_checkpoint_commands(commands, bounded)
+        return cli
+    if recall_only:
+        _add_recall(commands, limit)
         return cli
     for name, summary in LAUNCHER_COMMANDS.items():
         commands.add_parser(name, help=summary).add_argument(
@@ -457,24 +481,7 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, chec
     query_tools.add_commands(commands, argument_types)
     retrieval_tools.add_commands(commands, argument_types)
     storage.add_commands(commands, argument_types)
-    recall_cmd = commands.add_parser("recall", help="Answer a question with ranked excerpts and linked evidence")
-    recall_cmd.add_argument("query", help=QUESTION)
-    recall_cmd.add_argument("--project", help=BOOST)
-    recall_cmd.add_argument("--where", help="Strict composed filter applied before shortlist and to graph results")
-    recall_cmd.add_argument("--limit", type=limit, default=8)
-    recall_cmd.add_argument("--max-chars", type=compact.max_chars, default=16000)
-    recall_cmd.add_argument("--include-hypotheses", action="store_true")
-    recall_cmd.add_argument("--include-superseded", action="store_true")
-    recall_cmd.add_argument("--explain", action="store_true", help="Explain the actual retrieval stages within the output budget")
-    recall_cmd.add_argument("--expect", metavar="REF", help="Diagnose one expected entry:<id> or entity:<id>; implies --explain")
-    recall_cmd.add_argument("--also", action="append", metavar="TEXT",
-                            help="Another wording of the same question: key terms, synonyms or the other language; up to three. Its matches are unverified candidates, never results")
-    recall_cmd.add_argument("--read-order", metavar="URL",
-                            help="Suggest sources to read using an eight-card shortlist and a local /v1 reranker")
-    recall_cmd.add_argument("--rerank-model", metavar="NAME",
-                            help="Model served by --read-order (default: bge-reranker-v2-m3)")
-    recall_cmd.add_argument("--no-semantic", action="store_true",
-                            help="Do not consult the semantic index even when it exists")
+    _add_recall(commands, limit)
     index_cmd = commands.add_parser("search-index", help="Build or inspect the optional derived lookup index")
     index_actions = index_cmd.add_subparsers(dest="action", required=True)
     index_actions.add_parser("build", help="Build or rebuild lookup keys and filter indexes atomically")

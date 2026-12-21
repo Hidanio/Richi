@@ -1,6 +1,6 @@
 """CLI help: overview, grouped command list, pages, topics, corrections and help routing."""
 import argparse
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 import importlib
 import io
 import json
@@ -18,7 +18,7 @@ from richi import capabilities, cli_help, cli_parser, graph, memory, query_filte
 from richi_launcher import agent_setup, chats, cli, config, help_format
 from richi_launcher.config import ConfigError
 
-from cli_environment import cli_environment
+from cli_environment import cli_environment, isolate_cli
 
 
 def run(argv):
@@ -571,7 +571,8 @@ class HelpOutputTests(IsolatedCase):
                     "    %s\n"
                     "    sys.stdout.flush()\n"
                     "    os._exit(0)\n"
-                    "with mock.patch.object(cli, 'resolve_runtime'), "
+                    "with mock.patch.object(cli, 'can_reuse_interpreter', return_value=False), "
+                    "mock.patch.object(cli, 'resolve_runtime'), "
                     "mock.patch.object(cli, 'runtime_command', return_value=['python']), "
                     "mock.patch.object(cli.os, 'execve', side_effect=run):\n"
                     "    cli.main(['-w', 'default', '--compact-json', 'recall', 'cache'])\n" % (paths, loaded))
@@ -1085,6 +1086,15 @@ class LauncherHelpTests(unittest.TestCase):
                 launch(argv)
                 offer.assert_called_once_with()
                 stderr.write.assert_any_call("hint")
+            with mock.patch.object(cli, "can_reuse_interpreter", return_value=True), \
+                    mock.patch.object(cli, "run_release_cli", return_value=0) as reuse, \
+                    mock.patch.object(cli, "runtime_command") as dispatch:
+                for argv, expected in ((["recall", "q"], 1), (["--compact-json", "recall", "q"], 0)):
+                    offer.reset_mock()
+                    self.assertEqual(cli.main(argv), 0)
+                    self.assertEqual(offer.call_count, expected)
+                self.assertEqual(reuse.call_count, 2)
+                dispatch.assert_not_called()
             for argv, env in (
                     (["recall", "q"], {"RICHI_INSTALLATION_GENERATION": "seed"}),
                     (["recall", "q"], {"RICHI_INSTALLATION_GENERATION": ""}),
@@ -1283,6 +1293,104 @@ class LauncherHelpTests(unittest.TestCase):
                     mock.patch.object(cli.os, "execve", side_effect=SystemExit(0)):
                 self.launch(argv)
                 self.assertEqual(recover.call_count, 1 if recovers else 0)
+
+
+class RecallStartupTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="richi-recall-startup-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        isolate_cli(self, self.root)
+
+    def invoke(self, argv, **kwargs):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(memory, "run", return_value={}) as run, redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                code = memory.main(argv, **kwargs)
+            except SystemExit as exc:
+                code = exc.code
+        return (code, stdout.getvalue(), stderr.getvalue()), run.call_args
+
+    def test_valid_recall_uses_only_recall_with_the_same_arguments(self):
+        full = memory.parser()
+        for argv in (
+            ["recall", "cache"],
+            ["--db", "example.sqlite3", "--compact-json", "--project-path", ".", "recall", "кэш",
+             "--project", "app", "--where", "kind = 'fact'", "--limit", "3", "--max-chars", "4000",
+             "--include-hypotheses", "--include-superseded", "--also", "cache", "--also", "caching",
+             "--expect", "entry:cache", "--no-semantic", "--explain"],
+            ["-wdefault", "--chat=agent", "recall", "cache", "--read-order", "http://localhost", "--rerank-model", "test"],
+            ["--config", "example.json", "recall", "--", "--help"],
+        ):
+            with self.subTest(argv=argv):
+                (code, _, stderr), call = self.invoke(argv, selected_command="recall")
+                self.assertEqual((code, stderr), (0, ""))
+                args, cli = call.args
+                self.assertEqual(args, full.parse_args(argv))
+                self.assertEqual(list(help_format.subcommands(cli).choices), ["recall"])
+
+    def test_help_and_errors_are_rendered_by_the_full_tree(self):
+        for argv in (
+            [], ["--help"], ["recall", "-h"], ["help", "recall"], ["recal", "cache"],
+            ["recall"], ["recall", "cache", "--limit", "0"], ["recall", "--limit", "oops", "cache"],
+            ["recall", "cache", "--lmit", "3"], ["recall", "--db", "test.sqlite3", "cache"],
+            ["--unknown", "recall", "cache"], ["recall", "cache", "extra"],
+        ):
+            with self.subTest(argv=argv):
+                expected, _ = self.invoke(argv)
+                result, call = self.invoke(iter(argv), selected_command="recall")
+                self.assertEqual(result, expected)
+                self.assertIsNone(call)
+
+    def test_checkpoint_bridge_keeps_its_own_short_parser(self):
+        bridge = ["--db", "/db", "--project-path", "/repo", "--compact-json",
+                  "checkpoint", "hook", "--agent", "codex", "--mode", "once"]
+        full = memory.parser()
+        for extra, hint in (([], None), ([], "recall"), (["--event", "result"], None)):
+            with self.subTest(extra=extra, hint=hint):
+                argv = bridge + extra
+                (code, _, stderr), call = self.invoke(iter(argv), selected_command=hint)
+                self.assertEqual((code, stderr), (0, ""))
+                args, cli = call.args
+                self.assertEqual(args, full.parse_args(argv))
+                expected = list(help_format.subcommands(full).choices) if extra else ["checkpoint"]
+                self.assertEqual(list(help_format.subcommands(cli).choices), expected)
+
+    def test_stale_hint_cannot_choose_the_command(self):
+        argv = ["entry", "get", "recall"]
+        (code, _, stderr), call = self.invoke(argv, selected_command="recall")
+        self.assertEqual((code, stderr), (0, ""))
+        args, cli = call.args
+        self.assertEqual(args, memory.parser().parse_args(argv))
+        self.assertIn("entry", help_format.subcommands(cli).choices)
+
+    def test_cold_recall_does_not_import_unrelated_commands(self):
+        database = self.root / "example.sqlite3"
+        with closing(memory.connect(database, create=True)) as conn:
+            memory.initialize(conn, database)
+        paths = [str(Path(module.__file__).resolve().parents[1]) for module in (memory, help_format)]
+        script = """
+import sys
+sys.path[:0] = sys.argv[1:3]
+# Some Python versions import urllib.request to build the SQLite file URI.
+from pathlib import Path
+Path(sys.argv[4]).as_uri()
+before = set(sys.modules)
+from richi import memory
+code = memory.main(sys.argv[3:], selected_command="recall")
+unrelated = {"richi.cli_help", "richi.rules", "richi.scenario_commands", "richi.cleanup",
+             "urllib.request"}.intersection(sys.modules) - before
+if unrelated:
+    sys.exit("Unexpected imports: " + ", ".join(sorted(unrelated)))
+sys.exit(code)
+"""
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, *paths, "--db", str(database),
+             "--compact-json", "recall", "cache", "--no-semantic"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["results"], [])
 
 
 if __name__ == "__main__":
