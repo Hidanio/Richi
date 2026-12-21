@@ -542,6 +542,8 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
             raw_res = scenario_format.row_opt(row, "result_json")
             if row["status"] in ("done", "failed") and raw_res:
                 payload = json.loads(raw_res)
+                # Checkpoint receipts are audit data outside the template contract.
+                payload.pop("checkpoint", None)
                 payload["status"] = row["status"]
                 if "artifacts" in scenario_format.STEP_KINDS.get(spec.get("type"), {}).get("results", ()) and "artifacts" not in payload:
                     payload["artifacts"] = []
@@ -572,6 +574,7 @@ def _build_steps_context(step_rows, definition, *, manual_skips=()):
             parsed = json.loads(raw_res) if raw_res else {}
             matrix_vals = json.loads(raw_mat) if raw_mat else {}
             item = dict(parsed)
+            item.pop("checkpoint", None)
             item["key"] = scenario_format.row_opt(row, "step_key") or step_id
             item["matrix"] = matrix_vals
             item["status"] = row["status"]

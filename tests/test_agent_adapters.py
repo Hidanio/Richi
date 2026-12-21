@@ -60,7 +60,7 @@ class AgentAdapterTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         terminal.readline.side_effect = [str(len(items) + 1) + "\n", str(len(items)) + "\n"]
         with patch("builtins.open", return_value=terminal), patch.object(agent_setup, "command") as setup:
             agent_setup.agents_command([])
-            setup.assert_called_once_with(["--agent", "demo"])
+            setup.assert_called_once_with(["--agent", "demo"], from_menu=True)
         self.configure()
         self.configure("--agent", "demo")
         first = (self.root / agent_setup.MANIFEST).read_bytes()
@@ -69,6 +69,11 @@ class AgentAdapterTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         self.assertEqual(agent_setup.command(["--agent", "demo", "--status"])["status"], "configured")
         self.assertEqual(set(agent_setup._records(self.ctx)), {"codex", "demo"})
         self.assertEqual((self.profile / "session.cfg").read_text(), "seed")
+        for mode in ("remind", "once", "off"):
+            with self.assertRaisesRegex(ConfigError, "unavailable"):
+                agent_setup.command(["--agent", "demo", "--checkpoint-hooks", mode, "--status"])
+        self.assertFalse((self.profile / "hooks.json").exists())
+        self.assertFalse((self.profile / "richi/demo/checkpoint_bridge.py").exists())
 
     def test_extra_adapter_activation_and_rollback_include_its_files(self):
         self.catalog(self.site, "seed")

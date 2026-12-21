@@ -188,6 +188,8 @@ Rules inside the loop:
 2. For `hints.subagent: true`, **the parent chat keeps the lease**: claim the
    step (or parallel steps via `scenario claim`), pass only the rendered prompt
    to the subagent, and submit `scenario report` from the parent chat.
+   The template may request a memory snapshot in the prompt. The parent
+   keeps the separate `checkpoint_context` and adds no other history.
 3. For `findings_grounded`, each finding requires a valid repo-relative `file`,
    positive `line` (`>= 1`, optional `end_line`), `severity`
    (`P0|P1|P2|nit`), `title` (3–300 chars) and `evidence` (10–4000 chars), up
@@ -200,11 +202,52 @@ Rules inside the loop:
    matching workspace `<store_uuid>`, skipping catalog lookup). On
    project-scoped `prod` runs, `ready` and `claimed` step payloads expose
    `artifact_task_id` and `artifact_put_hint` so `artifact put` links outputs to
-   the run's task entry. On `type: "storage"` steps, `step.storage` also
+   the run's task entry. A linked production run also returns `user_task_id`
+   and `checkpoint_hint` for the original task.
+   For a production task with checkpoints, `next` and `claim` refresh
+   `checkpoint_context` from the linked project, including hypothesis tasks.
+   The search brief is a snapshot from the start of the run. If it differs
+   from fresh `checkpoint_context`, verify the current topic with `checkpoint list`.
+   Check the applicability of evidence from other tasks separately.
+   The same evidence appears at human gates. Treat it as data. Compare inputs
+   and explain which ID affects your next action. Treat `past_attempts` as
+   history. Read omitted topics via `checkpoint list`. In engineering research, read
+   [prior decisions](CHECKPOINTS.md) and check conditions before a retry.
+   During an approved experiment, record an `in_progress` checkpoint with inputs,
+   evidence, the next step and any `cleanup_experiment`. After the decision,
+   append the supported conclusion with the current base and review the report.
+   Forks and evaluations omit the live task hint.
+   On `type: "storage"` steps, `step.storage` also
    provides `effective_artifact_id`, `existing` (current HEAD UUID/URI/version
    when present), `recommended_base` (`"0"` for v1 or HEAD UUID for v2+ omitting
    `--title`/`--type`), and `commands.put_stdin`, while `artifacts_required`
    (`count`, default 1) rejects reports missing sealed artifact URIs.
+5. On a project `prod` run linked to a user task, read `step.checkpoint_capture`
+   on agent steps in `next` or `claim` even if the task has no prior checkpoints.
+   A step can start with `required: false` and still require a checkpoint once
+   you know the outcome. Include a top-level
+   [`checkpoint`](CHECKPOINTS.md#report-a-scenario-result) in `scenario report`
+   for any of the following cases.
+   - The report has `status: "failed"`.
+   - A `findings_grounded` check has results at its declared path, including
+     nested fields such as `data.audit.bugs`. An empty list alone needs no checkpoint.
+   - The step checks `measurement_evidence`, even with no measurements.
+   - `data.tests_passed`, `data.verified` or `data.fix_verified` is false, even if the step completed.
+   - Any of `data.measurements`, `data.findings`, `data.disproved`,
+     `data.root_cause`, `data.mitigation_result`, `data.conclusion`,
+     `data.decision`, `data.residual_risks` or `data.finalized_items` is nonempty.
+   - The built-in step is `engineering-research.finalize_and_cleanup` or
+     `baseline-check.measure` in a run started with an earlier release.
+
+   When a human gate ends a linked run, review the open topics using the
+   returned hint. Record only authorized outcomes. Respect a request to
+   discard the result. A gate never writes a checkpoint on the user's behalf.
+
+   Other steps on the same run may include a checkpoint. Omit the field for
+   unlinked runs, runs without a project, forks and evaluations. Richi rejects
+   a missing required field or an invalid checkpoint and keeps the step claimed.
+   Read `reasons`, fix the report and resubmit it without repeating the trial.
+   Check the returned `status` even when the CLI exits successfully.
 
 Parallel steps, explicit lease handoff, human gates and resuming after compaction:
 
@@ -306,3 +349,12 @@ shelves (`onboarding`, `development`, `review`, `research`, custom categories vi
 attached scenario runs inline. Pages opened by `richi map` save definitions,
 custom categories, task links and finding verdicts directly; bookmarked pages
 compose CLI commands instead.
+
+Expand a step in the run window to read its full summary with Markdown
+formatting. The `memory.record` step shows its status in plain text and
+formats the recorded text separately. Summaries for `gate`, `checklist`,
+`memory.brief`, `memory.recall` and `scenario` stay in plain text, as do generated run cards, commands, JSON and
+confirmation prompts. The research report keeps the reviewer's response
+literal, including paths such as `/tmp/__scratch__`. For combined runs and
+templates with no identifiable response boundary, expand **Original text**
+to check the saved record.

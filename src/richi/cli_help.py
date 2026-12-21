@@ -29,7 +29,7 @@ if getattr(style, "API", None) != API or not all(hasattr(style, name) for name i
 GROUPS = (
     ("getting started", ("setup", "agents", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
-    ("read and write records", ("entry", "entity", "edge", "relation", "tracker")),
+    ("read and write records", ("entry", "entity", "edge", "relation", "checkpoint", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
     ("files and code evidence", ("artifact", "sources")),
     ("projects, workspaces and chats", ("project", "workspace", "use", "chat", "rules", "scenario", "skill-sources")),
@@ -210,6 +210,8 @@ agent chats:
   RICHI_CHAT_ID     stable chat identity for workspace binding; Claude Code
                     setup provides it through its SessionStart hook, and
                     CLAUDECODE=1 marks its shells
+  RICHI_CHECKPOINT_HOOKS
+                    set to off to silence checkpoint hooks and rules hints
   CODEX_THREAD_ID   chat identity supplied by Codex
   ANTIGRAVITY_CONVERSATION_ID
                     chat identity supplied by Antigravity (used as
@@ -229,7 +231,7 @@ set by Richi for its own processes; do not set them yourself:
   RICHI_ACTIVE_RUNTIME, RICHI_ACTIVE_CONFIG, RICHI_ACTIVE_WORKSPACE,
   RICHI_INSTALLATION_ROOT, RICHI_INSTALLATION_GENERATION,
   RICHI_INSTALLATION_LEASE_FD, RICHI_MAPS_PASSIVE, RICHI_MAP_PROBE,
-  RICHI_MAP_LISTEN_FD
+  RICHI_MAP_LISTEN_FD, RICHI_CHECKPOINT_ATTEMPT
 """),
 }
 
@@ -366,7 +368,7 @@ DETAILS = {
                   ("Only decisions and experiments",
                    "richi recall \"connection pool\" --where \"kind IN ('decision', 'experiment')\""),
                   ("Why is a known record not found?", 'richi recall "cache" --expect entry:decision:local-cache')),
-        see=("discover", "fetch", "brief", "filters", "search-index lexize")),
+        see=("discover", "fetch", "brief", "checkpoint list", "filters", "search-index lexize")),
     "brief": dict(about="""
         Starts from recall and, when asked, adds knowledge attached to files changed
         between --base and --target (or the working tree), plus one hop of stored
@@ -383,7 +385,7 @@ DETAILS = {
                    'richi brief "cache review" --project service-example --base main'),
                   ("Uncommitted changes, with source checks",
                    'richi brief "cache" --project service-example --base HEAD --worktree --check-sources')),
-        see=("recall", "sources impact")),
+        see=("recall", "checkpoint list", "sources impact")),
     "discover": dict(about="""
         Ranks like recall but returns compact cards (at most 300 characters of
         excerpt, no sources), so many candidates fit a small budget. Cards are
@@ -518,6 +520,107 @@ DETAILS = {
         Large graphs are capped at 2000 nodes and 10000 edges and report
         truncation; prefer graph neighbors for a local question.""",
         examples=(("", "richi graph export"), ("", "richi graph export --project service-example"))),
+    "checkpoint": dict(about="""
+        Before planning, list the current decisions and attempts on a project task.
+        Each topic keeps its own history. Check the proposed conditions before
+        repeating work, recover interrupted trials with resume, compare two
+        revisions with diff, inspect downstream consequences with impact, or
+        assemble a final report. Append a checkpoint when the stage or conclusion
+        changes. The task can be on or off the tracker board.""",
+        examples=(("Resume a task", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Check an earlier trial", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50"),
+                  ("Inspect interrupted work", "richi checkpoint resume task:EXAMPLE-17 --project demo")),
+        see=("brief", "entry get", "tracker history", "cleanup report"), guide="CHECKPOINTS.md"),
+    "checkpoint hook": dict(about="""
+        Use a bound chat and the checked project path. Richi detects the
+        current agent. If ambiguous, pass --agent with the client's ID
+        (claude, cursor, antigravity, codex or a registered custom ID).
+        Keep the chat ID supplied by the client. In Cursor, put the exact
+        --chat cursor:<id> from sessionStart after richi on every call.
+
+        Use --covered for a current checkpoint on the
+        chat's single confirmed assignment or --skip for an unchanged outcome.
+        Neither writes a checkpoint or satisfies a task or scenario requirement.
+
+        Adapters send one normalized event on stdin or a signal with --event.
+        Sending resume changes temporary reminder state. To read the journal,
+        use checkpoint list or checkpoint resume TASK. Only once mode can
+        request a final review at a normal stop with an outstanding result.
+        Set RICHI_CHECKPOINT_HOOKS=off to silence hooks and rules hints.""",
+        examples=(("Cite the current checkpoint", "richi --project-path . checkpoint hook --covered c1"),
+                  ("An outcome changed nothing", 'richi --project-path . checkpoint hook --skip "No new evidence"')),
+        see=("checkpoint list", "checkpoint resume", "checkpoint put", "setup")),
+    "checkpoint list": dict(about="""
+        Read items for the exact task in one project. Use --history to trace
+        changes. If has_more is true, pass next_offset to --offset. Check the
+        sources and any recheck_reasons before relying on a conclusion.""",
+        examples=(("", "richi checkpoint list task:EXAMPLE-17 --project demo"),
+                  ("Trace one topic", "richi checkpoint list task:EXAMPLE-17 --project demo --history --topic batch-size --limit 10")),
+        see=("checkpoint check", "checkpoint resume", "checkpoint diff", "checkpoint put")),
+    "checkpoint check": dict(about="""
+        Supply the full set of proposed conditions. Richi compares exact keys
+        and string values, including missing keys. Read the checkpoint and
+        changes before acting. The suggested action never starts a run.""",
+        examples=(("", "richi checkpoint check task:EXAMPLE-17 --project demo --topic batch-size --condition rows=50 --condition workers=2"),),
+        see=("checkpoint list", "checkpoint diff", "checkpoint put")),
+    "checkpoint put": dict(about="""
+        Supply id, base, topic, stage, status, summary, why, by and sources.
+        Set status to one of {checkpoint_statuses}.
+        Optional fields are conditions, experiment, cleanup_experiment,
+        branch_from, depends_on, next_step, revisit_when and reopen_reason.
+        Each checkpoint can contain up to 6000 compact JSON characters.
+
+        Set base to null for a new topic or to its current checkpoint ID.
+        A new topic can branch from an earlier checkpoint in this task and
+        project. Set branch_from to its exact ID. Later revisions inherit
+        the same branch point. List logical dependencies in depends_on.
+        Use a new ID for each change. After a lost reply, retry the same ID
+        and payload. On a conflict, read the topic again before reconciling.""",
+        examples=(("", "richi checkpoint put task:EXAMPLE-17 --project demo --json checkpoint.json"),),
+        see=("checkpoint list", "checkpoint check", "checkpoint confirm", "checkpoint resume")),
+    "checkpoint confirm": dict(about="""
+        Append a confirmed checkpoint revision for a current topic head after
+        verifying that updated entries or replaced upstream topic checkpoints do
+        not change its conclusion. Preserves existing conditions, sources and
+        measurements while re-pinning current evidence revisions and upstream
+        dependency heads. Review confirmation_review from checkpoint list and
+        pass its token with --review-token when inputs changed. A concurrent
+        change requires a new review. Retry with identical arguments after a lost reply.""",
+        examples=(("", "richi checkpoint confirm task:EXAMPLE-17 batch-1 --id batch-2 --project demo --review-token TOKEN --reason 'Formatting update only'"),),
+        see=("checkpoint list", "checkpoint resume", "checkpoint impact", "checkpoint put")),
+    "checkpoint resume": dict(about="""
+        Find unfinished, invalid or invalidated topics on the task, verify
+        their cited artifacts, entries and any cleanup_experiment scratch files
+        on disk, and return plain-text continuation commands alongside settled
+        constraints from other topics. With --topic, inspect that single topic
+        for continuation or reconsideration. Stored commands are evidence only
+        and are never executed.""",
+        examples=(("", "richi checkpoint resume task:EXAMPLE-17 --project demo"),
+                  ("One topic", "richi checkpoint resume task:EXAMPLE-17 --project demo --topic batch-size")),
+        see=("checkpoint list", "checkpoint check", "cleanup report")),
+    "checkpoint diff": dict(about="""
+        Compare two checkpoints of the same project task: lineage, conclusion
+        fields, added or changed conditions, numerical measurement deltas,
+        sources, dependencies and recheck flags.""",
+        examples=(("", "richi checkpoint diff task:EXAMPLE-17 batch-1 batch-2 --project demo"),),
+        see=("checkpoint list", "checkpoint check", "artifact diff")),
+    "checkpoint impact": dict(about="""
+        Trace direct and transitive dependents across all topics of the task,
+        check whether the task's decision card or other project records share
+        the affected experiment or artifacts, and list affected current topics
+        in upstream-first repair order.""",
+        examples=(("", "richi checkpoint impact task:EXAMPLE-17 batch-1 --project demo"),),
+        see=("checkpoint list", "checkpoint diff", "checkpoint report")),
+    "checkpoint report": dict(about="""
+        Compile current topic decisions, conclusions requiring recheck,
+        rejected options and failed attempts, consolidated measurements and
+        deduplicated sources into structured JSON and Markdown. Pass --output
+        to write the Markdown report to a new file ready for artifact put.
+        To publish a reviewed preview, pass its --expected-sha256 digest.
+        A change in the Markdown stops the command before file creation.""",
+        examples=(("", "richi checkpoint report task:EXAMPLE-17 --project demo"),
+                  ("Save Markdown to a new file", "richi checkpoint report task:EXAMPLE-17 --project demo --language en --output ./task-report.md")),
+        see=("checkpoint list", "checkpoint impact", "artifact put")),
     "tracker": dict(about="""
         Capture a project thought with an optional source. Review it later, set
         it aside, or turn it into a task with an expected outcome. A task that
@@ -561,26 +664,51 @@ DETAILS = {
         examples=(("", "richi tracker plan task:EXAMPLE-17 --project demo --request-id plan-17"),)),
     "tracker claim": dict(about="""
         Claim the planned task for the current bound chat or local operator.
-        Keep the returned claim_id for finishing or releasing this assignment.
-        Read the current board state after a lost reply or ownership conflict.""",
-        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),)),
+        Use the returned revision and private claim_id with rules show --task
+        before work and on resume. Apply task_rules.rules only to this
+        assignment. Keep the claim_id for finishing or releasing it.
+        Read the current board state after a lost reply or ownership conflict.
+        In a chat, use checkpoint_hint to read earlier attempts before starting.""",
+        examples=(("", "richi tracker claim task:EXAMPLE-17 --project demo --revision 1 --request-id claim-17"),),
+        see=("rules show", "rules task-add", "tracker finish", "tracker release")),
     "tracker finish": dict(about="""
         Complete this assignment using its private claim ID and revision.
-        Describe the actual result. For an experiment, pass --experiment to inspect
+        Describe the actual result. In a chat, check rules show --task
+        before finishing. Pass task_rules.finish_token as --task-rules-token
+        when the selected project has task rules. If the set changes,
+        the claim stays active. Reread the rules, recheck the result and retry
+        with the new token. Finishing disables all task rules.
+        task_rules_disabled reports retained rules in this project only.
+        other_task_rules_disabled appears only on finish when another project
+        tracking the task retains rules. It omits project names and rule text.
+        Offer a separate rules task-review for each selected project. Delete
+        only after the user explicitly approves the full set and version shown.
+        For an experiment, pass --experiment to inspect
         its files before marking the task done and return cleanup_report with the
-        result. File removal requires a separate approval and cleanup apply.""",
+        result. File removal requires a separate approval and cleanup apply.
+        For a chat assignment with --experiment, save the outcome first with
+        checkpoint put. Set cleanup_experiment to the same experiment ID.
+        If there is no useful outcome, explain why with --checkpoint-skip.
+        Retrying a successful request requires the same reason.""",
         examples=(("", 'richi tracker finish task:EXAMPLE-17 --project demo --revision 2 '
                   '--claim-id CLAIM_ID --result "Attached the benchmark report" --request-id finish-17 '
-                  '--experiment EXPERIMENT'),), see=("cleanup report",)),
+                  '--experiment EXPERIMENT --task-rules-token TOKEN'),
+                  ("No trial took place", 'richi tracker finish task:EXAMPLE-18 --project demo --revision 2 '
+                   '--claim-id CLAIM_ID --result "Prepared the fixture" --request-id finish-18 '
+                   '--experiment EXPERIMENT --checkpoint-skip "Only generated disposable test files"')),
+        see=("rules task-review", "rules task-delete", "checkpoint put", "cleanup report")),
     "tracker release": dict(about="""
-        Give up this assignment. Its task returns to Planned and can be taken
-        again with a new claim.""",
+        Give up this assignment. The task returns to Planned. Stop applying
+        its rules immediately. Richi keeps them for the next claim.
+        task_rules_disabled refers only to the selected project.""",
         examples=(("", "richi tracker release task:EXAMPLE-17 --project demo --revision 2 "
                   "--claim-id CLAIM_ID --request-id release-17"),)),
     "tracker requeue": dict(about="""
         A person can recover an occupied task from the local terminal or an
         editable map when its owner is unavailable. Supply the revision you
-        observed. The task returns to Planned and the previous claim expires.""",
+        observed. The task returns to Planned and the previous claim expires.
+        Its rules stop applying but remain available for the next claim.
+        task_rules_disabled refers only to the selected project.""",
         examples=(("", "richi tracker requeue task:EXAMPLE-17 --project demo --revision 2 --request-id recover-17"),)),
     "tools": dict(about="""
         A tool is an entity with recorded applications: the projects it is used in,
@@ -806,25 +934,32 @@ DETAILS = {
         registered project. They are not knowledge, so search never returns them;
         agents load them with rules show and change them only when the user asks.
         A rule may name a skill (shared or per agent) and an optional scenario to
-        recommend.""",
+        recommend. For instructions limited to one board task, use task-add.
+        Load them with rules show --task and the active claim.""",
         examples=(("Rules that apply here", "richi rules show"),
                   ("Plus one project's rules", "richi --project-path /path/to/service rules show"),
                   ("Keep a rule the user asked for",
                    'richi rules add branch-naming --project service --text "Name branches SE-<number>_<topic>."')),
-        see=("scenario", "skill-sources", "project", "map"), guide="RULES.md"),
+        see=("rules task-add", "scenario", "skill-sources", "project", "map"), guide="RULES.md"),
     "rules show": dict(about="""
         Prints every rule that applies in full: global rules, then the project's
-        with --project-path or --project. When the agent running the command is
-        known (detected from its shell, or given with --agent), each rule's
+        with --project-path or --project. To load one task's text instructions
+        in task_rules, pass --task, --revision and --claim-id together. Select
+        a registered project tracking the task. Richi checks the calling chat's
+        current assignment in that project. For a chat with task rules,
+        pass task_rules.finish_token to tracker finish as --task-rules-token.
+        Repeat this check on resume and stop applying the set when switching
+        tasks or losing the assignment. When the agent running the command is
+        known (detected from its shell, or given with --agent), each standing rule's
         use_skill is the skill that agent uses whenever the rule applies, and
         scenario names any recommended scenario (propose and ask before running).
         When this chat has active or terminal-started scenario runs,
         active_scenarios summarizes claimed steps, pending gates, ready steps and
         unclaimed_runs. A shell that
         carries the signs of two agents names neither: pass --agent. An ID that no
-        agent and no rule has is answered with agent_problem. In a repository the
-        workspace does not know, the global rules still come back, with
-        project_path_problem saying why the project's rules do not. invalid_rules
+        agent and no rule has is answered with agent_problem. For an unknown
+        repository, plain rules show returns global rules and project_path_problem.
+        With --task, an unknown repository is an error. invalid_rules
         names stored rules that cannot be read, and unsupported_rules those that
         need a newer Richi; agents get neither. agent_settings_problem says that
         Richi cannot use the agent settings, all or some own agents' (code:
@@ -832,7 +967,32 @@ DETAILS = {
         described there are not recognized from their shells (pass --agent) and
         cannot be named in new rules, and next says what to tell the user.""",
         examples=(("", "richi rules show"), ("", "richi --project-path /path/to/service rules show"),
-                  ("As a particular agent", "richi rules show --agent codex"))),
+                  ("As a particular agent", "richi rules show --agent codex"),
+                  ("Selected task", "richi rules show --project demo --task task:EX-1 --revision 2 --claim-id CLAIM_ID")),
+        see=("tracker claim", "rules task-add")),
+    "rules task-add": dict(about="""
+        Append one text instruction at the observed board revision and set version.
+        The local operator can add it to a planned or active task. A chat must
+        supply its active claim ID. Use only wording the user asked to save.""",
+        examples=(("", 'richi rules task-add task:EX-1 --project demo --revision 2 --claim-id CLAIM_ID '
+                       '--expected-version 0 --text "Use synthetic data."'),),
+        see=("rules show", "tracker claim")),
+    "rules task-review": dict(about="""
+        The local operator can inspect one task's full set. The finishing chat
+        can review it after completion. Instructions in this view are inactive.
+        For a finished task, show the user the project, task, revision, version
+        and all saved instructions before asking whether to delete them.""",
+        examples=(("", "richi rules task-review task:EX-1 --project demo"),),
+        see=("rules task-delete", "tracker finish")),
+    "rules task-delete": dict(about="""
+        After the task is done, ask for explicit user approval to delete the
+        full set shown for this task, project and version. After approval, use
+        the board revision, set version and review token from the same task-review.
+        On conflict, review again and ask again. Existing backups and chat
+        transcripts remain intact.""",
+        examples=(("", "richi rules task-delete task:EX-1 --project demo --revision 3 "
+                       "--expected-version 1 --review-token TOKEN --confirm"),),
+        see=("rules task-review",)),
     "rules review-preferences": dict(about="""
         Shows pending preference entries for this workspace. With --project-path, includes
         global entries and entries for that project. Use --entry ENTRY_ID to review one
@@ -867,7 +1027,7 @@ DETAILS = {
         An action is never performed by this command.""",
         examples=(("", "richi --project-path /work/example rules check branch-name EX-42_fix"),)),
     "rules list": dict(about="""
-        Lists every stored rule of the workspace as it is stored, with where it
+        Lists the workspace's standing rules as stored, with where each
         came from, who changed it last and the total size of all rules (also with
         --global or --project); agents load rules in full, so the total is
         limited. agents lists the
@@ -1040,8 +1200,12 @@ DETAILS = {
     "scenario release": dict(
         examples=(("", "richi --project-path /path/to/service scenario release run-review-20261127-0001 angle.0"),)),
     "scenario report": dict(about="""
-        Validates declared outputs and checks (see richi scenario catalog). All
-        project-bound checks (file_exists, evidence_git, no_dirty_git,
+        Validates declared outputs and checks (see richi scenario catalog).
+        On linked production tasks, follow checkpoint_capture for failures,
+        measurements, findings and decisions. Supply checkpoint.task and one
+        of point, id or a reason in skip. Fix and resubmit a rejected report
+        without rerunning the experiment. Project-bound checks
+        (file_exists, evidence_git, no_dirty_git,
         findings_grounded) require --project-path. By default a rejected report
         returns reasons on stdout (exit 0) and leaves the step claimed; pass
         --fail-on-reject in shell pipelines to exit 1 after committing rejection
@@ -1405,8 +1569,9 @@ def _members(values, order=()):
 
 def _lists():
     """Enumerations that help text names, read from the code that checks them."""
-    from . import graph, memory, query_filters, query_tools
+    from . import checkpoints, graph, memory, query_filters, query_tools
     return {"entry_kinds": _members(memory.KINDS), "work_states": _members(memory.STATES, WORK_STATE_ORDER),
+            "checkpoint_statuses": _members(checkpoints.STATUSES),
             "entity_kinds": _members(graph.ENTITY_KINDS), "filter_fields": _members(query_filters.FIELDS),
             "select_fields": ", ".join(query_tools.SCALARS)}
 

@@ -131,13 +131,14 @@ def summary_excerpt(text, limit):
     return excerpt(text, limit)
 
 
-def card(record, ref, summary_chars=1100):
+def card(record, ref, summary_chars=1100, *, checkpoints=None):
     summary, partial = summary_excerpt(record.get("summary", ""), summary_chars)
     title = record.get("title", record.get("name", ""))
     sources = record.get("sources", [])
     projects = record.get("project_ids", [])
     result = {"id": record["id"], "ref": ref, "kind": record.get("kind", "project"),
               "title": title[:300] + ("…" if len(title) > 300 else ""),
+              **({"checkpoints": checkpoints} if checkpoints else {}),
               "summary_excerpt": summary, "is_excerpt": partial,
               "summary_chars": len(record.get("summary", "")),
               "knowledge_state": record.get("knowledge_state"), "work_state": record.get("work_state"),
@@ -154,6 +155,15 @@ def card(record, ref, summary_chars=1100):
     return result
 
 
+def trim_checkpoints(card, measure, maximum, *, keep=0):
+    """Keep the newest complete decisions with their reasons, or just the list pointer."""
+    preview = card["checkpoints"]
+    while len(preview["items"]) > keep and measure() > maximum:
+        preview["items"].pop()
+        preview["has_more"] = True
+    return measure() <= maximum
+
+
 def _rendered_size(value):
     length = len(rendered(value))
     while value["budget"]["output_chars"] != length:
@@ -164,6 +174,21 @@ def _rendered_size(value):
 
 def fit_response(response, maximum, authored_leads=None):
     value = _fit_response(response, maximum)
+    # Removing a large citation or a lower-ranked match can free room for
+    # whole decisions. Do not lose the task summary along with that citation.
+    for card in value.get("results", []):
+        if not card.get("checkpoints") or not card["checkpoints"]["has_more"]:
+            continue
+        original = next(row for row in response["results"] if row["ref"] == card["ref"])
+        if not card["summary_excerpt"] and not card["sources"] and original["summary_excerpt"]:
+            short = card.copy()
+            card.update(summary_excerpt=original["summary_excerpt"], is_excerpt=original["is_excerpt"])
+            if not card["is_excerpt"]:
+                card.pop("excerpt_note", None)
+            if _rendered_size(value) > maximum:
+                card.update(short)
+        card["checkpoints"] = copy.deepcopy(original["checkpoints"])
+        trim_checkpoints(card, lambda: _rendered_size(value), maximum)
     if not authored_leads:
         return value
     # Rank, retained records and citation witnesses are already settled.
@@ -239,7 +264,9 @@ def _fit_response(response, maximum):
         value["truncated"] = bool(value["truncated"] or value.get("query_is_excerpt") or
                                   any(value["budget"]["omitted_" + tier] for tier in original_tiers) or
                                   value["budget"]["omitted_results"] or value["budget"]["omitted_edges"] or
-                                  any(c.get("is_excerpt") or partial_sources(c) or c.get("title_truncated") or c.get("project_ids_omitted") for c in cards()) or
+                                  any(c.get("is_excerpt") or partial_sources(c) or c.get("title_truncated") or
+                                      c.get("project_ids_omitted") or c.get("checkpoints", {}).get("has_more")
+                                      for c in cards()) or
                                   any(edge.get("description_is_excerpt") or partial_sources(edge)
                                       for edge in value.get("edges", [])))
         if value.get("ambiguity"):
@@ -254,6 +281,9 @@ def _fit_response(response, maximum):
     if measure() <= maximum:
         return value
     value["truncated"] = True
+    for item in reversed(cards()):
+        if item.get("checkpoints") and trim_checkpoints(item, measure, maximum, keep=1):
+            return value
     # First shorten excerpts. Evidence objects and IDs are not chopped.
     for length in (650, 300):
         for item in cards():
@@ -285,6 +315,9 @@ def _fit_response(response, maximum):
         for item in cards():
             if item.get("recheck_reasons"):
                 item["recheck_reasons"] = [short_recheck_reason(r) for r in item["recheck_reasons"]]
+    for item in reversed(cards()):
+        if item.get("checkpoints") and trim_checkpoints(item, measure, maximum):
+            return value
     while len(value.get("results", [])) > 1 and measure() > maximum:
         value["results"].pop()
     if value.get("read_order"):
@@ -305,6 +338,12 @@ def _fit_response(response, maximum):
             item["excerpt_note"] = EXCERPT_NOTE
     if measure() <= maximum:
         return value
+    for item in cards():
+        if item.get("checkpoints"):
+            item["sources_omitted"] += len(item["sources"])
+            item["sources"] = []
+            if trim_checkpoints(item, measure, maximum):
+                return value
     # The remaining metadata/source itself is too large. Preserve an honest
     # retrieval outcome and an exact command for targeted full reading.
     read_more = [c["read_more"] for c in cards() if c.get("read_more")][:1]
@@ -331,5 +370,9 @@ def _fit_response(response, maximum):
         value["ambiguity"] = {"detected": True, "concept_count": original_ambiguity["concept_count"],
                               "candidates": [], "omitted_candidates": original_ambiguity["concept_count"],
                               "note": "Several recorded meanings exist; ambiguity details could not fit this budget."}
+    if original_results and response["results"][0].get("checkpoints"):
+        read_more.append(response["results"][0]["checkpoints"]["read_more"])
+        if _rendered_size(value) > maximum:
+            read_more.pop()
     _rendered_size(value)
     return value

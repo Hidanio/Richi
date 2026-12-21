@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlsplit
 import uuid
 
-from . import graph, memory, tracker_board
+from . import graph, memory, task_rules, tracker_board
 
 
 ACTIONS = {
@@ -57,6 +57,16 @@ def board_card(conn, task_id, project=None):
     return tracker_board.card(conn, task_id, project)
 
 
+def board_rules(conn, workspace, project, task_id, actor, action, *, claim_id=None, **options):
+    _require_schema(conn, board=True)
+    if project is None:
+        raise memory.MemoryError("Select the task's project with --project or --project-path")
+    project = memory.identifier(project, "project")
+    board = tracker_board.assignment(conn, memory.identifier(task_id, "task_id"), project)
+    owned = tracker_board.owns_claim(board, actor, claim_id)
+    return task_rules.run(conn, memory, workspace, project, board, actor, owned, action, **options)
+
+
 def _text(value, field, maximum):
     value = memory.string(value, field).strip()
     if len(value) > maximum:
@@ -75,6 +85,9 @@ def _params(action, params):
         value = params.get(field)
         if field in TEXT_LIMITS:
             values[field] = _text(value, field, TEXT_LIMITS[field])
+        elif field == "checkpoint_skip":
+            from . import checkpoints
+            values[field] = checkpoints.skip_reason(value)
         elif field == "revision":
             if type(value) is not int or not 1 <= value < 2**63:
                 raise memory.MemoryError("revision must be a positive SQLite integer")
@@ -175,6 +188,8 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
     # in the small tracker receipt; the potentially large live inventory can change on retry.
     if experiment is not None:
         values["experiment"] = experiment
+    elif "checkpoint_skip" in values:
+        raise memory.MemoryError("--checkpoint-skip requires --experiment")
     if run_id is not None:
         values["run_id"] = run_id
     digest = hashlib.sha256(memory.dumps([action, values]).encode("utf-8")).hexdigest()
@@ -197,6 +212,19 @@ def command_receipt(conn, action, params, *, experiment=None, task_files=None, r
         result = tracker_board.transition(conn, action, values, TrackerConflict)
         if "actor" in values:
             result["actor"] = values["actor"]
+        if action in {"finish", "release", "requeue"} and task_rules.retained(conn, project, values["task_id"]):
+            result["task_rules_disabled"] = True
+        if action == "finish":
+            from . import checkpoints
+            if task_rules.retained_elsewhere(conn, project, values["task_id"]):
+                result["other_task_rules_disabled"] = True
+            cp_ready = checkpoints.readiness(conn, values["task_id"], project)
+            if cp_ready is not None:
+                result["checkpoint_readiness"] = cp_ready
+            # The board is global to this task. Do not query another project's decisions.
+            if conn.execute("SELECT 1 FROM entry_projects WHERE entry_id=? AND project_id<>? LIMIT 1",
+                            (values["task_id"], project)).fetchone():
+                result["checkpoint_scope_warning"] = "other_projects_not_checked"
     elif action == "capture":
         source = values.get("source")
         local_source = _graph_source(conn, source) if source else False
@@ -331,10 +359,14 @@ def list_items(conn, project=None, view="todos", query=None, limit=50, offset=0,
     if view not in TODO_VIEWS:
         clauses.append("NOT (e.kind = 'task' AND (CASE WHEN json_valid(e.tags) THEN EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value = 'scenario-run') ELSE 0 END))")
     if query is not None and query != "":
+        from . import checkpoints
         needle = _text(query, "query", 500).casefold()
         conn.create_function("tracker_casefold", 1, str.casefold)
-        clauses.append("""instr(tracker_casefold('entry:' || e.id || ' ' || e.title || ' ' || e.summary ||
-                          ' ' || coalesce(ti.task_id, '')), ?) > 0""")
+        hits = checkpoints.matching_tasks(conn, project, needle) if view not in TODO_VIEWS else set()
+        conn.create_function("tracker_cp_match", 2, lambda pid, tid: (pid, tid) in hits)
+        clauses.append("""(instr(tracker_casefold('entry:' || e.id || ' ' || e.title || ' ' || e.summary ||
+                          ' ' || coalesce(ti.task_id, '')), ?) > 0
+                          OR tracker_cp_match(ep.project_id, e.id))""")
         values.append(needle)
     board_fields = "NULL AS board_stage, NULL AS owner, NULL AS revision, NULL AS result"
     board_join = ""

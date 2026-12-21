@@ -33,11 +33,46 @@
       state.mode==='tools'?state.toolFilter:state.focus;
     return projectRef?.startsWith('project:')?projectRef.slice(8):'';
   }
+  function sourcedEdge(edge){
+    return edge.origin==='explicit'&&edge.knowledge_state==='confirmed'&&list(edge.sources).some(s=>s?.reference);
+  }
+  function membershipIds(node){
+    if(Array.isArray(node?.project_ids))return node.project_ids;
+    return list(state.adjacency.get(node?.id)).filter(e=>(e.origin==='entry_project'||e.origin==='artifact_project')&&e.from_ref===node.id).map(e=>e.to_ref.slice(8));
+  }
   function nodeProjectScope(node,current){
-    const edges=list(state.adjacency.get(node?.id)).filter(e=>(e.origin==='entry_project'||e.origin==='artifact_project')&&e.from_ref===node.id).map(e=>e.to_ref.slice(8));
-    if(!Array.isArray(node?.project_ids)&&!edges.length)return current;
-    const ids=Array.isArray(node?.project_ids)?node.project_ids:edges;
+    if(['concept','tool'].includes(node?.kind)&&!node.project_ids?.length){
+      // A partial graph cannot prove a unique scope. Keep the selected filter.
+      if(state.truncated)return current;
+      const ids=new Set(scopesFor(node).map(item=>item.node.id.slice(8)));
+      // As in entity_scope.project_scope_sql, confirmed uses also scope a tool.
+      if(node.kind==='tool')for(const edge of list(state.adjacency.get(node.id))){
+        if(edge.kind!=='uses_tool'||edge.to_ref!==node.id||!sourcedEdge(edge))continue;
+        const entry=state.nodeMap.get(edge.from_ref);
+        if(entry?.knowledge_state!=='confirmed'||groupFor(entry)!=='record')continue;
+        for(const id of membershipIds(entry))ids.add(id);
+      }
+      return projectScope([...ids],current);
+    }
+    const ids=membershipIds(node);
+    if(!Array.isArray(node?.project_ids)&&!ids.length)return current;
+    return projectScope(ids,current);
+  }
+  function projectScope(ids,current){
     return current&&ids.includes(current)?current:(ids.length===1?ids[0]:'');
+  }
+  function mapMarkdown(text,project,cls='summary',recordTags,recordSources){
+    const box=make('div',cls);
+    if(globalThis.RichiMarkdown)box.append(globalThis.RichiMarkdown.render(text,{project,recordTags,recordSources}));
+    else box.textContent=String(text);
+    return box;
+  }
+  function recordSummary(record,project){
+    if(!record.summary)return make('p','','Описание пока не добавлено.');
+    // A run card combines shortened human answers and generated labels.
+    const tags=list(record.tags);
+    return tags.includes('scenario-run')
+      ?make('div','summary',record.summary):mapMarkdown(record.summary,project,'summary',tags,record.sources);
   }
   function storageLink(label,fields,classes='small',owner=null){
     const query=new URLSearchParams(fields);
@@ -310,7 +345,52 @@
     $('detail-label').textContent='Как читать карту';const d=$('detail');d.replaceChildren();d.append(make('div','intro-symbol','◉'),make('h2','','Контекст связан между собой'),make('p','','Начните с проекта или найдите задачу, решение и другой объект в строке поиска.'));
     const tips=make('ul','tips');for(const tip of ['Выберите проект, чтобы открыть его материалы, понятия и инструменты.','Нажмите на линию — увидите тип связи и её источник.','Глубина 1–3 показывает соседей по сохранённым связям.','Пунктир обозначает гипотезу. Бледные линии связывают запись с её проектом.'])tips.append(make('li','',tip));d.append(tips,make('p','detail-note','Карта отображает записи локальной памяти. Обновляйте данные кнопкой сверху; изменения в базу с этой страницы не записываются.'));
   }
+  async function taskDecisionPreview(panel,ref,project){
+    const store=state.graphStoreId;
+    if(!store)return;
+    const query=new URLSearchParams({ref});
+    if(project)query.set('project',project);
+    let en=false;
+    try{en=typeof sessionStorage!=='undefined'&&sessionStorage.getItem('tracker-lang')==='en';}catch{}
+    try{
+      const response=await fetch('/api/tracker/card?'+query,{cache:'no-store'});
+      if(!response.ok)throw Error();
+      const {checkpoints:page,store_id}=await response.json();
+      if(store_id!==store||state.graphStoreId!==store||!panel.isConnected||!page)return;
+      if(project&&page.project!==project)return;
+      if(page.project&&('entry:'+page.task!==ref||!page.items.length))return;
+      addSection(panel,en?'Task decisions':'Решения по задаче');
+      query.set('view','tasks');
+      const open=make('a','small');
+      if(page.project){
+        const status=en
+          ?{proposed:'Proposed',accepted:'Accepted',rejected:'Rejected',in_progress:'In progress',
+            done:'Done',inconclusive:'Inconclusive',invalid:'Invalid'}
+          :{proposed:'Предложено',accepted:'Принято',rejected:'Отклонено',in_progress:'В работе',
+            done:'Завершено',inconclusive:'Нет однозначного вывода',invalid:'Недействительно'};
+        const latest=page.items.find(p=>p.needs_recheck||['in_progress','invalid','inconclusive','proposed'].includes(p.status))||page.items[0];
+        panel.append(make('strong','summary',latest.topic+' · '+status[latest.status]));
+        panel.append(make('p','source-meta',[page.project,dateText(latest.created_at),latest.by,latest.stage].join(' · ')));
+        if(latest.needs_recheck)panel.append(make('p','',en?'Needs rechecking':'Нужно перепроверить'));
+        panel.append(mapMarkdown(latest.summary,page.project),make('strong','summary',en?'Why':'Почему'),
+          mapMarkdown(latest.why,page.project));
+        const resumeQuery=new URLSearchParams(query);
+        resumeQuery.set('checkpoint_resume','1');
+        if(page.resumable_count===0)resumeQuery.set('checkpoint_resume_topic',latest.topic);
+        const resumeLink=make('a','small primary',en?'Continue research →':'Продолжить исследование →');
+        resumeLink.href='/tracker?'+resumeQuery+'#checkpoints';
+        panel.append(resumeLink);
+        open.textContent=en?'All topics and decision history →':'Все темы и история решений →';
+      }else open.textContent=en?'Choose a project to view decisions →':'Выбрать проект для просмотра решений →';
+      open.href='/tracker?'+query+'#checkpoints';
+      panel.append(open);
+    }catch{
+      if(panel.isConnected)panel.append(make('p','detail-note',en?'Could not load task decisions.':'Не удалось загрузить решения по задаче.'));
+    }
+  }
   function renderNodeDetail(node){
+    const task=groupFor(node)==='record'&&kindFor(node)==='task';
+    const project=nodeProjectScope(node,storageProject());
     openSidebar();$('detail-label').textContent=kindFor(node)==='concept'?'Определение понятия':'Карточка узла';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(kindFor(node),true));if(node.knowledge_state)addBadge(badges,stateNames[node.knowledge_state] || node.knowledge_state,node.knowledge_state);if(node.work_state)addBadge(badges,workNames[node.work_state] || node.work_state);d.append(badges,make('h2','',titleFor(node)));
     const actions=make('div','detail-actions');const focus=make('button','small primary',state.mode==='encyclopedia'?'Открыть на карте':state.focus===node.id?'Фокус на этом узле':'Показать связи узла');focus.type='button';focus.disabled=state.mode==='map'&&state.focus===node.id;focus.addEventListener('click',()=>focusNode(node.id));actions.append(focus);if(kindFor(node)==='tool')actions.append(toolButton('Открыть инструмент',()=>{const id=node.id.replace(/^entity:/,'');state.toolId=id;state.toolProject='';setMode('tools',false);openTool(id);},'small'));if(kindFor(node)==='artifact')actions.append(storageLink('Открыть в Хранилище',{id:node.id.replace(/^entity:artifact:/,'')},'small',node));d.append(actions);
     if(groupFor(node)==='project'){
@@ -323,15 +403,20 @@
       const params=new URLSearchParams({view:'todos',source:node.id});
       const projects=list(state.adjacency.get(node.id)).filter(e=>e.origin==='entry_project'&&e.from_ref===node.id);
       if(projects.length===1)params.set('project',projects[0].to_ref.slice(8));
-      if(kindFor(node)==='task'){
+      if(task){
         const detail=make('a','project-action','Карточка задачи и мысли'),q=new URLSearchParams({view:'tasks',ref:node.id});
-        if(params.has('project'))q.set('project',params.get('project'));detail.href='/tracker?'+q;actions.append(detail);
+        if(project)q.set('project',project);
+        detail.href='/tracker?'+q;actions.append(detail);
         actions.append(storageLink('Артефакты задачи',{task:node.id.slice(6)},'small',node));
       }
       const capture=make('a','small','To-do из этой записи');capture.href='/tracker?'+params;actions.append(capture);
     }
     if(kindFor(node)==='concept'){d.append(make('div','scope-list',scopeLabel(node)));}
-    if(node.summary)d.append(make('div','summary',node.summary));else d.append(make('p','','Описание пока не добавлено.'));
+    if(task){
+      const panel=make('section','');d.append(panel);
+      taskDecisionPreview(panel,node.id,project);
+    }
+    d.append(recordSummary(node,project));
     addMeta(d,'Идентификатор',node.id);if(node.verified_at)addMeta(d,'Последняя проверка',dateText(node.verified_at));
     const tags=list(node.tags);if(tags.length){addSection(d,'Теги');const box=make('div','tag-list');tags.forEach(tag=>box.append(make('span','tag',tag)));d.append(box);}
     const aliases=list(node.aliases);if(aliases.length){addSection(d,'Другие названия');d.append(make('p','',aliases.join(' · ')));}
@@ -356,7 +441,7 @@
     const derived = derivedOrigins[edge.origin];
     openSidebar();$('detail-label').textContent='Основание связи';const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,derived ? derived.label : edge.origin==='project_relation'?'Сохранённая связь проектов':'Явная связь');if(edge.knowledge_state)addBadge(badges,stateNames[edge.knowledge_state] || edge.knowledge_state,edge.knowledge_state);d.append(badges,make('h2','',edgeLabel(edge)));
     const endpoints=make('div','edge-endpoints');[edge.from_ref,edge.to_ref].forEach((id,i)=>{if(i)endpoints.append(make('span','edge-direction','→'));const b=make('button','endpoint',titleFor(state.nodeMap.get(id)));b.type='button';b.addEventListener('click',()=>focusNode(id));endpoints.append(b);});d.append(endpoints);
-    if(derived)d.append(make('div','summary',derived.summary));else if(edge.description)d.append(make('div','summary',edge.description));else d.append(make('p','','Описание связи пока не добавлено.'));
+    if(derived)d.append(make('div','summary',derived.summary));else if(edge.description)d.append(mapMarkdown(edge.description,storageProject()));else d.append(make('p','','Описание связи пока не добавлено.'));
     addMeta(d,'Тип связи',edge.kind);addMeta(d,'Идентификатор',edge.id);if(edge.verified_at)addMeta(d,'Последняя проверка',dateText(edge.verified_at));addSources(d,edge.sources,edgeSourceOwner(edge));
     if(edge.origin==='entry_project')d.append(make('p','detail-note','Производная связь показывает организацию памяти. Она сама по себе не утверждает техническую зависимость.'));$('sidebar').scrollTop=0;
   }
@@ -452,7 +537,9 @@
   const normalized = value => String(value || '').normalize('NFKC').toLocaleLowerCase('ru').trim();
   const nameSet = node => new Set([titleFor(node),...list(node.aliases)].map(normalized).filter(Boolean));
   function scopesFor(node){
-    return list(state.adjacency.get(node.id)).filter(edge=>edge.origin==='explicit'&&edge.knowledge_state==='confirmed'&&list(edge.sources).some(source=>source&&source.reference)&&edge.kind==='used_in'&&edge.from_ref===node.id&&groupFor(state.nodeMap.get(edge.to_ref))==='project').map(edge=>({node:state.nodeMap.get(edge.to_ref),edge})).sort((a,b)=>sortNodes(a.node,b.node));
+    return list(state.adjacency.get(node.id)).filter(edge=>sourcedEdge(edge)&&edge.kind==='used_in'&&edge.from_ref===node.id&&
+      edge.to_ref?.startsWith('project:')&&state.nodeMap.has(edge.to_ref))
+      .map(edge=>({node:state.nodeMap.get(edge.to_ref),edge})).sort((a,b)=>sortNodes(a.node,b.node));
   }
   function scopeLabel(node){const scopes=scopesFor(node);return scopes.length?scopes.map(item=>titleFor(item.node)+(item.edge.knowledge_state==='hypothesis'?' (гипотеза)':item.edge.knowledge_state==='superseded'?' (устарело)':'')).join(' · '):'Область применения не указана';}
   function definitionExcerpt(node){
@@ -541,10 +628,18 @@
     const sources=make('details','tools-fold');sources.append(make('summary','','Источники · '+list(tool.sources).length));addSources(sources,tool.sources,nodeSourceOwner({...tool,id:tool.ref||'entity:'+tool.id}));panel.append(sources);return panel;
   }
   function renderToolDescription(parent,tool){
-    const summary=String(tool.summary||'').trim(),paragraphs=summary.split(/\n\s*\n/).filter(Boolean),box=make('div','tools-summary');
-    if(!paragraphs.length)box.append(make('p','','Описание пока не добавлено.'));
-    for(const paragraph of paragraphs.slice(0,2))box.append(make('p','',paragraph));parent.append(box);
-    if(paragraphs.length>2){const more=make('details','tools-fold');more.append(make('summary','','Читать полное описание'));const rest=make('div','tools-summary');paragraphs.slice(2).forEach(paragraph=>rest.append(make('p','',paragraph)));more.append(rest);parent.append(more);}
+    if(!String(tool.summary||'').trim()){parent.append(make('p','tools-summary','Описание пока не добавлено.'));return;}
+    const project=projectScope(toolProjects(tool).map(p=>p.id),storageProject());
+    const box=mapMarkdown(tool.summary,project,'tools-summary');
+    parent.append(box);
+    // Fold whole blocks so a blank line inside a code fence never splits it.
+    const content=box.firstElementChild;
+    if(content?.childElementCount>2){
+      const more=make('details','tools-fold'),rest=content.cloneNode(false);
+      rest.append(...Array.from(content.children).slice(2));
+      more.append(make('summary','','Читать полное описание'),rest);
+      box.append(more);
+    }
   }
   function renderToolDetail(root,tool){
     toolBreadcrumbs(root,tool);const heading=make('div','tools-heading'),titleRow=make('div','tools-title-row'),copy=make('div','tools-title-main');copy.append(make('div','tools-eyebrow','Инструмент'),make('h2','tool-detail-heading',tool.title));copy.querySelector('h2').tabIndex=-1;const meta=make('div','tools-meta');meta.append(make('span','','Проекты: '+toolProjects(tool).length),make('span','','Задачи: '+(tool.task_count||0)));toolStatus(meta,tool);copy.append(meta);titleRow.append(toolMark(),copy);heading.append(titleRow);root.append(heading);
@@ -557,7 +652,10 @@
   }
   function openToolRecord(record){
     state.toolRecord=record;openSidebar();$('detail-label').textContent=kindLabel(record.kind,true);const d=$('detail');d.replaceChildren();const badges=make('div','badges');addBadge(badges,kindLabel(record.kind,true));if(record.work_state)addBadge(badges,workNames[record.work_state]||record.work_state);toolStatus(badges,record);d.append(badges,make('h2','',record.title||record.id));
-    if(record.jira_key)d.append(make('div','scope-list',record.jira_key));d.append(make('div','summary',record.summary||'Описание пока не добавлено.'));if(record.verified_at)addMeta(d,'Последняя проверка',dateText(record.verified_at));addSources(d,record.sources,nodeSourceOwner(toolRecordNode(record)));
+    if(record.jira_key)d.append(make('div','scope-list',record.jira_key));
+    const node=toolRecordNode(record);
+    d.append(recordSummary(record,nodeProjectScope(node,storageProject())));
+    if(record.verified_at)addMeta(d,'Последняя проверка',dateText(record.verified_at));addSources(d,record.sources,nodeSourceOwner(node));
     if(state.nodeMap.has(toolRef(record))){const actions=make('div','detail-actions');actions.append(toolButton('Открыть на карте',()=>focusNode(toolRef(record)),'small'));d.append(actions);}addMeta(d,'Идентификатор',record.id);$('sidebar').scrollTop=0;$('detail').querySelector('h2').tabIndex=-1;$('detail').querySelector('h2').focus({preventScroll:true});if(matchMedia('(max-width:760px)').matches)$('sidebar').scrollIntoView({block:'start'});announce('Открыта карточка: '+(record.title||record.id));
   }
   function renderToolTask(task,usage=list(task.usage_records)){
@@ -566,7 +664,7 @@
     const related=usage.filter(record=>record.id!==task.id);if(related.length){const context=make('div','tools-task-context');context.append(make('div','tools-task-context-label','Применение инструмента'));for(const record of related){const link=toolButton('',()=>openToolRecord(record),'tools-record-link');link.append(make('span','tools-record-kind',kindLabel(record.kind,true)+': '),document.createTextNode(record.title||record.id));context.append(link);}card.append(context);}return card;
   }
   function renderToolProject(root,tool,project){
-    toolBreadcrumbs(root,tool,project);const heading=make('div','tools-heading'),copy=make('div');copy.append(make('div','tools-eyebrow',tool.title+' / применение в проекте'),make('h2','tool-detail-heading',project.name));copy.querySelector('h2').tabIndex=-1;if(project.description)copy.append(make('p','tools-project-description',project.description));heading.append(copy);root.append(heading);
+    toolBreadcrumbs(root,tool,project);const heading=make('div','tools-heading'),copy=make('div');copy.append(make('div','tools-eyebrow',tool.title+' / применение в проекте'),make('h2','tool-detail-heading',project.name));copy.querySelector('h2').tabIndex=-1;if(project.description)copy.append(mapMarkdown(project.description,project.id,'tools-project-description'));heading.append(copy);root.append(heading);
     if(project.truncated||tool.truncated||state.toolsData.truncated)toolWarning(root,'Показана часть связанных задач и применений. Отсутствие записи в этом списке не означает, что такого опыта нет.');
     const tasks=list(project.tasks);toolSection(root,'Задачи',tasks.length);const taskList=make('div','tools-task-list');for(const task of tasks)taskList.append(renderToolTask(task));if(!tasks.length)taskList.append(make('p','tools-inline-note','Связанные задачи пока не указаны. Здесь появятся задачи, в которых этот инструмент применяли напрямую или в рамках связанного рецепта.'));root.append(taskList);
     const shown=new Set(tasks.flatMap(task=>[task.id,...list(task.usage_records).map(record=>record.id)])),records=list(project.records).filter(record=>!shown.has(record.id));
@@ -652,7 +750,7 @@
     else if(location.hash==='#rules'){if(state.mode!=='rules')setMode('rules',false);}
     else if(location.hash==='#agents'){if(state.mode!=='agents')setMode('agents',false);}
     else if(location.hash==='#storage'||location.hash.startsWith('#storage?')){if(state.mode!=='storage')setMode('storage',false);else activateStorageWhenReady();}
-    else if(['#settings','#settings/punisher','#settings/writing','#settings/sanitizer'].includes(location.hash)){
+    else if(['#settings','#settings/punisher','#settings/writing','#settings/hooks','#settings/sanitizer'].includes(location.hash)){
       if(state.mode!=='settings')setMode('settings',false);
       else if($(settingsSection()+'-section').hidden)showSettingsSection();
     }
@@ -705,6 +803,7 @@
       const name=state.workspaceName||'отдельная конфигурация';
       state.mapStore=list(health.store_arguments).filter(item=>typeof item==='string');
       $('writing-map-command').textContent=editMapCommand(state.mapStore);
+      $('hooks-map-command').textContent=editMapCommand(state.mapStore)||'richi map';
       if(state.mode==='rules')renderRules();
       if(state.mode==='scenarios'&&typeof scenariosState!=='undefined'&&!scenariosState.editing)renderScenarios();
       $('workspace-name').textContent='Workspace: '+name;document.title='Карта знаний · '+name;
@@ -729,6 +828,7 @@
     const request=++state.request;state.loading=true;$('refresh').disabled=true;$('refresh').textContent='Обновляем…';$('error-banner').hidden=true;if(!state.loaded)showMessage('Загружаем карту','Читаем актуальные знания из локальной памяти.');
     const controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),20000);
     try{const params=new URLSearchParams({include_hypotheses:$('hypotheses').checked?'1':'0',include_superseded:$('superseded').checked?'1':'0'});const response=await fetch('/api/graph?'+params,{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('Сервер вернул HTTP '+response.status);const data=await response.json();if(!data||!Array.isArray(data.nodes)||!Array.isArray(data.edges))throw new Error('Неожиданный формат ответа сервера');if(request!==state.request)return;
+      state.graphStoreId=response.headers?.get?.('X-Richi-Store-Id')||null;
       state.nodes=data.nodes.filter(n=>n&&typeof n.id==='string');state.nodeMap=new Map(state.nodes.map(n=>[n.id,n]));state.edges=data.edges.filter(e=>e&&typeof e.id==='string'&&state.nodeMap.has(e.from_ref)&&state.nodeMap.has(e.to_ref));state.edgeMap=new Map(state.edges.map(e=>[e.id,e]));state.adjacency=new Map(state.nodes.map(n=>[n.id,[]]));for(const edge of state.edges){state.adjacency.get(edge.from_ref).push(edge);if(edge.to_ref!==edge.from_ref)state.adjacency.get(edge.to_ref).push(edge);}state.kinds=new Set(state.nodes.map(kindFor));state.loaded=true;state.loading=false;state.truncated=Boolean(data.truncated);state.lastError='';if(state.conceptProject&&!state.nodeMap.has(state.conceptProject))state.conceptProject='';
       if(location.hash.startsWith('#map?')&&!state.focus){
         const id=new URLSearchParams(location.hash.slice(5)).get('project');

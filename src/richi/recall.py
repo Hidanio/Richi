@@ -9,6 +9,7 @@ import math
 import re
 
 from . import compact, freshness, measurements, source_anchors, stemming
+from .entity_scope import concept_projects, entity_projects
 
 
 STOPWORDS = set("""
@@ -372,8 +373,8 @@ COVERAGE_THRESHOLD = 0.40
 # Below this many admissible entries IDF is unstable (every word is either in all
 # records or in none), so the gate falls back to counting matched query terms.
 COVERAGE_MIN_ENTRIES = 20
-COVERAGE_EXEMPT = {"decision_card", "measurement", "exact_id", "exact_jira_key", "canonical_issue_record", "exact_alias", "alias_phrase",
-                   "exact_concept_alias"}
+COVERAGE_EXEMPT = {"checkpoint", "decision_card", "measurement", "exact_id", "exact_jira_key", "canonical_issue_record",
+                   "exact_alias", "alias_phrase", "exact_concept_alias"}
 # The whole query names one record, so nothing is searched by meaning.
 EXACT_QUERY_ROUTES = {"exact_id", "exact_alias", "exact_concept_alias"}
 ALSO_LIMIT = 3
@@ -402,13 +403,18 @@ def term_weights(conn, terms, states, has_fts, *, history=None):
     states_sql = ",".join("?" for _ in states)
     admissible = "e.knowledge_state IN (" + states_sql + ")"
     if has_fts and history is None:
-        subqueries = ["(SELECT count(*) FROM entries e JOIN entries_fts ON entries_fts.rowid = e.rowid "
-                      "WHERE 1=1 AND entries_fts MATCH ? AND " + admissible + ")" for _ in terms]
+        # Look up the state by rowid for each FTS hit. With statistics from a
+        # nearly empty store, even an FTS-first join can rescan entries per hit.
+        term_count = (
+            "(SELECT count(*) FROM entries_fts WHERE entries_fts MATCH ? "
+            "AND (SELECT e.knowledge_state FROM entries e WHERE e.rowid = entries_fts.rowid) "
+            "IN (" + states_sql + "))"
+        )
         values = list(states)
         for term in terms:
             values += [fts_expression([term])] + states
         row = conn.execute("SELECT (SELECT count(*) FROM entries e WHERE 1=1 AND " + admissible + "), " +
-                           ", ".join(subqueries), values).fetchone()
+                           ", ".join([term_count] * len(terms)), values).fetchone()
         total, counts = row[0], dict(zip(terms, row[1:]))
     else:
         total, counts = 0, dict.fromkeys(terms, 0)
@@ -677,31 +683,6 @@ def concept_alias_matches(record, query):
     return sorted({alias for value in record.get("aliases", [])
                    if (alias := phrase(value)) and (" " + alias + " ") in query_phrase
                    and (alias not in STOPWORDS or phrase(query) == alias)})
-
-
-def concept_projects(conn, node_ref, max_edge_dt=None):
-    """Only a sourced, confirmed outgoing used_in edge defines concept scope."""
-    if not table_exists(conn, "graph_edges"):
-        return []
-    rows = conn.execute("""
-        SELECT p.id, e.sources, e.created_at, e.updated_at FROM graph_edges e
-            JOIN projects p ON e.to_ref = 'project:' || p.id
-        WHERE e.from_ref = ? AND e.kind = 'used_in'
-            AND e.knowledge_state = 'confirmed'
-        ORDER BY p.id
-    """, (node_ref,))
-    return sorted({row[0] for row in rows if json.loads(row[1]) and _edge_within_as_of(row, max_edge_dt)})
-
-
-def entity_projects(conn, node_ref, kind, states, max_edge_dt=None):
-    if kind == "artifact":
-        return freshness.freshness_project_ids(conn, node_ref, {"kind": kind}, max_edge_dt=max_edge_dt)
-    if kind == "concept":
-        return concept_projects(conn, node_ref, max_edge_dt=max_edge_dt)
-    if kind == "tool":
-        from . import tool_catalog
-        return tool_catalog.project_ids(conn, node_ref, states, max_edge_dt=max_edge_dt)
-    return []
 
 
 def project_match_reason(conn, ref, record, states, project, max_edge_dt=None):
@@ -1430,6 +1411,175 @@ def recall(conn, args, api, *, bounded=True, additional_matches=None):
     return response
 
 
+def _task_checkpoints(conn, item, record, project, checked_project):
+    """Only a direct task lookup or scoped checkpoint hit identifies whose current decisions to show."""
+    if (record.get("kind") != "task" or not item["ref"].startswith("entry:")
+            or not {"exact_id", "exact_jira_key", "checkpoint"}.intersection(item["reasons"])):
+        return None
+    # Project is a ranking boost for ordinary recall. For a checkpoint it is
+    # a strict scope, including when a task belongs to more than one project.
+    if checked_project and project and checked_project != project:
+        return None
+    projects = record["project_ids"]
+    scope = checked_project or project or (projects[0] if len(projects) == 1 else None)
+    if not scope or scope not in projects:
+        return None
+    from . import checkpoints
+    preview = checkpoints.preview(conn, record["id"], scope, preferred=item.get("checkpoint_id"))
+    if preview and "checkpoint" in item["reasons"]:
+        for match in ("exact", "approximate"):
+            if "checkpoint_condition_" + match in item["reasons"]:
+                preview["condition_match"] = match
+    return preview
+
+
+def _prefer_exact_conditions(items):
+    """Keep actual inputs ahead of similar prose, including after semantic reranking."""
+    preferred = EXACT_QUERY_ROUTES | {"checkpoint_condition_exact"}
+
+    def priority(item):
+        if not preferred.isdisjoint(item["reasons"]):
+            return 0
+        return 1 if "checkpoint_condition_punctuation" in item["reasons"] else 2
+
+    if any("checkpoint_condition_exact" in item["reasons"] or "checkpoint_condition_punctuation" in item["reasons"]
+           for item in items):
+        items.sort(key=priority)
+
+
+def _condition_pairs(question):
+    """Preserve values like decimal(18,2), batch[0] and 2,000 verbatim."""
+    wrappers = {"(": ")", "[": "]", "{": "}", '"': '"', "'": "'", "`": "`"}
+    # A comma or semicolon separates two assignments only when a key follows.
+    # A value ends at whitespace or the next assignment, never at punctuation
+    # inside it. Remove a matching wrapper only if it opened before the key.
+    markers = list(re.finditer(r"""(?:^|\s|[,;]\s*)([(\[{"'`]?)([\w.-]+)\s*=\s*""", question))
+    pairs = []
+    for i, marker in enumerate(markers):
+        opener, key = marker.groups()
+        stop = markers[i + 1].start() if i + 1 < len(markers) else len(question)
+        tokens = question[marker.end():stop].split(maxsplit=1)
+        value = tokens[0] if tokens else ""
+        if opener and value.endswith(wrappers[opener]):
+            value = value[:-1]
+        pairs.append((key, value))
+    return pairs, bool(pairs) and len(pairs) == question.count("=") and all(v for _, v in pairs)
+
+
+def _checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api):
+    """Match tasks through their current scoped topic checkpoints (never historical snapshots)."""
+    if project and anchor_project and project != anchor_project:
+        return
+    if not table_exists(conn, "metadata"):
+        return
+    from . import checkpoints, search_index
+    scope_project = anchor_project or project
+    cp_terms = [normalize(term) for term in terms if len(term) > 1]
+    measured = measurements.MeasurementQuery(question_text)
+    conditions, complete = _condition_pairs(question_text)
+    if conditions:
+        # A structured match shares at least one key. Even one-letter keys
+        # and stop words have prefixes, while punctuation-only keys may not.
+        words = [WORDS.search(normalize(key)) for key, _ in conditions]
+        probes = {word.group() for word in words} if all(words) else set()
+    else:
+        probes = measured.lookup_terms().union(cp_terms)
+        for term in cp_terms:
+            probes.update(search_prefixes(term))
+        if not probes:
+            return
+    gate, patterns = search_index.annotation_gate(conn, probes) if probes else ("", [])
+    subjects, symbols = technical_subjects(query), short_subjects(query)
+    anchors = source_anchors.query_anchors(conn, query, project=anchor_project)
+    best_by_ref = {}
+    records = {}
+    for proj, task_id, point in checkpoints.current_points(conn, scope_project, gate=gate, patterns=patterns):
+        recorded = point.get("conditions", {})
+        if conditions and not any(key in recorded for key, _ in conditions):
+            continue
+        ref = "entry:" + task_id
+        if ref not in records:
+            records[ref] = load_record(conn, ref, states, api)
+        record = records[ref]
+        if record is None or record.get("kind") != "task" or proj not in record.get("project_ids", ()):
+            continue
+        if not scope_project and len(record["project_ids"]) != 1:
+            continue
+        matched_anchors = source_anchors.record_matches(conn, "entry", record, anchors, project=anchor_project) if anchors else []
+        if not satisfies_keys(record, keys, matched_anchors):
+            continue
+        cp_norm = normalize(" ".join(checkpoints.search_fields(point)))
+        cp_stems = word_stems([cp_norm])
+        term_hits = {t for t in cp_terms if matches_term(t, cp_norm) or (term_stem(t) and term_stem(t) in cp_stems)}
+        rows = [row for src in (point.get("sources") or ()) if isinstance(src, dict)
+                for row in (src.get("measurements") or ()) if isinstance(row, dict)]
+        lexical_m = (" ".join(measurements.lexical_text(row[f], measured.unit_words)
+                              for row in rows for f in measurements.NARRATIVE_FIELDS if isinstance(row.get(f), str))
+                     if measured.words and rows else "")
+        units = {row["unit"].strip() for row in rows if isinstance(row.get("unit"), str)}
+        measurement_hits = set(measured.word_hits(lexical_m, units)) if rows else set()
+        exact_units = set()
+        for row in rows:
+            if all(isinstance(row.get(f), str) for f in measurements.FIELDS):
+                nums, sp_units = measured.quantity_hits(row)
+                measurement_hits.update(nums)
+                exact_units.update(sp_units)
+        if measured.numbers and not measured.has_quantity_hit(measurement_hits):
+            if any(unit for _, unit in measured.numbers) and "=" not in question_text:
+                continue
+            measurement_hits.clear()
+            exact_units.clear()
+        matched = term_hits | measurement_hits
+        exact = complete and all(recorded.get(k) == v for k, v in conditions)
+        # A sentence may end in workers=2? The literal value wins if it
+        # exists. Otherwise keep this near match ahead of unrelated inputs.
+        near = complete and not exact and all(
+            recorded.get(k) in (v, v.rstrip("?!.,;:…")) for k, v in conditions)
+        if exact or near:
+            matched.update(k + "=" + recorded[k] for k, _ in conditions)
+        if not matched:
+            continue
+        if not (exact or near) and cp_terms and not (measured.numbers and measurement_hits):
+            rec_fields = record_fields(record)
+            combined_hits = set(term_hits) | {t for t in cp_terms if term_points(t, rec_fields)}
+            min_terms = 2 if len(cp_terms) >= 3 else 1
+            if len(combined_hits) < min_terms or (len(combined_hits) / len(cp_terms)) < COVERAGE_THRESHOLD:
+                continue
+        written_units = measured.matched_quantity_units(measurement_hits) if rows else ()
+        annotated = dict(record, summary=" ".join((record["summary"], cp_norm, *units, *measurement_hits, *written_units, *exact_units)))
+        if not (exact or near) and not (keys and matches_key(record, keys)) and (
+            not matches_subject(annotated, subjects, matched_anchors=matched_anchors)
+            or not matches_short_subjects(annotated, symbols, matched_anchors=matched_anchors)
+        ):
+            continue
+        score = 2 * len(matched) + 28 * len(matched) / max(len(terms), len(cp_terms), len(matched))
+        reasons = ["checkpoint"]
+        if conditions:
+            reasons.append("checkpoint_condition_exact" if exact else "checkpoint_condition_approximate")
+            if near:
+                reasons.append("checkpoint_condition_punctuation")
+        if measurement_hits:
+            reasons.append("measurement")
+        for hit in matched_anchors:
+            score += 35
+            reasons.append("source_anchor:" + hit[:64])
+        if exact_units and terms:
+            score += 0.5 * len(exact_units) / len(terms)
+        p_reason = project_match_reason(conn, ref, record, states, project)
+        if p_reason:
+            score += 18
+            reasons.append(p_reason)
+        prev = best_by_ref.get(ref)
+        if prev is None or (exact, near, score, point["created_at"]) > (
+                "checkpoint_condition_exact" in prev["reasons"], "checkpoint_condition_punctuation" in prev["reasons"],
+                prev["score"], prev["checkpoint_time"]):
+            best_by_ref[ref] = {"ref": ref, "record": record, "score": score, "reasons": reasons,
+                                "checkpoint_id": point["id"], "checkpoint_time": point["created_at"]}
+    for item in best_by_ref.values():
+        del item["checkpoint_time"]
+        yield item
+
+
 def recall_with_terms(conn, args, api, *, bounded=True, additional_matches=None, planning_matches=None):
     """Return the response and the measurement query with issue routing keys removed."""
     # CLI callers already own a read transaction. Direct API callers need the
@@ -1499,9 +1649,14 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     direct_by_ref, fts_truncated, backend, discarded_weak = candidates(
         conn, query, terms, keys, states, project, api, trace, **cand_options
     )
+    extra_streams = []
+    if max_edge_dt is None:
+        extra_streams.append(_checkpoint_matches(conn, query, question_text, terms, keys, states, project, anchor_project, api))
     if additional_matches is not None:
-        for item in additional_matches(conn, query, observation_query.terms, keys, states, project, api,
-                                       decision_terms=terms, measured=observation_query):
+        extra_streams.append(additional_matches(conn, query, observation_query.terms, keys, states, project, api,
+                                                decision_terms=terms, measured=observation_query))
+    for stream in extra_streams:
+        for item in stream:
             ref = item["ref"]
             if selection_filter or max_edge_updated_at is not None:
                 if ref.startswith("edge:"):
@@ -1523,12 +1678,15 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
                     item = dict(item, record=loaded)
                 direct_by_ref[ref] = item
             else:
+                if "checkpoint_id" in item:
+                    existing["checkpoint_id"] = item["checkpoint_id"]
                 existing["score"] = max(existing["score"], item["score"])
                 existing["reasons"].extend(reason for reason in item["reasons"] if reason not in existing["reasons"])
     # Weak cards never seed the graph and never count as candidates or answers.
     direct, weak, absent_terms, coverage_rule = coverage_gate(
         conn, rank(direct_by_ref.values()), terms, keys, states, backend == "fts5", trace, anchors=anchors, history=history
     )
+    _prefer_exact_conditions(direct)
     # Meaning orders what the words found and proposes unverified leads. It is not
     # consulted when the query names a record exactly, is an opaque anchor, or is only an issue key.
     exact_query = (
@@ -1564,7 +1722,8 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     graph_only = rank(item for node_ref, item in graph_by_ref.items() if node_ref not in {x["ref"] for x in direct[:args.limit]})
     protected = sum(
         any(
-            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias"}
+            reason in {"exact_id", "exact_jira_key", "exact_alias", "exact_concept_alias",
+                          "checkpoint_condition_exact", "checkpoint_condition_punctuation"}
             or reason.startswith("source_anchor:")
             for reason in item["reasons"]
         )
@@ -1585,6 +1744,7 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
     selected_direct = direct[:args.limit - len(additions)]
     if reordered:
         selected_direct = evidence_order(selected_direct, ranked)
+        _prefer_exact_conditions(selected_direct)
     chosen = selected_direct + additions
     if trace:
         trace.selection(direct, graph_by_ref, chosen, fts_truncated, graph_truncated)
@@ -1599,7 +1759,9 @@ def _recall(conn, args, api, *, bounded=True, additional_matches=None, planning_
             record = load_record(conn, item["ref"], states, api, counts_only=True, max_edge_dt=max_edge_dt)
         elif item["ref"] in direct_by_ref:
             measurements.restore(conn, item["ref"].partition(":")[0], record, counts_only=True)
-        output = compact.card(record, item["ref"], summary_chars=1100)
+        # Live topic heads cannot be used to reconstruct a historical answer.
+        preview = _task_checkpoints(conn, item, record, project, anchor_project) if max_edge_dt is None else None
+        output = compact.card(record, item["ref"], summary_chars=1100, checkpoints=preview)
         lead = compact.authored_lead(record.get("summary") or "")
         if lead and len(lead) <= 1100:
             authored_leads[item["ref"]] = lead

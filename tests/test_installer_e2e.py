@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,31 @@ class InstallerLifecycleTests(unittest.TestCase):
     make_wheel = lifecycle.UpdateWheelLifecycleTests.make_wheel
     feed_fixture = lifecycle.UpdateWheelLifecycleTests.feed_fixture
     run_process = lifecycle.UpdateWheelLifecycleTests.run_process
+
+    def check_reminder_after_rollback(self, home, console):
+        # The original Python now has only the bootstrap. Run the actual profile
+        # command since a successful setup status cannot detect a silent hook.
+        hooks = json.loads((home / ".claude/settings.json").read_text())["hooks"]
+        command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
+        repo = self.root / "project"
+        repo.mkdir()
+        project = {"id": "demo", "name": "Demo", "repo_path": str(repo)}
+        payload = self.root / "project.json"
+        payload.write_text(json.dumps(project))
+        self.run_process([console, "--workspace", "alpha", "project", "upsert", "--json", payload])
+        event = {"hook_event_name": "PostToolUse", "session_id": "sample", "cwd": str(repo),
+                 "tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_response": {"exit_code": 0}}
+
+        def invoke():
+            result = subprocess.run(command, input=json.dumps(event), env=self.environment, cwd=repo,
+                                    capture_output=True, text=True, check=True, timeout=10)
+            return json.loads(result.stdout)
+
+        self.assertEqual(invoke(), {})
+        self.run_process([console, "--chat", "claude:sample", "chat", "bind", "alpha"])
+        reply = invoke()
+        self.assertIn("hookSpecificOutput", reply)
+        self.assertIn("checkpoint", reply["hookSpecificOutput"]["additionalContext"])
 
     def test_zipapp_install_repeat_update_and_rollback_preserve_user_state(self):
         with tempfile.TemporaryDirectory(prefix="richi-setup-lifecycle-") as temporary:
@@ -64,6 +90,9 @@ class InstallerLifecycleTests(unittest.TestCase):
             # Retry the same owned installation; adopt only with explicit consent.
             configured = json.loads(self.run_process([*command, "--yes", "--replace-skill"]).stdout)
             self.assertEqual(configured["status"], "configured")
+            self.assertEqual(configured["checkpoint_hooks"], "remind")
+            self.assertTrue(Path(plan["checkpoint_script"]).is_file())
+            self.assertIn("--mode remind", Path(plan["checkpoint_settings"]).read_text())
             backup = list((home / ".agents/richi-skill-backups").glob("richi-*"))
             self.assertEqual(len(backup), 1)
             self.assertEqual((backup[0] / "SKILL.md").read_bytes(), b"My customized existing skill")
@@ -79,6 +108,11 @@ class InstallerLifecycleTests(unittest.TestCase):
             repeated = json.loads(self.run_process([*command, "--yes"]).stdout)
             self.assertEqual(repeated["changes"], [])
             self.assertEqual(instructions.read_bytes(), installed_instructions)
+            disabled = json.loads(self.run_process([*command, "--yes", "--checkpoint-hooks", "off"]).stdout)
+            self.assertEqual(disabled["checkpoint_hooks"], "off")
+            self.assertFalse(Path(plan["checkpoint_script"]).exists())
+            repeated = json.loads(self.run_process([*command, "--yes"]).stdout)
+            self.assertEqual((repeated["checkpoint_hooks"], repeated["changes"]), ("off", []))
             self.run_process([console, "setup", "--agent", "claude", "--yes", "--no-path"])
             claude_skill = home / ".claude/skills/richi"
             self.assertEqual(claude_skill.resolve(), skill.resolve())
@@ -115,6 +149,7 @@ class InstallerLifecycleTests(unittest.TestCase):
             self.assertEqual(instructions.read_bytes(), installed_instructions)
             for path, contents in protected.items():
                 self.assertEqual(path.read_bytes(), contents, str(path))
+            self.check_reminder_after_rollback(home, console)
             # Neither an update nor rollback may discard local skill edits.
             with (skill / "SKILL.md").open("a") as stream:
                 stream.write("\nUser edit\n")
@@ -138,7 +173,9 @@ class InstallerLifecycleTests(unittest.TestCase):
                               "--output", archive])
             configured = json.loads(self.run_process([
                 sys.executable, "-I", archive, "--agent", "cursor", "--yes", "--no-path", "--wheel", wheels["0.1.0"],
-                "--manifest", self.root / "0.1.0-manifest.json"]).stdout)
+                "--manifest", self.root / "0.1.0-manifest.json", "--checkpoint-hooks", "once"]).stdout)
+            self.assertEqual(configured["checkpoint_hooks"], "once")
+            self.assertIn("--mode once", (home / ".cursor/hooks.json").read_text())
             console, python = home / ".local/bin/richi", Path(configured["prefix"]) / "bin/python"
             for agent in ("codex", "claude", "antigravity"):
                 self.run_process([console, "setup", "--agent", agent, "--yes", "--no-path"])

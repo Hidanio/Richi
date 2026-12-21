@@ -3,25 +3,62 @@
 
 English | [Русский](SETUP.ru.md)
 
-The example connects Codex. For Claude Code, replace `codex` with `claude`.
+If Richi is installed, open `richi agents` in a terminal or go straight to
+[checkpoint settings](#checkpoint-hooks). For a first installation, expand
+your client’s row.
+
+On a new installation, the commands below schedule checks every six hours
+and install compatible stable releases automatically. For manual updates,
+replace `--auto-update` with `--no-auto-update`. Omit `--yes` to review the
+plan before confirming it in a terminal.
+
+To check which agents and options the published installer supports, replace
+`--agent ID --yes --auto-update` with `--help` in your client’s command.
+**Installer 1.5.1** accepts neither update flag. Omit the flag with that
+version. After installation, you can enable automatic updates with
+`richi update auto enable --interval 6h --install`.
+
+<details>
+<summary>Install for Claude Code</summary>
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
+```
+
+</details>
+
+<details>
+<summary>Install for Cursor</summary>
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent cursor --yes --auto-update
+```
+
+</details>
+
+<details>
+<summary>Install for Antigravity</summary>
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent antigravity --yes --auto-update
+```
+
+</details>
+
+<details>
+<summary>Install for Codex</summary>
 
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes --auto-update
 ```
 
-On a new installation this command schedules checks every six hours and
-installs compatible stable releases automatically. For manual updates,
-replace `--auto-update` with `--no-auto-update`.
+</details>
 
-To see which options the published installer supports, replace
-`--agent codex --yes --auto-update` with `--help`. Installer 1.5.1 accepts
-neither update flag. Omit them from the examples when using that installer.
-After installation, run `richi update auto enable --interval 6h --install`
-if you want automatic updates.
-
-For local Cursor Agent (Richi 1.2.0+) or Antigravity (1.2.2+), replace
-`codex` with `cursor` or `antigravity`. If your agent is missing from
-the installer help, [install Richi from source](INSTALLATION.md).
+See the notes for [Claude Code](#claude-code), [Cursor](#local-cursor-agent),
+[Antigravity](#antigravity) and [Codex](#codex). If your client is missing
+from the installer help, check the [source installation guide](INSTALLATION.md).
+Custom clients can
+[send events through the CLI](../skills/richi/references/CHECKPOINTS.md#other-clients).
 
 You need macOS or Linux, curl and Python 3.9+ with sqlite3, venv and ensurepip.
 On Debian/Ubuntu you may also need `python3-venv`. Git is required for repository history.
@@ -30,72 +67,68 @@ The installer puts a fixed release in `~/.local/share/richi/venv`, creates the
 `~/.local/bin/richi` command and connects the Richi skill to the agent you chose.
 Omitting `--agent` selects Codex.
 
-- Omit `--yes` to review the plan in a terminal. On a fresh online install of
-  the latest release, confirming the plan enables automatic updates every
-  six hours. Use
-  `--no-auto-update` to leave the schedule off.
-- In scripts, `--yes` alone leaves updates off. Add `--auto-update` to enable them.
-- Installing a specific version or a local wheel leaves updates off. The installer
-  rejects `--auto-update` with `--version` or `--wheel`.
-- Rerunning the installer for an existing installation preserves the update
-  policy, including checks only, disabled updates and a pause after rollback.
-  Once the installer marks the package as installed, retrying agent setup
-  keeps the schedule even with `--auto-update`. Check with `richi update auto status`.
-  If creation stopped before that point, the retry starts a new installation.
-  Repeat `--no-auto-update` to keep updates off.
-  If a rerun changes the active release or switches Python, automatic
-  installation can pause at the next check. Confirm the new environment with
-  `richi update auto enable --install` to resume it.
-  Use [the update commands](UPDATES.md#background-checks-and-installation-choice)
-  to change it.
-
-If a previous environment was removed but its update schedule is still enabled
-or it left release metadata or an unfinished setup, choose a new `--prefix`.
-This prevents an old task from updating a replacement installation.
-
-If the installer cannot confirm the schedule, Richi remains installed. The
-installer prints a warning and reports `unconfirmed` in `auto_update.status`.
-Run `richi update auto status` to inspect registration. Once the
-scheduler is available, run `richi update auto enable --interval 6h --install`
-to enable automatic updates.
+If `install.sh --help` lists `--checkpoint-hooks`, new connections use
+[checkpoint reminders](#checkpoint-hooks) in `remind` mode by default.
+To skip checkpoint hooks, add `--checkpoint-hooks off` before `--yes` in the
+command above. To allow a final review that may cost another model
+call, use `--checkpoint-hooks once`. Read the permission instructions for the
+selected client in `next_step`. In Codex, review and approve Richi’s commands
+in `/hooks` or Settings → Hooks.
 
 Open a new chat in the selected agent and choose its workspace. The agent can
 initialize an empty store after selection. Open a new terminal for the PATH
 change or use `~/.local/bin/richi` immediately. The installer can run before you have a workspace database. It leaves existing
 workspace settings, chat bindings and data in place.
 
+<a id="настройки-обновлений-при-установке"></a>
+## Update settings at installation
+
+The schedule applies to every workspace that uses this installation.
+Check it with `richi update auto status`.
+
+- On a first online installation of the latest release, confirming the
+  interactive plan enables automatic updates every six hours unless you
+  specify `--no-auto-update`.
+- With `--yes`, the installer enables the schedule only if you also pass
+  `--auto-update`.
+- A new installation from a pinned version or local wheel leaves the schedule
+  off. The installer rejects `--auto-update` with `--version` or `--wheel`.
+
+Rerunning the installer preserves your update settings, including checks
+only, disabled updates and a pause after rollback. If agent setup failed
+after the installer marked the package as installed, a retry keeps those
+settings even with `--auto-update`. If creation stopped before that point,
+the retry starts a new installation. Repeat `--no-auto-update` to keep
+updates off.
+
+An online rerun can change the active release. It can also switch to a private
+Python even if the Richi version stays the same. Automatic installation can then
+pause at the next check. To resume, confirm the new environment with
+`richi update auto enable --install`. This clears any blocked release and
+sets the interval to six hours. To keep a custom interval, include it with
+`--interval`. See [update settings](UPDATES.md#background-checks-and-installation-choice).
+
+If you removed a previous environment but its schedule is still enabled or
+its release metadata or setup journal remains, choose a new `--prefix`.
+This prevents an old task from updating the replacement installation.
+
+If the installer cannot confirm the schedule, Richi remains installed. The
+installer prints a warning and reports `unconfirmed` in `auto_update.status`.
+Check registration with `richi update auto status`. Once the scheduler is
+available, run `richi update auto enable --interval 6h --install` to enable
+automatic updates.
+
 <a id="область-действия-и-существующие-настройки"></a>
 ## Scope and existing settings
 
-For Codex, setup links `~/.agents/skills/richi` and covers local chats
-in the selected profile, including projectless chats. It uses `${CODEX_HOME:-$HOME/.codex}/AGENTS.md`, unless a nonempty
-`AGENTS.override.md` takes precedence. Other profiles, remote hosts, cloud agents
-and other agent products need their own setup. Open chats may retain old instructions.
+Setup configures the selected client's local profile. Other profiles and
+hosts need their own setup. Open chats may retain earlier instructions.
+A successful connection verifies the installed files. Check permission to
+run hooks in the client.
 
 The instruction block authorizes scoped memory use and saving useful outcomes
 during substantive work. Explicit read-only requests and workspace isolation
-still apply. Project/user instructions can narrow behavior. Setup never edits
-`config.toml`, weakens approval settings or bypasses disabled skills. Success
-verifies installed files, not whether an agent follows every instruction.
-Setup refuses instructions exceeding Codex's default 32 KiB discovery budget;
-custom lower budgets and disabled skills must be reconciled in Codex settings.
-See official [skills](https://learn.chatgpt.com/docs/build-skills) and
-[instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
-
-Codex can disable an individual skill by its `SKILL.md` path in
-`[[skills.config]]` in `$CODEX_HOME/config.toml`. If you are upgrading from
-v1.2.0 or earlier and disabled the skill by its resolved package path, first
-add `enabled = false` for the absolute path to
-`~/.agents/skills/project-memory/SKILL.md`, using your home directory in place
-of `~`. The old updater changes the package target on the first upgrade.
-Once the installed launcher supports the rename, if setup, an update or a dev
-switch would enable a previously disabled skill, it stops before changing
-the links. To keep it disabled, retain the existing entry and add an entry
-with `enabled = false` for the exact destination `SKILL.md` printed in the
-message, then retry. Keeping both paths also protects rollback. On Python
-3.9–3.10 Richi uses pip's TOML reader when available. Without a reader a
-possible disabled-skill setting defers the change until the configuration
-can be checked with a TOML-capable installation.
+still apply. Project or user instructions can narrow the scope.
 
 PATH setup supports zsh (`$ZDOTDIR/.zshrc` or `~/.zshrc`), bash (`~/.bashrc` plus
 its first existing login profile, defaulting to `~/.bash_profile` on macOS or
@@ -107,15 +140,18 @@ stable absolute command included in the instruction block.
 <a id="проверка-повторный-запуск-и-принятие-существующих-skills"></a>
 ## Inspect, repeat and adopt existing skills
 
-For a preview, download the installer and inspect its supported agents. This example uses Codex.
+Download the installer and check its agent list. Use your client’s ID to
+preview the plan. This example uses Cursor.
 
 ```sh
 curl -fL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh -o richi-install.sh
 less richi-install.sh
 sh richi-install.sh --help
-sh richi-install.sh --agent codex --dry-run --auto-update
-sh richi-install.sh --agent codex --yes --auto-update
+sh richi-install.sh --agent cursor --dry-run --auto-update
 ```
+
+The preview leaves the client unchanged. To install, repeat the last command
+without `--dry-run` and confirm the plan in the terminal.
 
 The bootstrap downloads a standalone installer over HTTPS and verifies its
 SHA256 before execution. The installer verifies the official wheel's checksum,
@@ -127,28 +163,20 @@ its bundled pip. The system Python starts the installer. On other supported
 systems the installer creates a virtual environment with that Python and upgrades
 pip there. Offline installation with a local wheel keeps the original Python.
 
-Repeating the command reuses an installer-owned environment, checks for a newer
+Repeating the installation reuses the managed environment, checks for a newer
 stable release and reconciles setup without duplicate instruction blocks.
 Interrupted first environments are retained as `.interrupted-*` backups before
 retrying creation. Installer `--dry-run` shows the agent's parent
 `skills_directory`. The selected release chooses the skill subdirectory,
 which can depend on its rollback target. The installed command shows the exact
-path and checks for integration conflicts. The examples below use
-Codex. For other clients, pass the same `--agent` as at first installation.
+path and checks for integration conflicts.
 
-```sh
-richi setup --dry-run
-richi setup --yes
-richi setup --status
-```
+For an existing installation, choose [your client’s setup command](#checkpoint-hooks).
+Add `--dry-run` to preview it or `--yes` to apply a reviewed plan without prompting.
 
-Existing custom skills require explicit adoption:
-
-```sh
-sh richi-install.sh --agent codex --yes --auto-update --replace-skill
-# Or, with a supported existing installation:
-richi setup --yes --replace-skill
-```
+To let Richi manage an existing custom skill, add `--replace-skill` to the
+installer or `richi setup` command for the selected client. Check the paths
+in the plan first.
 
 For Codex, existing directories/links are moved to `~/.agents/richi-skill-backups/`, outside
 skill discovery. Symlink targets remain untouched. Legacy `${CODEX_HOME}/skills/project-memory`
@@ -224,9 +252,10 @@ the latest `config set dev` in any registered workspace; ad hoc `--config` or
 links; before rolling back to 1.1.0 or older, run `richi config set dev false`.
 Details: [what dev switches](INSTALLATION.md#what-dev-switches).
 
-`richi setup --status` reports `skill_mode` (`release` or `dev`) and the expected
-`skill_link`. A dev link whose checkout lost its skill is `repair_required` with
-`dev_skill_error`; `richi setup --yes` then restores the release skill. An agent
+Check the selected agent’s `skill_mode` (`release` or `dev`) and expected
+`skill_link` with its [status command](#checkpoint-hooks). If the development
+checkout loses its skill, Richi reports `repair_required` and `dev_skill_error`.
+Run setup again for that agent to restore its release skill. An agent
 connected later follows the links of the agents already connected. An existing link that already
 points to exactly the managed target is adopted without `--replace-skill`; other
 existing skills still require it. Setup never edits the source checkout.
@@ -242,17 +271,20 @@ Codex. For another agent, add the option listed by `python3 -I richi-installer.p
 python3 -I richi-installer.pyz --yes --wheel richi-X.Y.Z-py3-none-any.whl --manifest richi-release.json
 ```
 
-Offline mode uses ensurepip without an online pip upgrade. Repeating the same
-initial wheel is idempotent; a different wheel requires a new prefix or the
-verified `richi update apply --version X.Y.Z` path. Online installer `--version`
-pins the wheel version, not the bootstrap download. The release workflow tests
-the exact wheel and installer on Python 3.9, 3.12, 3.14 and 3.15 on Linux and
-Python 3.9 and 3.15 on macOS before publishing; see [RELEASING.md](RELEASING.md).
+Offline mode uses ensurepip and keeps its bundled pip version. Repeating
+the installation with the same initial wheel reuses the environment. For
+a different wheel, choose a new `--prefix` or update online with
+`richi update apply --version X.Y.Z`. The `--version` option pins the wheel
+version. The bootstrap script always downloads the latest stable installer.
+
+Before publishing, CI tests the exact wheel and installer on Python 3.9, 3.12,
+3.14 and 3.15 on Linux and Python 3.9 and 3.15 on macOS.
+See the [release guide](RELEASING.md).
 
 <a id="резервные-копии-восстановление-и-удаление"></a>
 ## Backups, recovery and removal
 
-`richi setup --status` is read-only and reports managed paths and pending recovery.
+The [status command](#checkpoint-hooks) for each agent reports managed paths and pending recovery without making changes.
 Setup output gives the private `setup-backups` directory. Its JSON files retain
 original bytes (base64), modes, links and adoption backup paths. They can contain
 private instructions: do not publish them. Keep a pending `setup-pending.json`
@@ -260,10 +292,12 @@ and installation generations intact for recovery. If files changed after a
 crash, back up both versions and reconcile the reported path before retrying;
 automatic recovery refuses to overwrite those edits.
 
-To remove this Richi installation manually, first disable automatic updates. For
-Antigravity, remove the dedicated `~/.gemini/config/rules/richi.md` rule file
-(or legacy `richi-project-memory.md` on unmigrated 1.2–1.4 profiles). For Cursor,
-remove the Richi `sessionStart` entry from `~/.cursor/hooks.json` and the dedicated
+To remove this Richi installation manually, first disable automatic updates
+and [turn off checkpoint hooks](#checkpoint-hooks) for each agent that uses
+them. For Antigravity, remove the dedicated rule file
+`~/.gemini/config/rules/richi.md` (or legacy `richi-project-memory.md` on
+unmigrated 1.2–1.4 profiles). For Cursor, remove the Richi `sessionStart`
+entry from `~/.cursor/hooks.json` and the dedicated
 `~/.cursor/richi/session_start.py` and `~/.cursor/rules/richi.mdc` (or legacy
 `richi-project-memory.mdc`) files. For Codex or Claude Code, remove only the `richi:project-memory` block
 from the reported global instruction file. For Claude Code also remove the Richi
@@ -278,8 +312,11 @@ the integration never requires deleting the whole AGENTS.md file.
 
 If Richi is already installed, start with `richi agents --status` in a terminal.
 This read-only command lists the clients this package supports, whether it
-detected each client and whether it is configured. Run `richi agents` to open
-the interactive menu. Connect each client you want to use.
+detected each client and which checkpoint mode each connection uses. Run
+`richi agents` to open the interactive menu. Select a connected agent to
+change its mode or turn off checkpoint hooks. New connections default to
+`remind`. To select another mode from the start, use
+[setup with an explicit mode](#checkpoint-hooks).
 
 On Richi 1.0.1, use `richi setup --yes` to connect Codex and `richi setup --status`
 to inspect it. That launcher predates the agents menu and the `--agent` option.
@@ -288,6 +325,32 @@ later, and Antigravity requires 1.2.2 or later. Once a stable release supports y
 on the older installation. Check that the client appears in `richi setup --help`
 before connecting it. The installed launcher supplies the agent choices even
 in dev mode.
+
+### Codex
+
+For Codex, setup links `~/.agents/skills/richi` and covers local chats
+in the selected profile, including projectless chats. It uses `${CODEX_HOME:-$HOME/.codex}/AGENTS.md`, unless a nonempty
+`AGENTS.override.md` takes precedence. Setup preserves `config.toml`,
+approval settings and disabled skills. It refuses instructions exceeding
+Codex's default 32 KiB discovery budget. Check Codex settings if you lowered
+the limit or disabled any skills.
+See official [skills](https://learn.chatgpt.com/docs/build-skills) and
+[instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
+
+Codex can disable an individual skill by its `SKILL.md` path in
+`[[skills.config]]` in `$CODEX_HOME/config.toml`. If you are upgrading from
+v1.2.0 or earlier and disabled the skill by its resolved package path, first
+add `enabled = false` for the absolute path to
+`~/.agents/skills/project-memory/SKILL.md`, using your home directory in place
+of `~`. The old updater changes the package target on the first upgrade.
+Once the installed launcher supports the rename, if setup, an update or a dev
+switch would enable a previously disabled skill, it stops before changing
+the links. To keep it disabled, retain the existing entry and add an entry
+with `enabled = false` for the exact destination `SKILL.md` printed in the
+message, then retry. Keeping both paths also protects rollback. On Python
+3.9–3.10 Richi uses pip's TOML reader when available. Without a reader a
+possible disabled-skill setting defers the change until the configuration
+can be checked with a TOML-capable installation.
 
 ### Antigravity
 
@@ -309,8 +372,9 @@ skills are backed up under `~/.gemini/config/richi-skill-backups/` when
 
 Open a new Antigravity chat. Antigravity passes `ANTIGRAVITY_CONVERSATION_ID`
 and `ANTIGRAVITY_AGENT=1` to command shells, and Richi identifies the chat as
-`antigravity:<id>`. Choose a workspace once per chat. Delegated subagents
-receive their own conversation IDs, so the parent agent passes
+`antigravity:<id>`. If the variable with the ID is missing, pass the actual
+conversation ID with `--chat antigravity:<id>`. Choose a workspace once per chat.
+Delegated subagents receive their own IDs, so the parent agent passes
 `--chat antigravity:<id>` when delegating Richi work (memory, artifacts, tasks
 or scenarios). If Antigravity's
 terminal sandbox restricts files outside the workspace, such as Richi's user
@@ -378,15 +442,145 @@ release before activation. This applies to Cursor and Antigravity when rolling b
 that predates their adapters. Launcher changes require installing a new package,
 even with dev mode on.
 
+<a id="checkpoint-hooks"></a>
+## Checkpoint reminders in ordinary chats
+
+Richi installs checkpoint hooks for **Claude Code, Cursor, Antigravity and Codex**.
+Check that `richi setup --help` lists `--checkpoint-hooks`. Even in dev mode,
+the installed launcher supplies this option. For a custom client, register
+its skill sources and [connect its chat events](../skills/richi/references/CHECKPOINTS.md#other-clients) separately.
+
+[Compare modes and see how a second agent can use a saved decision](CHECKPOINT_HOOKS.md).
+
+New connections default to `remind`. Repeating setup without `--checkpoint-hooks`
+preserves the current mode, including `off`. Agents connected before this feature
+stay on `off` until you enable hooks for them.
+
+| Mode | What happens |
+| --- | --- |
+| `remind` | Richi can prompt the agent to check a result during the turn. It never requests another turn. |
+| `once` | If a result still needs review at a normal stop, Richi can request one extra review. This can cost another model call. |
+| `off` | Setup skips checkpoint hooks on first connection or removes the managed checkpoint hooks for this agent. Other hooks stay in place. |
+
+### Change the mode in the map
+
+For a connected agent, open the map with `richi map`. Go to **Settings → Checkpoint hooks**
+(**Настройки → Хуки чекпоинтов**). Expand the agent’s row. Select **Хуки выключены**
+(`off`), **Только подсказка агенту** (`remind`) or **Подсказка и проверка в конце**
+(`once`) and save. If you collapse a row before saving, it shows the current
+mode and an unsaved change indicator.
+The choice applies across your workspaces. A read-only tab shows the saved
+modes. Reopen the map from the terminal to edit. If another tab or the CLI
+changed a mode, the map asks you to review the latest choice before saving.
+Changing a mode leaves the agent's other settings intact.
+
+### Choose or change a mode in the terminal
+
+Run `richi agents --status` to see all connections. Open the section for your
+agent and run **one** command. The mode commands work on first connection and
+later. Review the proposed changes before confirming with `y`. For a preview
+only, append `--dry-run` to a mode command. In scripts, `--yes` applies
+the changes without asking. Omitting `--agent` selects Codex.
+
+<details>
+<summary>Claude Code</summary>
+
+- Check mode — `richi setup --agent claude --status`
+- Hints only — `richi setup --agent claude --checkpoint-hooks remind`
+- Allow final review — `richi setup --agent claude --checkpoint-hooks once`
+- Disable checkpoint hooks — `richi setup --agent claude --checkpoint-hooks off`
+- Refresh and keep mode — `richi setup --agent claude`
+
+</details>
+
+<details>
+<summary>Cursor</summary>
+
+- Check mode — `richi setup --agent cursor --status`
+- Hints only — `richi setup --agent cursor --checkpoint-hooks remind`
+- Allow final review — `richi setup --agent cursor --checkpoint-hooks once`
+- Disable checkpoint hooks — `richi setup --agent cursor --checkpoint-hooks off`
+- Refresh and keep mode — `richi setup --agent cursor`
+
+</details>
+
+<details>
+<summary>Antigravity</summary>
+
+- Check mode — `richi setup --agent antigravity --status`
+- Hints only — `richi setup --agent antigravity --checkpoint-hooks remind`
+- Allow final review — `richi setup --agent antigravity --checkpoint-hooks once`
+- Disable checkpoint hooks — `richi setup --agent antigravity --checkpoint-hooks off`
+- Refresh and keep mode — `richi setup --agent antigravity`
+
+</details>
+
+<details>
+<summary>Codex</summary>
+
+- Check mode — `richi setup --agent codex --status`
+- Hints only — `richi setup --agent codex --checkpoint-hooks remind`
+- Allow final review — `richi setup --agent codex --checkpoint-hooks once`
+- Disable checkpoint hooks — `richi setup --agent codex --checkpoint-hooks off`
+- Refresh and keep mode — `richi setup --agent codex`
+
+</details>
+
+You can also select a connected agent in `richi agents`. At the prompt,
+type `remind`, `once` or `off`, review the revised plan and confirm with `y`.
+
+### Verify the connection
+
+1. Check `status` and `checkpoint_hooks` in the output of the status command.
+   A configured mode describes the files Richi installed. The client controls
+   permission to run them.
+2. When you enable or change active hooks, setup displays a permission notice
+   in the terminal and includes it in `next_step`. The map shows a reminder
+   above the agent list. In Codex, review Richi’s
+   `checkpoint_bridge.py` commands in `/hooks` or Settings → Hooks and approve
+   them. In the other clients, review and allow those commands if prompted.
+3. Open a new chat in the registered project and choose its workspace.
+   [Check when your client can deliver a hint](CHECKPOINT_HOOKS.md#clients).
+
+With `off`, project rules may still include a hint for an active assignment.
+Set `RICHI_CHECKPOINT_HOOKS=off` in the client’s environment to silence both
+the hooks and that hint.
+
+### Refresh or remove hooks
+
+Check the paths in the preview. With hooks enabled, setup installs a small
+Python script in the agent profile and updates Claude's `settings.json` or
+the other clients' `hooks.json`. Backups use the usual setup directory.
+An edited registration or script stops the change. Review those edits
+before retrying. If Codex and Claude share a profile directory, each keeps
+its own script. Codex, Cursor and Antigravity use different formats for
+`hooks.json`. Use separate files or enable checkpoint hooks for just one
+agent per file.
+
+After a launcher update, refresh each affected connection using the command
+for your agent above and check permissions again. Before uninstalling Richi or
+rolling back to a launcher without this option, disable checkpoint hooks for
+each connected agent.
+
+Check the event support in your version of [Codex](https://learn.chatgpt.com/docs/hooks), [Claude Code](https://code.claude.com/docs/en/hooks),
+[Cursor](https://cursor.com/docs/agent/hooks) or [Antigravity](https://antigravity.google/docs/hooks/).
+See [checkpoint events and limits](../skills/richi/references/CHECKPOINTS.md#ordinary-chat-events)
+for custom clients, privacy and handling missed events.
+
 ## Adding another agent to Richi
 
-The menu rescans clients supported by the installed Richi package. Supporting a
-new client requires a new package; discovery does not install third-party code.
+The menu lists built-in integrations from the installed package.
+To add a client to this menu, ship an adapter in the package.
+For a custom integration outside the menu, use `richi skill-sources` and
+the [chat event interface](../skills/richi/references/CHECKPOINTS.md#other-clients).
 
-Register a built-in adapter in `launcher/richi_launcher/agent_adapters.py`.
-This literal catalog supplies the setup/installer choices and menu entries.
-Put agent-specific behavior in its module, following `codex_setup.py` or
-`claude_setup.py`:
+Register the agent in `src/richi/agents.py` and its setup adapter in
+`launcher/richi_launcher/agent_adapters.py`. Keep the shell variables and
+chat ID prefixes in sync with `chats.py`. To support checkpoint hooks,
+list the client's events in `checkpoint_setup.EVENTS` and handle its chat
+identity, events and native responses in `checkpoint_bridge.py`.
+
+The setup adapter follows the same interface as `claude_setup.py`.
 
 - `LABEL` and `INSTRUCTION_LIMIT` describe the client and its instruction budget
   (`None` if no smaller limit is known).

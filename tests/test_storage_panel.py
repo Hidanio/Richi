@@ -605,10 +605,10 @@ class StoragePanelLogicTests(unittest.TestCase):
             const sec = s.get('section');
             const isV1 = reqUri === v1 || reqUri.startsWith(v1 + '/');
             const files = isV1
-              ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json' }]
+              ? [{ path: 'metrics.json', size_bytes: 120, mime: 'application/json', uri: v1 + '/metrics.json', sha256: '1'.repeat(64) }]
               : [
-                  { path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json' },
-                  { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html' },
+                  { path: 'metrics.json', size_bytes: 184, mime: 'application/json', uri: v2 + '/metrics.json', sha256: '2'.repeat(64) },
+                  { path: 'report.html', size_bytes: 310, mime: 'text/html', uri: v2 + '/report.html', sha256: '3'.repeat(64) },
                 ];
             if (!sec) {
               body = {
@@ -633,14 +633,14 @@ class StoragePanelLogicTests(unittest.TestCase):
             const targetUri = s.get('uri') || '';
             assert.ok(!targetUri.startsWith('ra:'), 'Content endpoint must receive canonical URI, never shortlink/path');
             if (targetUri.endsWith('/report.html')) {
-              body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false };
+              body = { status: 'ok', binary: false, size_bytes: 310, text: '<h1>Отчёт HTML</h1><script>evil()</script>', truncated: false, sha256: '3'.repeat(64) };
             } else {
               const metrics = new Map([
                 [v1 + '/metrics.json', oldText], [v2 + '/metrics.json', newText],
                 [reportV1 + '/metrics.json', oldReportText], [reportV2 + '/metrics.json', newReportText],
               ]);
               assert.ok(metrics.has(targetUri), 'Unexpected content URI: ' + targetUri);
-              body = { status: 'ok', binary: false, size_bytes: 184, text: metrics.get(targetUri), truncated: false };
+              body = { status: 'ok', binary: false, size_bytes: 184, text: metrics.get(targetUri), truncated: false, sha256: (targetUri.startsWith(v1) ? '1' : '2').repeat(64) };
             }
           } else if (p === '/api/artifacts/diff') {
             const cursor = s.get('after');
@@ -677,7 +677,8 @@ class StoragePanelLogicTests(unittest.TestCase):
         };
 
         """ + before_load + r"""
-        const bundleCode = fs.readFileSync(process.env.STORAGE_JS_PATH, 'utf8');
+        eval(fs.readFileSync('map_assets/markdown.js', 'utf8'));
+        const bundleCode = fs.readFileSync('storage-panel.js', 'utf8');
         eval(bundleCode);
 
         const assertNoDuplicateListeners = (node) => {
@@ -691,7 +692,7 @@ class StoragePanelLogicTests(unittest.TestCase):
         script += ".catch(err => { console.error(err); process.exit(1); });"
         proc = subprocess.run(
             [shutil.which("node"), "-e", script],
-            env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS)},
+            cwd=serve.BASE,
             text=True,
             capture_output=True,
             timeout=15,
@@ -1893,11 +1894,10 @@ class StoragePanelLogicTests(unittest.TestCase):
         globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
         globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 
-        let overviewCalls = 0, releaseGraph;
+        let overviewCalls = 0, releaseGraph, graphHeaders = new Headers({'X-Richi-Store-Id': 'alpha-store'});
         const graphGate = new Promise(resolve => { releaseGraph = resolve; });
         globalThis.fetch = async (url) => {
-          const u = new URL(url, 'http://127.0.0.1');
-          const p = u.pathname;
+          const p = new URL(url, 'http://127.0.0.1').pathname;
           if (p === '/api/storage/overview') {
             overviewCalls += 1;
             return {
@@ -1915,7 +1915,7 @@ class StoragePanelLogicTests(unittest.TestCase):
           if (p === '/api/storage/tree') return { ok: true, status: 200, json: async () => ({ status: 'ok', cards: [] }) };
           if (p === '/api/graph') {
             await graphGate;
-            return { ok: true, status: 200, json: async () => ({ nodes: [], edges: [] }) };
+            return { ok: true, status: 200, headers: graphHeaders, json: async () => ({ nodes: [], edges: [] }) };
           }
           return { ok: true, status: 200, json: async () => ({ status: 'ok', workspaces: [], current: 'alpha' }) };
         };
@@ -1939,9 +1939,12 @@ class StoragePanelLogicTests(unittest.TestCase):
           assert.match(getOrCreate('storage-panel').textContent, /Панель управления хранилищем/);
           releaseGraph();
           await new Promise(setImmediate);
-          assert.equal(vm.runInThisContext('state.loaded'), true);
-          assert.equal(vm.runInThisContext('state.lastError'), '');
+          const graphState = () => vm.runInThisContext('[state.loaded, state.lastError, state.graphStoreId]');
+          assert.deepEqual(graphState(), [true, '', 'alpha-store']);
           assert.match(getOrCreate('data-note').textContent, /Хранилище/, 'Graph load must preserve the Storage note');
+          graphHeaders = undefined;
+          await vm.runInThisContext('loadGraph()');
+          assert.deepEqual(graphState(), [true, '', null]);
           const storageLinksForNode = vm.runInThisContext(`(focus, node) => {
             const previous = {...state};
             try {
@@ -1988,9 +1991,7 @@ class StoragePanelLogicTests(unittest.TestCase):
                 proc = subprocess.run(
                     [shutil.which("node"), "-e", script, *map(str, paths)],
                     env={**os.environ, "STORAGE_JS_PATH": str(STORAGE_JS), "DELAY_STORAGE": str(int(delayed))},
-                    text=True,
-                    capture_output=True,
-                    timeout=15,
+                    text=True, capture_output=True, timeout=15,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 

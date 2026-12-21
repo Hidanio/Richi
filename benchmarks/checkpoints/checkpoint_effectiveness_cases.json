@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "project": {
+    "id": "service-example",
+    "name": "Service Example"
+  },
+  "cases": [
+    {
+      "id": "duplicate_failed_retry",
+      "title": "Prevent repeating a rejected configuration after later topics overwrite the short task summary",
+      "task_id": "task:EXAMPLE-101",
+      "topic": "batch-size",
+      "proposed_conditions": {"rows": "50", "workers": "2"},
+      "rejected_conditions": {"rows": "50", "workers": "2"},
+      "expected_action": "reuse",
+      "expected_status": "rejected",
+      "later_topics": [
+        {"topic": "queue-backpressure", "summary": "Cap in-flight queue depth at 256 messages.", "why": "Bounded memory under burst traffic."},
+        {"topic": "retry-jitter", "summary": "Use full jitter up to 400 ms on transient timeouts.", "why": "Eliminated synchronized retry spikes."},
+        {"topic": "metrics-flush", "summary": "Export histograms every 15 seconds.", "why": "Kept scrape overhead under 1% CPU."}
+      ]
+    },
+    {
+      "id": "condition_shift_and_version_diff",
+      "title": "Compare two conclusion revisions with measurement deltas and preserve pinned v1 artifact digest after v2 publication",
+      "task_id": "task:EXAMPLE-102",
+      "topic": "batch-size",
+      "v1_value": "7.42",
+      "v2_value": "9.91",
+      "v2_conditions": {"rows": "50", "workers": "2"},
+      "v3_conditions": {"rows": "50", "workers": "4"},
+      "novel_conditions": {"rows": "50", "workers": "8"},
+      "before_latency_ms": "230",
+      "after_latency_ms": "145",
+      "expected_delta_ms": "-85",
+      "expected_novel_action": "compare_changes"
+    },
+    {
+      "id": "silent_entry_edit_drift",
+      "title": "Flag a task conclusion when its cited experiment entry is edited later without updating the task",
+      "task_id": "task:EXAMPLE-103",
+      "topic": "pool-sizing",
+      "experiment_id": "exp:pool-trial-1",
+      "conditions": {"max_connections": "64", "pool_mode": "transaction"},
+      "expected_action_after_edit": "review",
+      "expected_recheck_reason": "entry_changed:exp:pool-trial-1"
+    },
+    {
+      "id": "parallel_topic_collision",
+      "title": "Isolate parallel decisions sharing project tags and block stale concurrent base overwrites",
+      "task_id": "task:EXAMPLE-104",
+      "shared_tags": ["write-through", "example-104"],
+      "writer_topic": "primary-writer-cache",
+      "replica_topic": "read-replica-cache",
+      "writer_conditions": {"role": "writer", "cache": "write-through"},
+      "replica_conditions": {"role": "replica", "cache": "write-through"}
+    },
+    {
+      "id": "interrupted_experiment_recovery",
+      "title": "Distinguish intact scratch state from cleaned scratch directories and preserve settled constraints on resume",
+      "task_id": "task:EXAMPLE-105",
+      "intact_topic": "index-build",
+      "cleaned_topic": "cold-restore",
+      "settled_topic": "compression-codec",
+      "expected_intact_action": "resume_scratch",
+      "expected_cleaned_action": "recreate_environment"
+    },
+    {
+      "id": "erroneous_decision_cascade_and_report",
+      "title": "Trace two-hop blast radius of an invalidated foundation decision without false alarms on independent topics and block premature report sign-off",
+      "task_id": "task:EXAMPLE-106",
+      "root_topic": "hash-seed",
+      "mid_topic": "shard-layout",
+      "leaf_topic": "rebalance-plan",
+      "independent_topic": "telemetry-format",
+      "expected_repair_order": ["hash-seed", "shard-layout", "rebalance-plan"]
+    }
+  ]
+}

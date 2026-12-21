@@ -166,6 +166,12 @@ richi project scan ~/code --apply
 richi map
 ```
 
+В релизах с [хуками чекпоинтов](docs/SETUP.ru.md#checkpoint-hooks) новые подключения Claude Code, Codex, Cursor и Antigravity используют режим `remind`. Агент получает подсказку без дополнительного вызова модели и сам решает, что записать в журнал задачи. Чтобы пропустить установку этих хуков, добавьте `--checkpoint-hooks off` перед `--yes` в команде установщика.
+
+Посмотреть режим каждого агента можно через `richi agents --status`, изменить его — через `richi agents`. Перед началом нового чата проверьте разрешения в выбранном клиенте. В Codex проверьте команды Richi в `/hooks` или Settings → Hooks и подтвердите доверие.
+
+[Как выбрать режим и передать задачу без повтора неудачного эксперимента](docs/CHECKPOINT_HOOKS.ru.md). [Как передавать события чата в Richi из других клиентов](skills/richi/references/CHECKPOINTS.ru.md#другие-клиенты).
+
 Откройте новый чат с агентом и попросите запустить встроенный сценарий **`onboarding`** (или откройте `/onboarding` из `richi map`), чтобы за 3 минуты пройти живое знакомство с EDOS на вашей базе. Дополнительных агентов (`codex`, `cursor`, `antigravity`) можно подключить через `richi agents` или повторным запуском установщика с `--agent <имя>`.
 
 <details>
@@ -220,6 +226,7 @@ richi project add ~/code/atlas-billing --id atlas-billing
 | Раздел | Документация |
 |---|---|
 | **Установка и CLI** | [Установка](docs/INSTALLATION.ru.md) · [Настройка агентов и офлайн-установка](docs/SETUP.ru.md) · [Справочник CLI](docs/CLI.ru.md) · [Рабочие области](docs/WORKSPACES.ru.md) · [Обновления](docs/UPDATES.ru.md) · [Миграция](docs/MIGRATION.ru.md) |
+| **Чекпоинты задачи** | [Выбор режима хуков и передача задачи](docs/CHECKPOINT_HOOKS.ru.md) · [Команды для работы с чекпоинтами](skills/richi/references/CHECKPOINTS.ru.md) |
 | **Сценарии и Хранилище** | [Сценарии и визуальные DAG](docs/SCENARIOS.ru.md) · [Хранилище артефактов и SQLite](docs/STORAGE.ru.md) · [Каталог инструментов](docs/TOOLS.ru.md) · [Скилл агента (`SKILL.ru.md`)](skills/richi/SKILL.ru.md) |
 | **Бенчмарки и оценки** | [Семантический поиск](docs/SEMANTIC_RECALL_EVAL.ru.md) · [Компактный вывод](docs/COMPACT_OUTPUT.ru.md) · [Оценка сценариев агента](docs/AGENT_WORKFLOW_EVAL.ru.md) · [Поиск и рост хранилища](docs/RETRIEVAL_STORAGE_EVAL.ru.md) · [Запуск CLI](docs/CLI_STARTUP.ru.md) |
 | **Разработка** | [Тестирование](docs/TESTING.ru.md) · [Релизы](docs/RELEASING.ru.md) · [Методика оценок](evals/README.ru.md) |

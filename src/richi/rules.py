@@ -185,14 +185,33 @@ def add_commands(commands, api):
                   + "), so repeat it when agents use different skills. A skill given to every known agent is "
                   "stored as the skill for every agent, unless the agent settings cannot be used now; an agent "
                   "named beyond the known ones keeps its own skill or none (AGENT=)")
-    parser = commands.add_parser("rules", help="Show or manage the user's standing rules for this workspace and its projects")
+    parser = commands.add_parser("rules", help="Show or manage standing rules and task instructions")
     actions = parser.add_subparsers(dest="action", required=True)
     show = actions.add_parser("show", help="Print the rules that apply here in full: global rules plus one project's rules")
     show.add_argument("--project", metavar="ID", help="Project whose rules to include (default: the --project-path project)")
     show.add_argument("--agent", metavar="ID", type=_argument_agent,
                       help="Agent whose skill each rule gives as use_skill, such as " + known
                       + " (default: detected from the agent's shell)")
-    listing = actions.add_parser("list", help="List every stored rule of this workspace, optionally of one scope")
+    show.add_argument("--task", metavar="TASK_ID", help="Include only this task's local rules alongside standing rules")
+    task_add = actions.add_parser("task-add", help="Append a user instruction to one planned or active task")
+    task_review = actions.add_parser("task-review", help="Inspect a task's instructions without applying them")
+    task_delete = actions.add_parser("task-delete", help="Delete a finished task's rules after explicit confirmation")
+    for action in (task_add, task_review, task_delete):
+        action.add_argument("task", metavar="TASK_ID", help="Exact ID of a task on the project board")
+        action.add_argument("--project", metavar="ID", help="Registered project (default: the --project-path project)")
+    for action in (show, task_add, task_delete):
+        action.add_argument("--revision", type=int, required=action != show, metavar="N",
+                            help="Current board revision (required when selecting a task)")
+    for action in (show, task_add):
+        action.add_argument("--claim-id", metavar="ID", help="Private ID of the current assignment from tracker claim")
+    for action in (task_add, task_delete):
+        action.add_argument("--expected-version", type=int, required=True, metavar="N",
+                            help="Version of the complete task rule set as last read (0 for an empty set)")
+    task_add.add_argument("--text", required=True, help="User's instruction, up to 2000 characters (- reads stdin)")
+    task_delete.add_argument("--review-token", required=True, help="Token from the approved task-review result")
+    task_delete.add_argument("--confirm", action="store_true", required=True,
+                             help="Confirm that the user approved deleting this exact set")
+    listing = actions.add_parser("list", help="List standing rules of this workspace, optionally of one scope")
     check = actions.add_parser("check", help="Check a proposed action against applicable rules before performing it")
     check.add_argument("kind", choices=("branch-name",), metavar="branch-name", help="Action to check")
     check.add_argument("value", help="Proposed branch name")
@@ -246,7 +265,8 @@ def add_commands(commands, api):
 
 
 def writes(args):
-    return args.command == "rules" and args.action in {"add", "update", "remove", "apply", "clear-log", "promote"}
+    return args.command == "rules" and args.action in {
+        "add", "update", "remove", "apply", "clear-log", "promote", "task-add", "task-delete"}
 
 
 def _storable(value):
@@ -263,7 +283,7 @@ def _readable(value):
     return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
-def _database_encoding(conn):
+def database_encoding(conn):
     # A TEXT-to-BLOB cast returns SQLite's native bytes, even on a UTF-16 database.
     return conn.execute("PRAGMA main.encoding").fetchone()[0]
 
@@ -292,7 +312,7 @@ def normalize_line_ends(value):
     return value.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _text(value, api):
+def rule_text(value, api):
     value = normalize_line_ends(api.string(value, "text"))
     if not _storable(value):
         raise api.MemoryError("Rule text must not contain an unpaired surrogate character")
@@ -380,7 +400,7 @@ def writing_selection(conn):
         return BUILTIN_WRITING
     storage_type, raw = row
     if storage_type == "text":
-        selected = _StoredText(raw, _database_encoding(conn)).text()
+        selected = _StoredText(raw, database_encoding(conn)).text()
         if selected in (BUILTIN_WRITING, NO_WRITING_SKILL) or valid_skill(selected):
             return selected
     # A repair must match the damaged value the settings page actually read.
@@ -581,7 +601,7 @@ def _unsupported(identifier, exc, version, text):
 
 def _row(conn, identifier, removing, api):
     """Find a rule by ID or, for removal, by the escaped spelling of its malformed key."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     found = conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata WHERE 1=1 AND key = ?",
                          (PREFIX + identifier,)).fetchone()
     exact = (found[0], PREFIX + identifier, _column(found[1], found[2], encoding)) if found else None
@@ -618,7 +638,7 @@ def scan(conn, fields=None):
     # A key range, not LIKE: LIKE would also match other spellings such as RULE:. ";" follows ":".
     # SQLite orders every BLOB after every text, so a key another program stored as bytes needs
     # a range of its own: x'72756c653a' is "rule:".
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     rows = conn.execute("SELECT typeof(key), CAST(key AS BLOB), typeof(value), CAST(value AS BLOB) FROM metadata "
                         "WHERE 1=1 AND ((key >= 'rule:' AND key < 'rule;') "
                         "OR (key >= x'72756c653a' AND key < x'72756c653b')) ORDER BY key")
@@ -709,7 +729,7 @@ def _store(conn, rule, api):
 
 def _change_time(conn, api, previous=None):
     """Assign a version in the rule's write transaction, even after a clock adjustment or log clear."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     row = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata WHERE key = 'rule_clock'").fetchone()
     # A previous runtime sharing this store writes log entries without advancing rule_clock.
     # A malformed key can sort ahead of every timestamp. Read just the fixed-width stamps of
@@ -743,7 +763,7 @@ def _log_text(column):
 
 def log(conn, identifier=None, entries=20):
     """The latest changes, newest first; more says whether older ones are kept beyond them."""
-    encoding = _database_encoding(conn)
+    encoding = database_encoding(conn)
     rows = conn.execute("SELECT CAST(value AS BLOB), typeof(value) FROM metadata "
                         "WHERE 1=1 AND key >= 'rule-log:' AND key < 'rule-log;' ORDER BY key DESC")
     found, more = [], False
@@ -767,7 +787,7 @@ def clear_log(conn, api, identifier=None):
         doomed = conn.execute("SELECT rowid FROM metadata" + where).fetchall()
     else:
         doomed = []
-        encoding = _database_encoding(conn)
+        encoding = database_encoding(conn)
         for rowid, raw, kind in conn.execute("SELECT rowid, CAST(value AS BLOB), typeof(value) FROM metadata" + where):
             try:
                 entry = _parsed(_log_text(_column(raw, kind, encoding)))
@@ -888,6 +908,12 @@ def show(conn, api, workspace, project_id, agent=None, unmatched_path=None, *, s
         agents=", ".join(item["id"] + ": " + item["name"] for item in known))
     result = {"view": "rules", "workspace": workspace, "project": project_id, "agent": agent, "rules": applicable,
               "note": NOTE.format(project=" and project " + project_id if project_id else "", skills=skill_note)}
+    if project_id is not None:
+        result["note"] += (
+            " Richi task guidance. When writes are authorized, record decisions, failed attempts, changed "
+            "conditions and pauses with checkpoint put before handoff. Include why, evidence and next step. "
+            "Skip routine edits. Follow checkpoint_capture on linked scenario steps."
+        )
     selected = writing_selection(conn)
     result["writing_skill"] = writing_context(selected)
     if result["writing_skill"]:
@@ -971,6 +997,8 @@ def read_request(args, api):
     It may wait for standard input or a file, so it is read before the store
     is locked for writing: a command waiting for its text keeps nobody out.
     """
+    if args.action == "task-add":
+        return {"text": _stdin_text() if args.text == "-" else args.text}
     if args.action not in {"add", "update", "remove", "apply"}:
         return None
     if args.action == "apply":
@@ -1045,7 +1073,7 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
         if scope == "project" and checked_project is not None and project != checked_project:
             raise api.MemoryError("Rule for project " + project + " does not match the checked project "
                                   + checked_project)
-        text = _text(request.get("text"), api)
+        text = rule_text(request.get("text"), api)
         timestamp = _change_time(conn, api)
         skill, skills = _skill_setting(request.get("skill"), request.get("skills"), api, settings=settings)
         scn_ref = _scenario_ref(request.get("scenario"), api)
@@ -1100,7 +1128,7 @@ def change(conn, request, api, checked_project=None, author=Author(), settings=N
     if "check" in request:
         changed["check"] = _check_spec(request["check"])
     if "text" in request:
-        changed["text"] = _text(request["text"], api)
+        changed["text"] = rule_text(request["text"], api)
     if "scenario" in request:
         changed["scenario"] = _scenario_ref(request.get("scenario"), api)
         if changed["scenario"] and changed["scenario"] != rule.get("scenario") and _is_retired_unshadowed_scenario(conn, changed["scenario"], rule.get("project_id")):

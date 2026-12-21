@@ -5,7 +5,7 @@
     setMode('settings');
     $('settings-heading').focus();
   });
-  for(const id of ['indexes-link','writing-link','punisher-link','punisher-open','sanitizer-link','sanitizer-open']){
+  for(const id of ['indexes-link','writing-link','hooks-link','punisher-link','punisher-open','sanitizer-link','sanitizer-open']){
     $(id).addEventListener('click',event=>{
       if(event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
       event.preventDefault();

@@ -175,6 +175,12 @@ richi project scan ~/code --apply
 richi map
 ```
 
+On releases with [checkpoint hooks](docs/SETUP.md#checkpoint-hooks), new Claude Code, Codex, Cursor and Antigravity connections use `remind`. A hint goes to the agent without an extra model call. The agent decides what to save in the task journal. To skip these hooks, add `--checkpoint-hooks off` before `--yes` in the installer command.
+
+Run `richi agents --status` to see each agent’s mode or `richi agents` to change it. Check the permissions in the selected client before starting a new chat. In Codex, review and approve Richi’s commands in `/hooks` or Settings → Hooks.
+
+[Compare modes and hand off a task without repeating a failed experiment](docs/CHECKPOINT_HOOKS.md). For other clients, see [how to send chat events to Richi](skills/richi/references/CHECKPOINTS.md#other-clients).
+
 Start a new chat with your agent and ask it to run the built-in **`onboarding`** scenario (or open `/onboarding` from `richi map`) for a 3-minute guided tour of EDOS on your own store. To connect additional agents (`codex`, `cursor`, `antigravity`), run `richi agents` or rerun the installer with `--agent <name>`.
 
 <details>
@@ -231,6 +237,7 @@ All guides are maintained in **English** and **Russian** (`*.md` / `*.ru.md`) an
 | Area | Guides |
 |---|---|
 | **Setup & CLI** | [Installation](docs/INSTALLATION.md) · [Agent Setup & Offline Install](docs/SETUP.md) · [CLI Reference](docs/CLI.md) · [Workspaces](docs/WORKSPACES.md) · [Updates](docs/UPDATES.md) · [Migration](docs/MIGRATION.md) |
+| **Task checkpoints** | [Choose a hook mode and hand off a task](docs/CHECKPOINT_HOOKS.md) · [Checkpoint commands](skills/richi/references/CHECKPOINTS.md) |
 | **Workflows & Storage** | [Scenarios & Visual DAGs](docs/SCENARIOS.md) · [Artifact Store & SQLite Storage](docs/STORAGE.md) · [Tools Catalog](docs/TOOLS.md) · [Agent Skill (`SKILL.md`)](skills/richi/SKILL.md) |
 | **Benchmarks & Evals** | [Semantic Recall Eval](docs/SEMANTIC_RECALL_EVAL.md) · [Compact Output Eval](docs/COMPACT_OUTPUT.md) · [Agent Workflow Eval](docs/AGENT_WORKFLOW_EVAL.md) · [Retrieval & Storage Eval](docs/RETRIEVAL_STORAGE_EVAL.md) · [CLI Startup](docs/CLI_STARTUP.md) |
 | **Development** | [Testing Guide](docs/TESTING.md) · [Releasing](docs/RELEASING.md) · [Evaluation Harness](evals/README.md) |

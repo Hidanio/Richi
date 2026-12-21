@@ -38,8 +38,8 @@ def browser_directory():
                 time.sleep(0.05)
 
 
-class StoragePanelLayoutTests(unittest.TestCase):
-    def test_responsive_explorer_reader_and_comparison(self):
+class BrowserLayoutFixture:
+    def layout_title(self, markup, prefix):
         names = (os.environ.get("CHROME_BIN"), "google-chrome", "chromium", "chromium-browser",
                  "chrome-headless-shell", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
         chrome = next((path for name in names if name and (path := shutil.which(name))), None)
@@ -48,8 +48,69 @@ class StoragePanelLayoutTests(unittest.TestCase):
         with browser_directory() as root:
             profile = root / "profile"
             page = root / "layout.html"
-            page.write_text("""<!doctype html><meta charset="utf-8">
+            page.write_text(markup, encoding="utf-8")
+
+            # Chrome exposes the measured page title through its loopback DevTools endpoint.
+            # A fresh profile lets this process allocate a port and keeps other browser tabs out.
+            command = [chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
+                       "--disable-background-networking", "--disable-sync", "--remote-debugging-port=0",
+                       "--remote-debugging-address=127.0.0.1", "--window-size=1440,900",
+                       "--user-data-dir=" + str(profile), page.as_uri()]
+            browser_env = {
+                key: value
+                for key, value in cli_environment(root).items()
+                if not key.startswith("DYLD_")
+            }
+            with tempfile.TemporaryFile() as log, subprocess.Popen(
+                command, stdout=subprocess.DEVNULL, stderr=log, env=browser_env,
+            ) as browser:
+                try:
+                    deadline = time.monotonic() + 60
+                    opener = build_opener(ProxyHandler({}))
+                    last_targets = None
+                    while browser.poll() is None and time.monotonic() < deadline:
+                        try:
+                            port = None
+                            active_port = profile / "DevToolsActivePort"
+                            if active_port.is_file():
+                                lines = active_port.read_text().splitlines()
+                                if lines:
+                                    port = int(lines[0])
+                            if port is None:
+                                log.seek(0)
+                                match = re.search(rb"ws://127\.0\.0\.1:(\d+)/", log.read())
+                                if match:
+                                    port = int(match.group(1))
+                            if port is not None:
+                                with opener.open("http://127.0.0.1:%d/json/list" % port, timeout=2) as response:
+                                    targets = json.load(response)
+                                last_targets = targets
+                                for target in targets:
+                                    title = target.get("title", "")
+                                    if title.startswith(prefix):
+                                        return title
+                        except (OSError, ValueError):
+                            pass  # The profile and loopback endpoint appear during startup.
+                        time.sleep(0.05)
+                    log.seek(0)
+                    self.fail(
+                        f"Chrome did not report the layout (targets={last_targets!r}). "
+                        + log.read().decode(errors="replace")[-2000:]
+                    )
+                finally:
+                    if browser.poll() is None:
+                        browser.terminate()
+                        try:
+                            browser.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            browser.kill()
+
+
+class StoragePanelLayoutTests(BrowserLayoutFixture, unittest.TestCase):
+    def test_responsive_explorer_reader_and_comparison(self):
+        markup = """<!doctype html><meta charset="utf-8">
               <iframe style="width:360px" srcdoc='
+                <link rel="stylesheet" href="%s">
                 <link rel="stylesheet" href="%s">
                 <main class="st-catalog-grid is-single-pane">
                   <section class="st-list-col">Explorer</section>
@@ -76,6 +137,11 @@ class StoragePanelLayoutTests(unittest.TestCase):
                 <section class="st-viewer-toolbar" style="margin-inline:21px">
                   <div class="st-viewer-meta"><select class="st-file-switcher"><option>metrics.json (16 Б)</option></select>
                     <span>1/2</span><button>URI файла</button><span title="SHA-256: digest">sha256:35e9c583ea…</span></div>
+                </section>
+                <section class="st-viewer-card" style="height:340px">
+                  <article class="st-md-box">
+                    <p></p><div class="st-md-table"><table><tr><td></td></tr></table></div>
+                  </article>
                 </section>
                 <section class="st-diff-wrap"><article class="st-card">
                   <div class="st-table-wrap"><table class="st-table">
@@ -171,6 +237,17 @@ class StoragePanelLayoutTests(unittest.TestCase):
                       });
                       measurements.push((meta === single ? 'reader-uri:' : 'bundle-controls:') + width + ':' + controlsFit);
                     }
+                    const report = doc.querySelector('.st-md-box');
+                    const table = report.querySelector('.st-md-table');
+                    report.querySelector('p').textContent = 'long-report-'.repeat(500);
+                    const measuredCell = table.querySelector('td');
+                    measuredCell.textContent = 'A  B ' + '1'.repeat(400);
+                    report.scrollTop = report.scrollHeight;
+                    table.scrollLeft = table.scrollWidth;
+                    measurements.push('markdown:' + width + ':' + (report.scrollTop > 0 && table.scrollLeft > 0 &&
+                      measuredCell.innerText.startsWith('A  B ') &&
+                      report.scrollWidth <= report.clientWidth + 1 &&
+                      table.getBoundingClientRect().right <= doc.documentElement.clientWidth));
                     const view = doc.querySelector('.st-table-wrap');
                     const bounds = view.getBoundingClientRect();
                     const rows = [...view.querySelectorAll('tbody tr')];
@@ -231,68 +308,15 @@ class StoragePanelLayoutTests(unittest.TestCase):
                   }
                   document.title = 'panes=' + paneResult + ';diff=' + measurements.join(',');
                 };
-              </script>""" % (serve.BASE / "storage-panel.css").as_uri(), encoding="utf-8")
-
-            # Chrome exposes the measured page title through its loopback DevTools endpoint.
-            # A fresh profile lets this process allocate a port and keeps other browser tabs out.
-            command = [chrome, "--headless", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
-                       "--disable-background-networking", "--disable-sync", "--remote-debugging-port=0",
-                       "--remote-debugging-address=127.0.0.1", "--window-size=1440,900",
-                       "--user-data-dir=" + str(profile), page.as_uri()]
-            browser_env = {
-                key: value
-                for key, value in cli_environment(root).items()
-                if not key.startswith("DYLD_")
-            }
-            with tempfile.TemporaryFile() as log, subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=log, env=browser_env,
-            ) as browser:
-                try:
-                    deadline = time.monotonic() + 60
-                    opener = build_opener(ProxyHandler({}))
-                    last_targets = None
-                    while browser.poll() is None and time.monotonic() < deadline:
-                        try:
-                            port = None
-                            active_port = profile / "DevToolsActivePort"
-                            if active_port.is_file():
-                                lines = active_port.read_text().splitlines()
-                                if lines:
-                                    port = int(lines[0])
-                            if port is None:
-                                log.seek(0)
-                                match = re.search(rb"ws://127\.0\.0\.1:(\d+)/", log.read())
-                                if match:
-                                    port = int(match.group(1))
-                            if port is not None:
-                                with opener.open("http://127.0.0.1:%d/json/list" % port, timeout=2) as response:
-                                    targets = json.load(response)
-                                last_targets = targets
-                                for target in targets:
-                                    title = target.get("title", "")
-                                    if title.startswith("panes="):
-                                        panes, measurements = title.split(";diff=")
-                                        self.assertEqual(panes, "panes=Explorer / Reader / Explorer+Reader / true")
-                                        for measurement in measurements.split(","):
-                                            case, width, readable = measurement.split(":")
-                                            with self.subTest(case=case, viewport=width):
-                                                self.assertEqual(readable, "true")
-                                        return
-                        except (OSError, ValueError):
-                            pass  # The profile and loopback endpoint appear during startup.
-                        time.sleep(0.05)
-                    log.seek(0)
-                    self.fail(
-                        f"Chrome did not report the pane layout (targets={last_targets!r}). "
-                        + log.read().decode(errors="replace")[-2000:]
-                    )
-                finally:
-                    if browser.poll() is None:
-                        browser.terminate()
-                        try:
-                            browser.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            browser.kill()
+              </script>""" % ((serve.BASE / "storage-panel.css").as_uri(),
+                              (serve.BASE / "map_assets" / "markdown.css").as_uri())
+        title = self.layout_title(markup, "panes=")
+        panes, measurements = title.split(";diff=")
+        self.assertEqual(panes, "panes=Explorer / Reader / Explorer+Reader / true")
+        for measurement in measurements.split(","):
+            case, width, readable = measurement.split(":")
+            with self.subTest(case=case, viewport=width):
+                self.assertEqual(readable, "true")
 
 
 if __name__ == "__main__":

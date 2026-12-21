@@ -213,6 +213,7 @@
     const taskId=(params.get('task')||'').trim();
     const rawForTask=(params.get('for_task')||'').trim();
     const forTask=rawForTask.startsWith('task:scenario-')?'':rawForTask;
+    const scnId=(params.get('scenario')||'').trim();
     const proj=(params.get('project')||'').trim();
     const rawFrom=(params.get('from')||'').trim();
     const savedFrom=rawFrom?saveReturnBridge(rawFrom):'';
@@ -260,9 +261,12 @@
         scenariosState.subtab='definitions';
         scenariosState.forTaskId=forTask;
         scenariosState.forTaskProject=proj;
-        scenariosState.category='all';
+        scenariosState.category=scnId==='engineering-research'?'research':'all';
+        if(scnId)scenariosState.query=scnId;
         scenariosState.scope='';
         if(pf&&state.mode==='scenarios')pf.value='';
+        const searchBox=$('search');
+        if(scnId&&searchBox&&state.mode==='scenarios')searchBox.value=scnId;
         renderScenarios();
       }else if(proj){
         scenariosState.scope='project:'+proj;

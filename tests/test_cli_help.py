@@ -191,9 +191,11 @@ class HelpOutputTests(IsolatedCase):
                 self.assertRegex(text, r"\b%s\b" % name)
 
     def test_write_pages_name_every_field_a_write_accepts(self):
+        from richi import checkpoints
         pages = dict(runtime_pages())
         for path, fields in ((("entry", "put"), memory.ENTRY_FIELDS), (("entity", "put"), graph.ENTITY_FIELDS),
                              (("edge", "put"), graph.EDGE_FIELDS), (("relation", "put"), memory.RELATION_FIELDS),
+                             (("checkpoint", "put"), checkpoints.FIELDS | checkpoints.STATUSES),
                              (("project", "upsert"), memory.PROJECT_FIELDS)):
             about = help_format.page_parts(pages[path]).about
             for field in set(fields) - {"created_at", "updated_at"}:
@@ -1093,6 +1095,8 @@ class LauncherHelpTests(unittest.TestCase):
                     (["map"], {"RICHI_MAP_LISTEN_FD": "7"}),
                     (["map"], {"RICHI_MAP_PROBE": "1"}),
                     (["map", "serve"], {}),
+                    (["checkpoint", "hook"], {}),
+                    (["checkpoint", "--", "hook"], {}),
                     (["scenario", "hook", "stop"], {}),
                     (["scenario", "--", "hook", "stop"], {}),
                     (["help"], {}), (["--version"], {}), (["--version"], {"RICHI_MAP_PROBE": "1"})):
@@ -1183,12 +1187,10 @@ class LauncherHelpTests(unittest.TestCase):
             if file == "/dev/tty":
                 raise OSError(6, "Device not configured")
             return opened(file, *args, **kwargs)
-        record = {"skill": "skill", "skill_target": "/synthetic/skill", "instructions": "instructions",
-                  "command": "richi", "profiles": []}
-        change = {"path": "/synthetic/AGENTS.md", "before": None, "after": "text"}
+        preview = {"status": "planned", "changes": ["/synthetic/AGENTS.md"], "checkpoint_hooks": "remind"}
         with mock.patch("builtins.open", no_terminal), \
                 mock.patch("richi_launcher.installation._context", return_value={"root": str(self.root)}), \
-                mock.patch.object(agent_setup, "plan", return_value=(record, [change])), \
+                mock.patch.object(agent_setup, "_setup_plan", return_value=(preview, [])), \
                 mock.patch.object(agent_setup, "_records", return_value={}):
             for argv, target in ((["setup"], "richi help setup"), (["agents"], "richi help agents")):
                 with self.subTest(argv=argv):

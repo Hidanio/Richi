@@ -267,6 +267,8 @@ class GraphTests(unittest.TestCase):
         status, body, headers = request("/api/graph")
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
+        _, tracker, _ = request("/api/tracker")
+        self.assertEqual(headers["X-Richi-Store-Id"], json.loads(tracker)["store_id"])
         count = len(json.loads(body)["nodes"])
         self.put("entry", self.entry("new-from-other-task"))
         self.assertEqual(len(json.loads(request("/api/graph")[1])["nodes"]), count + 1)

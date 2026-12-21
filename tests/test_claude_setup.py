@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import unittest
@@ -26,8 +27,14 @@ class ClaudeSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase):
         self.assertEqual(first, (profile / 'settings.json').read_bytes())
         data = json.loads(first)
         self.assertEqual(data['permissions'], settings['permissions'])
-        self.assertEqual(data['hooks']['SessionStart'][0], settings['hooks']['SessionStart'][0])
-        self.assertEqual(len(data['hooks']['SessionStart']), 2)
+        personal, identity, checkpoint = data['hooks']['SessionStart']
+        self.assertEqual(personal, settings['hooks']['SessionStart'][0])
+        python = str(self.prefix / 'bin/python')
+        self.assertEqual(shlex.split(identity['hooks'][0]['command']),
+                         [python, '-I', str(profile / 'richi/session_start.py')])
+        self.assertEqual(shlex.split(checkpoint['hooks'][0]['command']),
+                         [python, '-I', str(profile / 'richi/claude/checkpoint_bridge.py'),
+                          '--agent', 'claude', '--mode', 'remind'])
         self.assertEqual(codex, (self.home / '.codex/AGENTS.md').read_bytes())
         self.assertEqual(agent_setup.command(['--status', '--agent', 'claude'])['status'], 'configured')
         self.assertEqual(agent_setup.command(['--status'])['status'], 'configured')

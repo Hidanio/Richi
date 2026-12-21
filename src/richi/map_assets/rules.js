@@ -18,12 +18,12 @@
   };
   let audit=null,auditTimer,mapStoreChanged=false;
   const inPunisher=()=>state.mode==='settings'&&location.hash==='#settings/punisher';
-  const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/sanitizer'?'sanitizer':location.hash==='#settings/writing'?'writing':'indexes';
+  const settingsSection=()=>inPunisher()?'punisher':location.hash==='#settings/sanitizer'?'sanitizer':location.hash==='#settings/writing'?'writing':location.hash==='#settings/hooks'?'hooks':'indexes';
   $('refresh').addEventListener('click',()=>state.mode==='settings'?showSettingsSection('refresh'):state.mode==='storage'?(loadWorkspace(),globalThis.RichiStorage?.refresh()):loadGraph());
   function showSettingsSection(punisherMode='cached'){
     const active=settingsSection();
     $('settings-back-label').textContent=history.state?.fromRichiView?'Назад':'К карте';
-    for(const section of ['indexes','writing','punisher','sanitizer']){
+    for(const section of ['indexes','writing','hooks','punisher','sanitizer']){
       $(section+'-section').hidden=section!==active;
       if(section===active)$(section+'-link').setAttribute('aria-current','page');
       else $(section+'-link').removeAttribute('aria-current');
@@ -31,6 +31,7 @@
     if(active==='punisher'){runPunisher(punisherMode);if(typeof loadFreshness==='function')loadFreshness(punisherMode==='refresh');}
     else if(active==='sanitizer')loadSanitizer();
     else if(active==='writing')loadWritingSkill();
+    else if(active==='hooks')loadHookSettings();
     else loadIndexes();
   }
   let writingSelection=null,writingRequest=0,writingSaving=false;
@@ -1285,7 +1286,7 @@
   // What an edit sends: only what differs from the version the form was opened with (opened), named
   // against the latest version known (rule). After a conflict the two differ, and a retry then keeps
   // the other change to whatever this form left alone. null: nothing was changed here.
-  // A text field gives every line end as \n; the server stores them so (rules._text), and a rule
+  // A text field gives every line end as \n; the server stores them so (rules.rule_text), and a rule
   // stored before may still hold \r.
   const lineEnds=value=>String(value??'').replace(/\r\n?/g,'\n');
   function branchCheckValue(check){return check?.format??check?.forbid_prefix??'';}
@@ -1570,7 +1571,8 @@
     // The ticket works once; it never stays in the address bar or history entry.
     let settingsHash='';
     if(state.mode==='settings'){
-      settingsHash=!$('sanitizer-section').hidden?'#settings/sanitizer':!$('punisher-section').hidden?'#settings/punisher':'#settings';
+      const section=['sanitizer','punisher','writing','hooks'].find(name=>!$(name+'-section').hidden);
+      settingsHash=section?'#settings/'+section:'#settings';
     }
     history.replaceState(null,'',location.pathname+location.search+settingsHash);
     try{

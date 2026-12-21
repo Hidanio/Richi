@@ -851,10 +851,16 @@ class ScenarioGroundedReviewPhase1Tests(unittest.TestCase):
         self.cli(*pp, "scenario", "claim", bh, sw_key)
         finding = [{"file": "src/auth.py", "line": 2, "severity": "P1", "title": "Token check bug", "evidence": "if not token:"}]
         self.cli(*pp, "scenario", "report", bh, sw_key, "--json", "-",
-                 stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": finding}}))
+                 stdin_text=json.dumps({"status": "done", "summary": "1 candidate", "data": {"findings": finding},
+                                        "checkpoint": {"task": task_id, "skip": "Pending verification."}}))
         self.cli(*pp, "scenario", "claim", bh, "disprove")
         self.cli(*pp, "scenario", "report", bh, "disprove", "--json", "-",
-                 stdin_text=json.dumps({"status": "done", "summary": "Confirmed P1", "data": {"findings": finding, "disproved": []}}))
+                 stdin_text=json.dumps({"status": "done", "summary": "Confirmed P1",
+                                        "checkpoint": {"task": task_id, "point": dict(
+                                            id="audit", topic="auth", base=None, stage="review", by="reviewer",
+                                            status="done", summary="Confirmed P1", why="Missing check",
+                                            sources=[{"reference": "src/auth.py", "locator": "line 2"}])},
+                                        "data": {"findings": finding, "disproved": []}}))
         self.cli(*pp, "scenario", "answer", bh, "triage", "fix_blockers")
         self.cli(*pp, "scenario", "claim", bh, "fix_and_verify")
         self.cli(*pp, "scenario", "report", bh, "fix_and_verify", "--json", "-",

@@ -47,9 +47,14 @@ def _intersects(left, right):
     return left == right or left in right.parents or right in left.parents
 
 
-def _receipt_file(settings, experiment):
+def validate_experiment_id(experiment):
     if not isinstance(experiment, str) or not re.fullmatch(r"[a-f0-9]{32}", experiment):
         raise MemoryError("Invalid experiment ID from cleanup start")
+    return experiment
+
+
+def _receipt_file(settings, experiment):
+    validate_experiment_id(experiment)
     return _registry(settings) / (experiment + ".json")
 
 
@@ -212,6 +217,7 @@ def _inspect(receipt, path, kind, shared, cache=None, deadline=None, hardlinks=N
     if path.name.startswith(cleanup_temp.HOLD_PREFIX) and path.parent == Path(receipt["scratch_dir"]):
         reason = "An interrupted cleanup left recovery data for manual review"
     elif entry and (item["path"] != str(path) or _identity(path) != entry["identity"]):
+        item["identity_changed"] = True
         reason = "The registered external path was replaced"
     elif str(path) in shared:
         reason = "Another experiment in this workspace also tracks this path"
@@ -320,6 +326,82 @@ def experiment_choices(settings, project):
         except (MemoryError, OSError, ValueError, KeyError):
             continue
     return sorted(choices, key=lambda item: (-item["updated"], item["id"]))[:50]
+
+
+def verify_experiment(settings, experiment, checked_project=None):
+    """Validate a cleanup receipt ID and, when workspace settings are present, its project scope."""
+    validate_experiment_id(experiment)
+    if settings is not None:
+        _load(settings, experiment, checked_project)
+    return experiment
+
+
+def registry_dir(settings):
+    """Return the workspace experiment receipt directory path."""
+    return _registry(settings)
+
+
+def live_claims(settings):
+    """Preload live external path claims once across a batch of recovery checks."""
+    if settings is None:
+        return None
+    try:
+        registry = _registry(settings)
+        if not registry.exists():
+            return []
+        _directory(registry)
+        files = list(registry.glob("*.json"))
+    except (MemoryError, OSError):
+        return []
+    receipts = []
+    for file in files:
+        try:
+            receipts.append(_load(settings, file.stem, None))
+        except (MemoryError, OSError, ValueError, KeyError):
+            continue
+    return list(_live_claims(receipts, errors=[]))
+
+
+def recovery_state(settings, experiment, *, checked_project=None, timeout=5, claims=None, cache=None, deadline=None):
+    """Inspect whether an interrupted experiment's scratch directory and tracked paths survived."""
+    validate_experiment_id(experiment)
+    if settings is None:
+        return {"experiment": experiment, "status": "unchecked"}
+    try:
+        receipt = _load(settings, experiment, checked_project)
+        eff_deadline = deadline if deadline is not None else (None if timeout is None else time.monotonic() + timeout)
+        report = _report(settings, receipt, claims=claims,
+                         cache={} if cache is None else cache, deadline=eff_deadline)
+    except MemoryError as exc:
+        return {"experiment": experiment, "status": "unavailable", "reason": str(exc)}
+    except (OSError, ValueError, KeyError) as exc:
+        return {"experiment": experiment, "status": "unavailable",
+                "reason": "Cannot read experiment inventory: " + str(exc)}
+    live = [item for item in report["items"] if item["status"] != "missing"]
+    missing = [item["path"] for item in report["items"] if item["status"] == "missing"]
+    incomplete = bool(report.get("unmeasured_items")) or any(
+        not item.get("size_complete", True) for item in live
+    )
+    if not report["scratch_present"] and not live and not incomplete:
+        status = "cleaned"
+    elif incomplete:
+        status = "incomplete"
+    elif missing or any(item.get("identity_changed") for item in live) or (not report["scratch_present"] and live):
+        status = "partial"
+    else:
+        status = "intact"
+    result = {
+        "experiment": experiment,
+        "status": status,
+        "scratch_dir": report["scratch_dir"],
+        "scratch_present": report["scratch_present"],
+        "live_items": live,
+        "missing_items": missing,
+        "total_bytes_allocated": report["total_bytes_allocated"],
+    }
+    if report.get("unmeasured_items"):
+        result["unmeasured_items"] = report["unmeasured_items"]
+    return result
 
 
 def finish_report(settings, experiment, *, checked_project=None, timeout=None):

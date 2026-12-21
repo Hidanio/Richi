@@ -108,7 +108,7 @@ def offer_auto_updates(command, tail):
     if (_agent_shell() or not sys.stdout.isatty() or not sys.stderr.isatty()
             or os.tcgetpgrp(sys.stdin.fileno()) != os.getpgrp()
             or any(os.environ.get(key) for key in ("RICHI_MAP_PROBE", "RICHI_MAPS_PASSIVE", "RICHI_MAP_LISTEN_FD"))
-            or (command == "scenario" and tail[:1] == ["hook"])
+            or (command in {"scenario", "checkpoint"} and tail[:1] == ["hook"])
             or (command == "map" and "serve" in tail)):
         return
     from .auto_update import offer_once

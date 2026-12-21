@@ -319,6 +319,9 @@ class Home:
         """Connect additional agents once the active release supports them."""
         new = [agent for agent in self.offered_agents() if agent not in self.agents]
         for agent in new:
+            if agent == "claude":
+                # Only a fresh connection made by a hook-aware launcher enables reminders.
+                self.claude_reminders = "--checkpoint-hooks" in self.cli("setup", "--help").stdout
             self.cli("setup", "--agent", agent, "--yes", "--no-path")
             self.agents.append(agent)
         return bool(new)
@@ -380,12 +383,18 @@ class Home:
 
     def verify_claude_hook(self):
         starts = json.loads((self.profile / "settings.json").read_text())["hooks"]["SessionStart"]
-        assert FOREIGN_HOOK in starts and len(starts) == 2, starts
-        command = [item for item in starts if item != FOREIGN_HOOK][0]["hooks"][0]["command"]
+        assert starts.count(FOREIGN_HOOK) == 1, starts
+        commands = [shlex.split(item["hooks"][0]["command"]) for item in starts if item != FOREIGN_HOOK]
+        if self.claude_reminders:
+            bridge = [str(self.python), "-I", str(self.profile / "richi/claude/checkpoint_bridge.py"),
+                      "--agent", "claude", "--mode", "remind"]
+            assert bridge in commands, starts
+            commands.remove(bridge)
+        command, = commands
         env_file = self.root / "claude-env"
         if env_file.exists():
             env_file.unlink()
-        run(shlex.split(command), dict(self.env, CLAUDE_ENV_FILE=str(env_file)),
+        run(command, dict(self.env, CLAUDE_ENV_FILE=str(env_file)),
             stdin=json.dumps({"hook_event_name": "SessionStart", "session_id": "matrix-session"}))
         assert env_file.read_text() == "export RICHI_CHAT_ID=claude:matrix-session\n", env_file.read_text()
 
@@ -682,6 +691,7 @@ def fresh_runtime(work, candidate, archive):
     output = run([sys.executable, "-I", "-B", "-c", _ONLINE_INSTALL, installer, feed], env)
     result = json.loads(output.stdout)
     assert result["status"] == "configured" and result["version"] == candidate.version, result
+    assert result["checkpoint_hooks"] == "remind", result
     assert result["auto_update"]["status"] == "enabled", result
     assert result["auto_update"]["interval_seconds"] == 6 * 60 * 60, result
     prefix = Path(result["prefix"])
@@ -708,6 +718,31 @@ def fresh_runtime(work, candidate, archive):
     repeated = json.loads(run([*command, "apply"], env).stdout)
     assert repeated["status"] == "already_current", repeated
     assert repeated["current"] == local["current"]
+
+
+def checkpoint_probe(home):
+    """Keep the hook registered before migration and exercise it through the original Python."""
+    home.cli("setup", "--yes", "--no-path", "--checkpoint-hooks", "remind")
+    profile = Path(home.env["HOME"]) / ".codex"
+    hooks = json.loads((profile / "hooks.json").read_text())["hooks"]
+    command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
+    assert command == [str(home.python), "-I", str(profile / "richi/codex/checkpoint_bridge.py"),
+                       "--agent", "codex", "--mode", "remind"], command
+    # Keep the original store untouched, even on an old schema.
+    repo = home.root / "hook-project"
+    repo.mkdir()
+    home.cli("workspace", "create", "reminders")
+    home.cli("--workspace", "reminders", "init")
+    home.put("reminders", ("project", "upsert"), {"id": "demo", "name": "Demo", "repo_path": str(repo)})
+    home.cli("--chat", "probe", "chat", "bind", "reminders")
+    event = {"hook_event_name": "PostToolUse", "session_id": "probe", "cwd": str(repo),
+             "tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_response": {"exit_code": 0}}
+
+    def verify():
+        reply = json.loads(run(command, home.env, stdin=json.dumps(event)).stdout)
+        assert "checkpoint" in reply["hookSpecificOutput"]["additionalContext"], reply
+
+    return verify
 
 
 def switch_runtime(source, candidate, home, installation, archive):
@@ -738,6 +773,7 @@ def switch_runtime(source, candidate, home, installation, archive):
         assert (root / "state.json").read_bytes() == snapshot
         return checked
 
+    verify_reminder = checkpoint_probe(home)
     before = store_files(home.store)
     checked = check_only()
     assert checked["status"] == "update_available" and checked["can_apply"], checked
@@ -761,6 +797,7 @@ def switch_runtime(source, candidate, home, installation, archive):
         output = run([python, "-I", "-B", "-c", probe], home.env).stdout.strip()
         assert output == managed_runtime.VERSION + " " + str(expected.parent.parent), output
     assert run([home.python, "-I", "-B", "-m", "richi", "--version"], home.env).stdout.strip() == home.version()
+    verify_reminder()
     active = home.wait_for_map(candidate.version, state["current"])
     assert active["pid"] == home.map["pid"]
     home.activated(candidate, before)

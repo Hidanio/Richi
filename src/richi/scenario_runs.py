@@ -626,15 +626,6 @@ def _prepare_claim_baselines(api, step_row, spec, project_path, claim_fingerprin
     return baselines, detail_patch
 
 
-def _attach_artifact_task_hint(rendered, run_row, prefix):
-    """Expose --task hint ONLY for project-scoped runs with a live task_entry_id (never global, eval, or fork)."""
-    if run_row["project_id"] is not None and run_row["task_entry_id"] is not None:
-        rendered["artifact_task_id"] = run_row["task_entry_id"]
-        rendered["artifact_put_hint"] = "%sartifact put PATH --id ARTIFACT_ID --title TITLE --type report --base 0 --project %s --task %s --request-id REQ_ID" % (
-            prefix, shlex.quote(run_row["project_id"]), shlex.quote(run_row["task_entry_id"]),
-        )
-
-
 def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checked_project=None,
               project_path=None, agent=None, author=None, secrets_runtime=None, expected_revision=None,
               installed_skills=_UNSET, claim_fingerprint=None, runtime_io=None, now_override=None):
@@ -800,10 +791,11 @@ def next_step(conn, api, database, run_id, *, claim=False, step_key=None, checke
 
     prefix = ("richi --project-path %s " % shlex.quote(str(project_path))) if project_path else "richi "
     if chosen["executor_role"] == "human":
+        scenario_tasks.attach_checkpoint_context(conn, rendered, run_row, prefix)
         rendered["answer_command"] = "%sscenario answer %s %s VALUE" % (prefix, run_id, chosen["step_key"])
     else:
         rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, chosen["step_key"])
-        _attach_artifact_task_hint(rendered, run_row, prefix)
+        scenario_tasks.attach_task_hints(rendered, run_row, prefix, conn=conn)
         if spec["type"] == "storage":
             rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
 
@@ -921,7 +913,7 @@ def claim_step(conn, api, database, run_id, step_key, *, checked_project=None, p
     rendered["status"] = "claimed"
     rendered["lease_until"] = lease_until
     rendered["report_command"] = "%sscenario report %s %s --json -" % (prefix, run_id, step_key)
-    _attach_artifact_task_hint(rendered, run_row, prefix)
+    scenario_tasks.attach_task_hints(rendered, run_row, prefix, conn=conn)
     if spec["type"] == "storage":
         rendered["storage"] = build_storage_step_context(conn, run_row, rendered, prefix)
     return {"status": "claimed", "run_id": run_id, "step_key": step_key, "lease_until": lease_until, "step": rendered}
@@ -1460,6 +1452,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         if not reasons:
             reasons.extend(_measurement_instruction_errors(
                 spec["id"], rows, run_row, definition, preview, stored, ctx["steps"]))
+    capture = scenario_tasks.capture_report(conn, api, run_row, spec, report, stored, reasons)
     if reasons:
         lease_until = _format_iso(at_dt + timedelta(seconds=LEASE_SECONDS))
         conn.execute(
@@ -1470,7 +1463,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         _record_event(conn, at_iso, run_row["scenario_id"], run_id, step_key,
                       "report_rejected", author.by, author.agent, {"reasons": reasons})
         return {"status": "rejected", "run_id": run_id, "step_key": step_key,
-                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons}
+                "step_status": "claimed", "lease_until": lease_until, "reasons": reasons, **capture}
 
     new_step_status = stored["status"]
     _adopt_unowned_run_if_needed(conn, run_row, author.by, author.agent, pre_steps=step_rows)
@@ -1480,7 +1473,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
         (new_step_status, json.dumps(stored, ensure_ascii=False, separators=(",", ":")),
          report.get("reason") if new_step_status == "failed" else None, at_iso, run_id, step_key),
     )
-    event_detail = {"summary": stored["summary"][:300]}
+    event_detail = {"summary": stored["summary"][:300], **capture}
     if new_step_status == "failed" and report.get("reason"):
         event_detail["reason"] = str(report["reason"])[:500]
     if "exit_code" in stored:
@@ -1495,7 +1488,7 @@ def report_step(conn, api, database, run_id, step_key, report, *, checked_projec
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
     return {"status": "accepted", "run_id": run_id, "step_key": step_key,
-            "step_status": new_step_status, "run_status": run_row["status"]}
+            "step_status": new_step_status, "run_status": run_row["status"], **capture}
 
 
 def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, checked_project=None,
@@ -1562,7 +1555,8 @@ def answer_step(conn, api, database, run_id, step_key, value, *, comment=None, c
                                                   runtime_io=runtime_io)
     if task_milestone:
         scenario_tasks.sync_run_task(conn, api, run_row, step_rows, definition)
-    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"]}
+    return {"status": "answered", "run_id": run_id, "step_key": step_key, "run_status": run_row["status"],
+            **scenario_tasks.terminal_checkpoint_hint(conn, run_row, step)}
 
 
 def _has_other_blocking_failure(step_rows, by_def, exclude_key):
@@ -1801,6 +1795,8 @@ def _format_status(run_row, step_rows, definition, *, view="scenario-status", is
         if row["result_json"]:
             parsed = json.loads(row["result_json"])
             item["summary"] = parsed.get("summary", "")
+            if "checkpoint" in parsed:
+                item["checkpoint"] = parsed["checkpoint"]
             if "answer" in parsed:
                 item["answer"] = parsed["answer"]
             if parsed.get("artifacts"):
@@ -1846,7 +1842,7 @@ def step_result(conn, api, run_id, step_key, *, checked_project=None):
         raise api.NotFoundError("Unknown run step")
     attempts, status, result_json, matrix_json = row
     result = json.loads(result_json) if result_json else {}
-    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat")
+    fields = ("summary", "files", "evidence", "exit_code", "agent", "chat", "checkpoint")
     output = {key: result[key] for key in fields if key in result}
     if matrix_json:
         output["matrix"] = json.loads(matrix_json)
