@@ -754,6 +754,16 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(self.state()["in_progress"]["target_generation"], "staged-release")
         self.assertEqual(self.state()["approved_generation"], "seed")
 
+    def test_activation_rechecks_approval_for_the_expected_generation(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        state = self.state()
+        state["approved_generation"] = "another-release"
+        self.save(state)
+        with auto_update._activation_guard(self.ctx, state["in_progress"]) as prepare:
+            self.assertIs(prepare, False)
+        self.assertEqual(self.state(), state)
+
     def test_recover_exact_target_before_final_approval(self):
         self.prepare_activation()
         self.current = {"version": "0.2.0", "generation": "staged-release", "wheel_sha256": "a" * 64}

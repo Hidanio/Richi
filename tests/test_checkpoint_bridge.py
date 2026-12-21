@@ -41,6 +41,23 @@ class CheckpointBridgeTests(unittest.TestCase):
         self.cli = process.start()
         self.addCleanup(process.stop)
 
+    def test_release_site_and_lease_cover_both_binding_checks(self):
+        original = sys.path[:]
+        record = {"site": "/selected/release"}
+        with patch("richi_bootstrap.context", return_value={}), \
+                patch("richi_bootstrap.select", return_value=(record, "active", 123)), \
+                patch.object(bridge.os, "close") as close:
+            def binding(chat):
+                self.assertEqual(sys.path[0], record["site"])
+                close.assert_not_called()
+                return "demo"
+
+            self.binding.side_effect = binding
+            self.assertTrue(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})))
+            self.assertEqual(self.binding.call_count, 2)
+            close.assert_called_once_with(123)
+        self.assertEqual(sys.path, original)
+
     def test_rebinding_cannot_forward_a_reply_from_the_old_workspace(self):
         self.binding.side_effect = ["first", "second"]
         self.assertEqual(self.invoke("codex", bash("pytest", tool_response={"exit_code": 0})), {})

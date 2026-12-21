@@ -85,7 +85,9 @@ class SeedSwitchTests(unittest.TestCase):
             files.finish(self.ctx, transaction)
         for name in ("python", "python3", "python3.15"):
             self.assertEqual((self.bin / name).resolve(strict=True), self.target)
-        self.assertIn(str(self.target.parent), self.cfg.read_text())
+        settings = dict(line.split(" = ", 1) for line in self.cfg.read_text().splitlines())
+        self.assertEqual(settings["home"], str(self.target.parent))
+        self.assertEqual(settings["executable"], str(self.target))
 
     def test_pending_requires_the_observed_generation(self):
         from richi_launcher import managed_runtime, runtime_transition
