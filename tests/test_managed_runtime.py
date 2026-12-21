@@ -59,7 +59,8 @@ class RuntimeTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.python = runtime.expected(self.ctx)
 
-    def _download(self, url, limit, write, asset):
+    def _download(self, url, limit, write, asset, *, timeout):
+        self.assertEqual(timeout, 180)
         self.assertEqual(url, runtime._SOURCE + runtime._PREFIX.replace("+", "%2B")
                          + "fixture-install_only_stripped.tar.gz")
         self.assertEqual(limit, runtime._PINS["fixture"].size)

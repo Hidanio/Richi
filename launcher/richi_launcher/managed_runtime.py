@@ -25,6 +25,8 @@ class _Pin(NamedTuple):
 
 
 VERSION = "3.15.3"
+# Allow a 34 MB archive to complete over a 2 Mbit/s connection.
+_ARCHIVE_TIMEOUT = 180
 _BUILD = "20261211"
 _SOURCE = "https://github.com/astral-sh/python-build-standalone/releases/download/" + _BUILD + "/"
 _PREFIX = "cpython-" + VERSION + "+" + _BUILD + "-"
@@ -107,7 +109,7 @@ def _download(path, build, pin):
         def write(block):
             output.write(block)
             digest.update(block)
-        size = _transfer(url, pin.size, write, asset=True)
+        size = _transfer(url, pin.size, write, asset=True, timeout=_ARCHIVE_TIMEOUT)
     if size != pin.size or digest.hexdigest() != pin.sha256:
         raise ConfigError("Managed Python download does not match the pinned build")
 

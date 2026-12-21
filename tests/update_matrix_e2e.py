@@ -640,7 +640,7 @@ sys.path.insert(0, sys.argv[1])
 from richi_launcher import installer, releases, managed_runtime, update_scheduler
 assert ".pyz/" in installer.__file__
 responses = json.loads(Path(sys.argv[2]).read_text())
-def transfer(url, limit, write, asset=False):
+def transfer(url, limit, write, asset=False, *, timeout=None):
     data = Path(responses[url]).read_bytes()
     assert len(data) <= limit
     write(data)

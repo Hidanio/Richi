@@ -5,6 +5,7 @@ import csv
 import hashlib
 from pathlib import Path
 import re
+import shlex
 import stat
 
 from . import installation_files as files, releases
@@ -65,6 +66,26 @@ def check_packages(site, version, *, switching=False):
     return rows
 
 
+_REDIRECTED = ("python", "python3", "python3.15")
+
+
+def _console_supported(prefix, script):
+    # pip uses a shell preamble for long prefixes and paths with spaces.
+    # A path ending in python3.9 also starts with python, but still needs
+    # the original interpreter after a cross-minor switch.
+    first, _, body = script.decode("utf-8").partition("\n")
+    if first == "#!/bin/sh":
+        command = shlex.split(body.partition("\n")[0])
+        if len(command) != 4 or command[0] != "exec" or command[2:] != ["$0", "$@"]:
+            return False
+        executable = command[1]
+    elif first.startswith("#!"):
+        executable = first[2:]
+    else:
+        return False
+    return any(executable == str(prefix / "bin" / name) for name in _REDIRECTED)
+
+
 def _check_distribution(prefix, anchor, version):
     """The installer marker survives pruning, as do the pip RECORD and lease."""
     site = anchor.parent
@@ -74,8 +95,7 @@ def _check_distribution(prefix, anchor, version):
     expected = {"../../../bin/richi": _read(prefix / "bin/richi"),
                 "richi_bootstrap.py": _read(anchor)}
     script = expected["../../../bin/richi"]
-    # pip uses a shell preamble for long paths and paths with spaces.
-    _check(str(prefix / "bin/python").encode() in script and b"from richi_bootstrap import main" in script,
+    _check(_console_supported(prefix, script) and b"from richi_bootstrap import main" in script,
            "unrecognized console script")
     for name, data in expected.items():
         _verify_row(name, data, rows)
@@ -231,7 +251,7 @@ def operations(ctx, state, interpreter, record):
         content = "".join(f"{key} = {value}\n" for key, value in cfg.items()).encode()
         changes.append(files.change(prefix / "pyvenv.cfg", files.file_value(content, before["mode"]), before=before))
         for path, snapshot in links.items():
-            if path.name in {"python", "python3", "python3.15"}:
+            if path.name in _REDIRECTED:
                 dest = str(interpreter) if path.name == "python" else "python"
                 changes.append(files.change(path, {"kind": "link", "target": dest}, before=snapshot))
         # A legacy launcher can replay and clear the v1 journal. Keep even

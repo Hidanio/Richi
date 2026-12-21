@@ -251,6 +251,17 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "response URL"):
                 releases._transfer(url, 10, lambda block: None)
 
+    def test_archive_budget_extends_only_the_requested_transfer(self):
+        url = releases._API + "latest"
+        for seconds, timeout, succeeds in ((99, 180, True), (181, 180, False), (61, None, False)):
+            with self.subTest(seconds=seconds, timeout=timeout), self.open_responses({url: b"data"}), \
+                    mock.patch.object(releases.time, "monotonic", side_effect=[0, seconds, seconds]):
+                if succeeds:
+                    self.assertEqual(releases._transfer(url, 10, lambda _: None, timeout=timeout), 4)
+                else:
+                    with self.assertRaisesRegex(releases.TransientReleaseError, "time limit"):
+                        releases._transfer(url, 10, lambda _: None, timeout=timeout)
+
     def test_blocked_connection_and_body_are_bounded_without_late_file_writes(self):
         url = releases._API + "latest"
         for blocked_stage in ("open", "read"):

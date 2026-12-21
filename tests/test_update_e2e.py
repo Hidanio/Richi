@@ -99,7 +99,7 @@ if (Path(ctx["root"]) / "state.json").exists():
 
 responses = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 
-def transfer(url, limit, write, asset=False):
+def transfer(url, limit, write, asset=False, *, timeout=None):
     if url not in responses:
         raise AssertionError("Unexpected network request: " + url)
     data = Path(responses[url]).read_bytes()

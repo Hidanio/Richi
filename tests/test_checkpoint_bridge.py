@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -31,7 +32,9 @@ def bash(command, **fields):
 
 class CheckpointBridgeTests(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {}, clear=True)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = patch.dict(os.environ, {"HOME": home.name}, clear=True)
         env.start()
         self.addCleanup(env.stop)
         binding = patch.object(bridge, "_bound_workspace", return_value="demo")

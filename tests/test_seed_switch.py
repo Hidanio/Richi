@@ -180,6 +180,24 @@ class SeedSwitchTests(unittest.TestCase):
         self.assertEqual(self.anchor.stat().st_ino, lease)
         self.assertEqual(self.console.stat().st_ino, console)
 
+    def test_console_must_use_an_alias_that_moves_with_the_seed(self):
+        prefix = Path("/prefix")
+        for alias in ("python", "python3", "python3.15", "python3.9", "python-other"):
+            expected = alias in {"python", "python3", "python3.15"}
+            path = str(prefix / "bin" / alias)
+            for wrapper in (f"#!{path}", f"#!/bin/sh\n'''exec' {path} \"$0\" \"$@\"",
+                            f"#!/bin/sh\n'''exec' '{path}' \"$0\" \"$@\""):
+                with self.subTest(wrapper=wrapper):
+                    self.assertEqual(seed_switch._console_supported(prefix, wrapper.encode()), expected)
+
+    def test_versioned_console_is_ineligible_even_with_matching_record(self):
+        self.console.write_text(self.console.read_text().replace("/bin/python", "/bin/python3.9"))
+        self.seed()
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        with self.assertRaisesRegex(ConfigError, "unrecognized console script"):
+            self.plan()
+        self.assertEqual((self.bin / "python").resolve(), self.base)
+
     def test_same_minor_preserves_seed_lease_and_entry(self):
         self.seed("3.15.0")
         lease = self.anchor.stat().st_ino

@@ -228,7 +228,7 @@ def _stream_response(url, limit, publish, asset=False):
         raise ConfigError("Cannot download the official Richi release: " + str(exc)) from exc
 
 
-def _transfer(url, limit, write, asset=False):
+def _transfer(url, limit, write, asset=False, *, timeout=None):
     # urllib socket timeouts measure inactivity, including during HTTP headers.
     # Keep all caller/file writes in this thread and bound the entire network
     # operation even if a remote peer drips protocol bytes without going idle.
@@ -236,7 +236,7 @@ def _transfer(url, limit, write, asset=False):
     # to the destination or keep the CLI alive. Its queue holds at most 128 KiB.
     messages = queue.Queue(maxsize=2)
     stopped = threading.Event()
-    deadline = time.monotonic() + TRANSFER_TIMEOUT
+    deadline = time.monotonic() + (TRANSFER_TIMEOUT if timeout is None else timeout)
 
     def publish(kind, value):
         while not stopped.is_set():
