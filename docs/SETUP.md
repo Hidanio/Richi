@@ -14,7 +14,7 @@ plan before confirming it in a terminal.
 
 To check which agents and options the published installer supports, replace
 `--agent ID --yes --auto-update` with `--help` in your client’s command.
-**Installer 1.5.1** accepts neither update flag. Omit the flag with that
+**Installers 1.5.1 and 1.5.2** accept neither update flag. Omit the flag with either
 version. After installation, you can enable automatic updates with
 `richi update auto enable --interval 6h --install`.
 

@@ -1407,15 +1407,17 @@ class RecallStartupTests(unittest.TestCase):
                     self.assertEqual(result, expected)
                     self.assertIsNone(call)
 
-    def test_entry_help_and_errors_use_the_full_tree(self):
+    def test_read_help_and_errors_use_the_full_tree(self):
         for argv in (
+            ["project", "check", "--help"], ["project", "check", ".", "--id"],
+            ["rules", "show", "--help"], ["rules", "show", "--agent"],
             ["entry", "get", "--help"], ["entry", "read", "-h"], ["help", "entry", "get"],
             ["entry", "get"], ["entry", "get", "x", "--hist"], ["entry", "get", "x", "y"],
             ["entry", "get", "x", "--compact-json"], ["entry", "read", "x", "--max-chars", "0"],
             ["entry", "read", "--db", "example", "x"], ["entry", "gett", "x"],
         ):
             expected, _ = self.invoke(argv, selected_command="map")
-            for hint in (None, "entry"):
+            for hint in (None, argv[0]):
                 with self.subTest(argv=argv, hint=hint):
                     result, call = self.invoke(iter(argv), selected_command=hint)
                     self.assertEqual(result, expected)

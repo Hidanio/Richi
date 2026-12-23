@@ -720,9 +720,11 @@ def fresh_runtime(work, candidate, archive):
     assert repeated["current"] == local["current"]
 
 
-def checkpoint_probe(home):
+def checkpoint_probe(home, source):
     """Keep the hook registered before migration and exercise it through the original Python."""
-    home.cli("setup", "--yes", "--no-path", "--checkpoint-hooks", "remind")
+    # Never refresh an existing trusted profile just to make the test pass.
+    if source.key < (1, 5, 2):
+        home.cli("setup", "--yes", "--no-path", "--checkpoint-hooks", "remind")
     profile = Path(home.env["HOME"]) / ".codex"
     hooks = json.loads((profile / "hooks.json").read_text())["hooks"]
     command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
@@ -734,12 +736,12 @@ def checkpoint_probe(home):
     home.cli("workspace", "create", "reminders")
     home.cli("--workspace", "reminders", "init")
     home.put("reminders", ("project", "upsert"), {"id": "demo", "name": "Demo", "repo_path": str(repo)})
-    home.cli("--chat", "probe", "chat", "bind", "reminders")
-    event = {"hook_event_name": "PostToolUse", "session_id": "probe", "cwd": str(repo),
+    event = {"hook_event_name": "PostToolUse", "cwd": str(repo),
              "tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_response": {"exit_code": 0}}
 
-    def verify():
-        reply = json.loads(run(command, home.env, stdin=json.dumps(event)).stdout)
+    def verify(chat):
+        home.cli("--chat", chat, "chat", "bind", "reminders")
+        reply = json.loads(run(command, home.env, stdin=json.dumps(dict(event, session_id=chat))).stdout)
         assert "checkpoint" in reply["hookSpecificOutput"]["additionalContext"], reply
 
     return verify
@@ -773,7 +775,7 @@ def switch_runtime(source, candidate, home, installation, archive):
         assert (root / "state.json").read_bytes() == snapshot
         return checked
 
-    verify_reminder = checkpoint_probe(home)
+    verify_reminder = checkpoint_probe(home, source)
     before = store_files(home.store)
     checked = check_only()
     assert checked["status"] == "update_available" and checked["can_apply"], checked
@@ -797,7 +799,7 @@ def switch_runtime(source, candidate, home, installation, archive):
         output = run([python, "-I", "-B", "-c", probe], home.env).stdout.strip()
         assert output == managed_runtime.VERSION + " " + str(expected.parent.parent), output
     assert run([home.python, "-I", "-B", "-m", "richi", "--version"], home.env).stdout.strip() == home.version()
-    verify_reminder()
+    verify_reminder("probe")
     active = home.wait_for_map(candidate.version, state["current"])
     assert active["pid"] == home.map["pid"]
     home.activated(candidate, before)
@@ -814,6 +816,8 @@ def switch_runtime(source, candidate, home, installation, archive):
     retained = anchor == state["seed_bootstrap"]
     if set(candidate.schemas).issubset(source.schemas) or (retained and rollback_allowed(source, candidate)):
         home.rollback(source)
+        if source.key >= (1, 5, 2):
+            verify_reminder("rollback")
         home.rollback(candidate)
     else:
         assert_schema_rollback_refused(source, candidate, home)

@@ -570,6 +570,18 @@ class AutoUpdateTests(unittest.TestCase):
         installation.apply_release.side_effect = self.apply
         self.assertEqual(auto_update.run()["status"], "updated")
 
+    def test_local_io_before_wheel_staging_retries_the_same_release(self):
+        from richi_launcher import managed_runtime
+        auto_update.enable(auto_install=True)
+        installation.apply_release.side_effect = managed_runtime.ProvisioningIOError("directory sync")
+        result = auto_update.run()
+        self.assertEqual(result["status"], "check_failed")
+        self.assertEqual(result["next_due"] - self.clock, 900)
+        self.assertIsNone(self.state()["quarantine"])
+        self.due()
+        installation.apply_release.side_effect = self.apply
+        self.assertEqual(auto_update.run()["status"], "updated")
+
     def test_download_network_failure_retries_without_quarantine(self):
         auto_update.enable(auto_install=True)
         installation.apply_release.side_effect = releases.TransientReleaseError("connection reset")

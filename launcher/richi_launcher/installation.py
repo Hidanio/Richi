@@ -345,6 +345,8 @@ def _remove_seed(ctx, state, record):
         package = site / name
         if package.is_symlink():
             raise ConfigError("Refusing to prune linked seed code")
+    if seed_switch.needs_hook_launcher(site):
+        _atomic_write(site / "richi_launcher.py", seed_switch.HOOK_LAUNCHER.decode(), staging=prefix)
     package = site / "richi"
     package.mkdir(exist_ok=True)
     # A kill before rename must not leave an unrecorded file inside the package.

@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from . import installation, releases
+from . import installation, managed_runtime, releases
 from .config import ConfigError
 
 DEFAULT_INTERVAL = 6 * 60 * 60
@@ -575,7 +575,7 @@ def run():
                         blocking=False, before_apply=lambda: _allowed(ctx, pending["policy_id"]),
                         before_stage=lambda: _before_stage(ctx, pending, version, checksum),
                         activation_guard=lambda: _activation_guard(ctx, pending), require_auto=True)
-        except _JournalError as exc:
+        except (_JournalError, managed_runtime.ProvisioningIOError) as exc:
             return _finish(ctx, pending, "check_failed", version=version, error=exc, retry=True)
         except releases.TransientReleaseError as exc:
             return _finish(ctx, pending, "download_failed", version=version, error=exc, retry=True)

@@ -26,6 +26,27 @@ def _read(path):
 _ENTRY = b"from richi_bootstrap import main\nraise SystemExit(main())\n"
 
 
+# The 1.5.2 checkpoint script lives in a trusted agent profile. It imports
+# richi_launcher.chats under the original python -I even after pruning.
+# A real seed package takes precedence over this module until it is removed.
+HOOK_LAUNCHER = b"""import os
+import richi_bootstrap
+
+_record, _, _lease = richi_bootstrap.select(richi_bootstrap.context())
+os.set_inheritable(_lease, False)
+__path__ = [os.path.join(_record["site"], "richi_launcher")]
+"""
+
+
+def needs_hook_launcher(site):
+    path = site / "richi_launcher.py"
+    value = files.snapshot(path)
+    if value["kind"] == "absent":
+        return True
+    _check(value["kind"] == "file" and files.contents(value) == HOOK_LAUNCHER, "unexpected hook launcher")
+    return False
+
+
 def record_value(data):
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
     return ["sha256=" + digest, str(len(data))]
@@ -118,7 +139,9 @@ def _check_distribution(prefix, anchor, version):
                "wheel", "setuptools", "_distutils_hack", "pkg_resources"}
     for dist in site.iterdir():
         _check(not dist.is_symlink(), "linked site entry")
-        if dist.name == "distutils-precedence.pth":
+        if dist.name == "richi_launcher.py":
+            needs_hook_launcher(site)
+        elif dist.name == "distutils-precedence.pth":
             # ensurepip on older Python versions installs this setuptools hook.
             records = list(site.glob("setuptools-*.dist-info/RECORD"))
             _check(len(records) == 1, "unknown setuptools startup file")
@@ -152,6 +175,9 @@ def _check_destination(site, *, active=False):
         if not directory.exists():
             continue
         for path in directory.iterdir():
+            if active and path == site / "richi_launcher.py":
+                needs_hook_launcher(site)
+                continue
             if active and path.name == stem + ".py":
                 continue
             _check(path.is_dir() and not path.is_symlink(), "occupied Python 3.15 site")
@@ -159,7 +185,8 @@ def _check_destination(site, *, active=False):
                 continue
             # A console can be interrupted while importlib is caching the
             # trampoline. Its temporary file is inert and may still be open.
-            cache = re.compile(stem + r"\.cpython-315(?:\.opt-\d+)?\.pyc(?:\.[0-9]{1,20})?")
+            source = r"richi_(?:bootstrap|launcher)" if directory == site else stem
+            cache = re.compile(source + r"\.cpython-315(?:\.opt-\d+)?\.pyc(?:\.[0-9]{1,20})?")
             _check(path.name == "__pycache__" and all(
                 cache.fullmatch(p.name) and stat.S_ISREG(p.lstat().st_mode)
                 for p in path.iterdir()), "unexpected Python 3.15 package")
@@ -260,6 +287,9 @@ def operations(ctx, state, interpreter, record):
             entry = _ENTRY
             for path, data in ((site / "richi_bootstrap.py", bootstrap), (site / "richi/__main__.py", entry)):
                 changes.append(files.change(path, files.file_value(data), before={"kind": "absent"}))
+        if needs_hook_launcher(site):
+            changes.append(files.change(site / "richi_launcher.py", files.file_value(HOOK_LAUNCHER),
+                                        before={"kind": "absent"}))
         cfg.update(home=str(interpreter.parent), version=settings["version"], executable=str(interpreter))
         content = "".join(f"{key} = {value}\n" for key, value in cfg.items()).encode()
         changes.append(files.change(prefix / "pyvenv.cfg", files.file_value(content, before["mode"]), before=before))

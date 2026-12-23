@@ -229,8 +229,10 @@ richi update cleanup
 
 The result lists removed and deferred versions and cleanup errors. `check`
 does not delete anything. The original environment retains Python and a small
-bootstrap module. Richi removes retired seed code only when the installed
-wheel's `RECORD` identifies the remaining files. If that proof is missing or
+bootstrap module. After a Python switch or cleanup, a small module also lets
+checkpoint hooks installed by Richi 1.5.2 read chat bindings through the active
+release. The trusted script in the agent profile stays unchanged. Richi removes
+retired seed code only when the installed wheel's `RECORD` identifies the remaining files. If that proof is missing or
 a local edit is present, cleanup reports the problem and keeps the files.
 
 State lives under `installations/` in Richi's platform data directory, separately

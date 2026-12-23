@@ -226,7 +226,7 @@ class RuntimeTests(unittest.TestCase):
                     raise OSError("directory sync")
             with patch.object(runtime, "sync_directory", side_effect=fail_publish):
                 for _ in range(2):
-                    with self.assertRaisesRegex(ConfigError, "directory sync"):
+                    with self.assertRaisesRegex(runtime.ProvisioningIOError, "directory sync"):
                         runtime.resolve(self.ctx)
                     self.assertTrue(self.python.exists())
         self.assertEqual(runtime.resolve(self.ctx), self.python)

@@ -129,7 +129,10 @@ class RuntimeSelectionTests(unittest.TestCase):
             "id": "note:fixture", "kind": "note", "title": "Fixture",
             "summary": "Example", "knowledge_state": "confirmed",
             "sources": [{"reference": "test://fixture"}]})
+        self.json_command("project", "upsert", "--json", "-", input_json={
+            "id": "demo", "name": "Demo", "repo_path": str(self.installed)})
         for argv in (("--version",), ("entry", "get", "note:fixture", "--history"),
+                     ("project", "check", str(self.installed), "--id", "demo"),
                      ("--compact-json", "entry", "read", "note:fixture")):
             with self.subTest(argv=argv):
                 isolated = self.command(*argv, runner=AUDIT_EXEC + BOOTSTRAP)

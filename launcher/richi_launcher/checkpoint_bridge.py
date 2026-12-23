@@ -1,6 +1,5 @@
 """Translate native events to Richi signals. This script also runs standalone under python -I."""
 
-from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -376,27 +375,6 @@ def _native(agent, mode, name, signal, reply):
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": message}}
 
 
-@contextmanager
-def _selected_launcher():
-    # Profile commands keep the original Python path. After a runtime switch
-    # or seed cleanup only the bootstrap remains there. Hold the selected
-    # release through both binding checks, including timeout recovery.
-    import richi_bootstrap
-    try:
-        ctx = richi_bootstrap.context()
-    except richi_bootstrap.InstallationError:
-        # Ordinary Python installations can run hooks without managed updates.
-        yield
-        return
-    record, _, lease = richi_bootstrap.select(ctx)
-    sys.path.insert(0, record["site"])
-    try:
-        yield
-    finally:
-        sys.path.pop(0)
-        os.close(lease)
-
-
 def _bound_workspace(chat):
     if not os.environ.get("HOME"):
         return None
@@ -478,11 +456,6 @@ def _invoke(agent, mode, data, name):
         return {}
     # Leave time for the interpreter, cache handoff and native response inside
     # the host's five seconds (three for Interrupt).
-    with _selected_launcher():
-        return _deliver(agent, mode, name, chat, cwd, signal)
-
-
-def _deliver(agent, mode, name, chat, cwd, signal):
     started = time.time_ns()
     workspace = _bound_workspace(chat)
     if not workspace:

@@ -256,6 +256,36 @@ class SeedSwitchTests(unittest.TestCase):
         self.assertEqual(self.anchor.stat().st_ino, lease)
         self.assertEqual((self.site / "richi/__main__.py").read_bytes(), b"permanent")
 
+    def test_pruned_seed_keeps_the_profile_import_and_holds_the_selected_lease(self):
+        self.seed("3.15.0")
+        launcher = self.site / "richi_launcher.py"
+        launcher.write_bytes(b"unrelated")
+        record = dict(prefix=str(self.prefix), site=str(self.site), version="1.0.1")
+        with self.assertRaises(ConfigError):
+            installation._remove_seed(self.ctx, self.state, record)
+        self.assertEqual(launcher.read_bytes(), b"unrelated")
+        launcher.unlink()
+        installation._remove_seed(self.ctx, self.state, record)
+        self.assertTrue(seed_switch.eligible(self.ctx, self.state))
+        self.commit()
+        package = Path(self.record["site"]) / "richi_launcher"
+        package.mkdir()
+        (package / "chats.py").write_text("selected = True")
+        script = """
+import os, sys, types
+site, selected = sys.argv[1:]
+sys.path.insert(0, site)
+fd = os.open(os.devnull, os.O_RDONLY)
+os.set_inheritable(fd, True)
+sys.modules["richi_bootstrap"] = types.SimpleNamespace(
+    context=lambda: {}, select=lambda ctx: ({"site": selected}, "current", fd))
+from richi_launcher import chats
+assert chats.selected and not os.get_inheritable(fd)
+"""
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", script, self.site, self.record["site"]],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_aborted_switch_restores_links_and_retry_tolerates_bytecode(self):
         self.seed()
         operations = self.plan()
@@ -263,6 +293,7 @@ class SeedSwitchTests(unittest.TestCase):
         cache = self.site / "__pycache__"
         cache.mkdir()
         (cache / "richi_bootstrap.cpython-315.pyc").write_bytes(b"cache")
+        (cache / "richi_launcher.cpython-315.pyc.12345").write_bytes(b"partial")
         (cache / "richi_bootstrap.cpython-315.pyc.12345").write_bytes(b"partial")
         with patch.object(installation, "_state", return_value=self.state):
             files.recover(self.ctx)
@@ -516,7 +547,8 @@ else:
         self.state["managed_python"] = str(self.target)
         self.state["managed_bootstrap_sha256"] = hashlib.sha256(b"new").hexdigest()
         self.stage("3.15.4")
-        for name in ("local.pth", "other-1.dist-info", "richi/__main__.py", "richi_bootstrap.py"):
+        for name in ("local.pth", "other-1.dist-info", "richi/__main__.py", "richi_bootstrap.py",
+                     "richi_launcher.py"):
             path = self.site / name
             before = path.read_bytes() if path.exists() else None
             self.assertTrue(seed_switch.eligible(self.ctx, self.state))

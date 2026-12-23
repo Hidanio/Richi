@@ -25,7 +25,7 @@
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
 
-On a new installation, this command schedules checks every six hours and installs compatible stable releases automatically. For manual updates, replace `--auto-update` with `--no-auto-update`. **Installer 1.5.1** accepts neither flag. With that version, omit the flag and run `richi update auto enable --interval 6h --install` after installation if you want automatic updates.
+On a new installation, this command schedules checks every six hours and installs compatible stable releases automatically. For manual updates, replace `--auto-update` with `--no-auto-update`. **Installers 1.5.1 and 1.5.2** accept neither flag. With either version, omit the flag and run `richi update auto enable --interval 6h --install` after installation if you want automatic updates.
 
 *Replace `claude` with `codex`, `cursor`, or `antigravity` (connect more clients anytime via `richi agents` or by rerunning with another `--agent`). Prefer a manual `pip` install? See [docs/INSTALLATION.md](docs/INSTALLATION.md). Next: run `richi init`, `richi project scan ~/code --apply`, and `richi map`.*
 
@@ -164,7 +164,7 @@ An EDOS only compounds if agents locate prior decisions without burning context 
 
 ```sh
 # 1. Install Richi with automatic updates and connect your primary AI agent.
-# With installer 1.5.1, omit --auto-update and see the update options below.
+# With installer 1.5.1 or 1.5.2, omit --auto-update and see the update options below.
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 
 # 2. Initialize the local store and register your repositories

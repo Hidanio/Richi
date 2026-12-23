@@ -25,7 +25,7 @@
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
 
-При первой установке эта команда включает проверку каждые шесть часов и автоматическую установку совместимых стабильных релизов. Для ручных обновлений замените `--auto-update` на `--no-auto-update`. **Установщик 1.5.1** не поддерживает ни один из этих флагов. В этой версии опустите флаг и при желании включите автообновление после установки командой `richi update auto enable --interval 6h --install`.
+При первой установке эта команда включает проверку каждые шесть часов и автоматическую установку совместимых стабильных релизов. Для ручных обновлений замените `--auto-update` на `--no-auto-update`. **Установщики 1.5.1 и 1.5.2** не поддерживают ни один из этих флагов. В этих версиях опустите флаг и при желании включите автообновление после установки командой `richi update auto enable --interval 6h --install`.
 
 *Замените `claude` на `codex`, `cursor` или `antigravity` (дополнительных агентов можно подключить в любой момент через `richi agents` или повторным запуском с другим `--agent`). Нужна ручная установка через `pip`? См. [docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md). Далее: `richi init`, `richi project scan ~/code --apply` и `richi map`.*
 
@@ -155,7 +155,7 @@ EDOS работает только тогда, когда агент наход�
 
 ```sh
 # 1. Установите Richi с автообновлением и подключите основного ИИ-агента.
-# Для установщика 1.5.1 уберите --auto-update. Настройки обновлений описаны ниже.
+# Для установщика 1.5.1 или 1.5.2 уберите --auto-update. Настройки обновлений описаны ниже.
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 
 # 2. Инициализируйте локальную базу и зарегистрируйте репозитории
