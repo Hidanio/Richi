@@ -6,7 +6,6 @@ Every command and option carries a help string; cli_help adds the longer
 pages, examples and the grouped overview when help is printed.
 """
 import argparse
-from decimal import Decimal, InvalidOperation
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,6 +51,8 @@ LAUNCHER_COMMANDS = {
 
 def gb_to_bytes(value):
     """Keep the CLI's decimal units exact; a positive threshold is at least one byte."""
+    from decimal import Decimal, InvalidOperation
+
     try:
         gb = Decimal(value)
     except InvalidOperation:
@@ -365,6 +366,21 @@ def add_tracker_commands(commands, limit, positive_int):
                             help="Unique key for this change; reuse it with identical arguments when retrying")
 
 
+def _add_project_check(group):
+    check = group.add_parser("check", help="Resolve a path against projects in this workspace only")
+    check.add_argument("path", type=Path, help="A path inside the checkout, for example .")
+    check.add_argument("--id", dest="project_id", help="Expected project ID; report a mismatch otherwise")
+
+
+def _add_entry_reads(group):
+    read = group.add_parser("get", help="Read one whole entry by ID")
+    read.add_argument("id", help="Entry ID, for example task:ABC-123")
+    read.add_argument("--history", action="store_true")
+    short = group.add_parser("read", help="Read a size-limited card of one entry")
+    short.add_argument("id", help="Entry ID, for example task:ABC-123")
+    short.add_argument("--max-chars", type=compact.max_chars, default=6000)
+
+
 def _add_recall(commands, limit):
     recall_cmd = commands.add_parser("recall", help="Answer a question with ranked excerpts and linked evidence")
     recall_cmd.add_argument("query", help=QUESTION)
@@ -386,7 +402,7 @@ def _add_recall(commands, limit):
                             help="Do not consult the semantic index even when it exists")
 
 
-def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False, recall_only=False):
+def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, checkpoint_only=False, only=None):
     from . import __version__
     argument_types = SimpleNamespace(limit=limit, compact=compact)
 
@@ -411,12 +427,25 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, chec
     cli.add_argument("--config", metavar="FILE", help="Use this JSON configuration file instead of a workspace")
     cli.add_argument("--version", action=_Version, version="Richi " + __version__, help="Print the Richi version and exit")
     cli.add_argument("-h", "--help", action="help", help="Show this help and exit")
+    if only == "--version":
+        return cli
     # Without a command the runtime prints a short overview instead of an error.
     commands = cli.add_subparsers(dest="command", parser_class=Tree)
     if checkpoint_only:
         add_checkpoint_commands(commands, bounded)
         return cli
-    if recall_only:
+    if only in ("entry", "project"):
+        group = commands.add_parser(only).add_subparsers(dest="action", required=True)
+        if only == "entry":
+            _add_entry_reads(group)
+        else:
+            _add_project_check(group)
+        return cli
+    if only == "rules":
+        from . import rules
+        rules.add_commands(commands, argument_types)
+        return cli
+    if only == "recall":
         _add_recall(commands, limit)
         return cli
     for name, summary in LAUNCHER_COMMANDS.items():
@@ -450,16 +479,9 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, chec
             scan.add_argument("--apply", action="store_true", help="Apply the complete collision-free discovery plan")
             scan.add_argument("--max-depth", type=scan_depth, default=3,
                               help="Folder levels to descend, 0-20 (default: %(default)s)")
-            check = group.add_parser("check", help="Resolve a path against projects in this workspace only")
-            check.add_argument("path", type=Path, help="A path inside the checkout, for example .")
-            check.add_argument("--id", dest="project_id", help="Expected project ID; report a mismatch otherwise")
+            _add_project_check(group)
         elif name == "entry":
-            read = group.add_parser("get", help="Read one whole entry by ID")
-            read.add_argument("id", help="Entry ID, for example task:ABC-123")
-            read.add_argument("--history", action="store_true")
-            short = group.add_parser("read", help="Read a size-limited card of one entry")
-            short.add_argument("id", help="Entry ID, for example task:ABC-123")
-            short.add_argument("--max-chars", type=compact.max_chars, default=6000)
+            _add_entry_reads(group)
     query = commands.add_parser("search", help="Lexical search over entries, with strict filters")
     query.add_argument("query", help="Words to match in IDs, titles, summaries, issue keys, tags and aliases")
     query.add_argument("--project", help="Only entries of this project")

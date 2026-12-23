@@ -1028,7 +1028,7 @@ class _FullParserRequired(Exception):
     """Help and diagnostics need the complete command tree."""
 
 
-class _RecallParser(CommandParser):
+class _ReadParser(CommandParser):
     def print_help(self, file=None):
         raise _FullParserRequired
 
@@ -1036,24 +1036,44 @@ class _RecallParser(CommandParser):
         raise _FullParserRequired
 
 
-def parser(*, checkpoint_only=False, recall_only=False):
+def parser(*, checkpoint_only=False, recall_only=False, only=None):
     from .cli_parser import build_parser
-    return build_parser(_RecallParser if recall_only else CommandParser, limit=limit, positive_int=positive_int,
-                        scan_depth=scan_depth, bounded=bounded, checkpoint_only=checkpoint_only,
-                        recall_only=recall_only)
+    if recall_only:
+        only = "recall"
+    return build_parser(_ReadParser if only else CommandParser, limit=limit, positive_int=positive_int,
+                        scan_depth=scan_depth, bounded=bounded, checkpoint_only=checkpoint_only, only=only)
+
+
+_READ_ACTIONS = {"entry": ("get", "read"), "project": ("check",), "rules": ("show",)}
+
+
+def _read_hint(argv):
+    # A fresh interpreter gets no launcher hint. A matching option value can
+    # suggest the wrong tree, so always check the parsed command below.
+    for index, word in enumerate(argv):
+        if word == "recall":
+            return word
+        if index + 1 < len(argv) and argv[index + 1] in _READ_ACTIONS.get(word, ()):
+            return word
+    return None
 
 
 def _parse_cli(argv, selected_command):
     argv = list(sys.argv[1:] if argv is None else argv)
-    # The launcher supplies a hint. Only a complete, successful parse can select recall.
-    if selected_command == "recall":
-        cli = parser(recall_only=True)
+    if argv == ["--version"]:
+        # Use the ordinary version action, including its map handoff probe.
+        cli = parser(only="--version")
+        return cli, cli.parse_args(argv)
+    command = _read_hint(argv) if selected_command is None else selected_command
+    if command == "recall" or command in _READ_ACTIONS:
+        cli = parser(only=command)
         try:
             args, extras = cli.parse_known_args(argv)
         except _FullParserRequired:
             pass
         else:
-            if args.command == "recall" and not extras:
+            if (args.command == command and not extras
+                    and (command == "recall" or args.action in _READ_ACTIONS[command])):
                 return cli, args
     cli = parser(checkpoint_only=_bridge_invocation(argv))
     return cli, cli.parse_args(argv)

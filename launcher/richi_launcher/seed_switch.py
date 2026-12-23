@@ -26,9 +26,13 @@ def _read(path):
 _ENTRY = b"from richi_bootstrap import main\nraise SystemExit(main())\n"
 
 
-def _verify_row(relative, data, rows):
+def record_value(data):
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
-    _check(rows.get(relative) == ["sha256=" + digest, str(len(data))], "modified " + relative)
+    return ["sha256=" + digest, str(len(data))]
+
+
+def _verify_row(relative, data, rows):
+    _check(rows.get(relative) == record_value(data), "modified " + relative)
 
 
 def check_packages(site, version, *, switching=False):
@@ -69,7 +73,16 @@ def check_packages(site, version, *, switching=False):
 _REDIRECTED = ("python", "python3", "python3.15")
 
 
+def isolated_header(prefix):
+    # Use pip's shell/Python preamble even for short paths. A kernel shebang
+    # cannot portably carry two arguments or accommodate a long prefix.
+    executable = shlex.quote(str(prefix / "bin/python"))
+    return f"#!/bin/sh\n'''exec' {executable} -I -B \"$0\" \"$@\"\n' '''\n".encode()
+
+
 def _console_supported(prefix, script):
+    if script.startswith(isolated_header(prefix)):
+        return True
     # pip uses a shell preamble for long prefixes and paths with spaces.
     # A path ending in python3.9 also starts with python, but still needs
     # the original interpreter after a cross-minor switch.

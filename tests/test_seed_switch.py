@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -189,6 +190,56 @@ class SeedSwitchTests(unittest.TestCase):
                             f"#!/bin/sh\n'''exec' '{path}' \"$0\" \"$@\""):
                 with self.subTest(wrapper=wrapper):
                     self.assertEqual(seed_switch._console_supported(prefix, wrapper.encode()), expected)
+
+    def test_isolated_seed_preserves_pip_body_record_and_switch(self):
+        self.seed()
+        self.console.chmod(0o751)
+        site = self.anchor.parent
+        record = site / "richi-1.0.1.dist-info/RECORD"
+        old_rows = record.read_bytes().splitlines(keepends=True)
+        installer.prepare_seed_console(self.prefix, site, "1.0.1")
+        script = self.console.read_bytes()
+        self.assertEqual(script, seed_switch.isolated_header(self.prefix) + b"from richi_bootstrap import main\n")
+        self.assertEqual(self.console.stat().st_mode & 0o777, 0o751)
+        digest = base64.urlsafe_b64encode(hashlib.sha256(script).digest()).decode().rstrip("=")
+        expected = f"../../../bin/richi,sha256={digest},{len(script)}\n".encode()
+        self.assertEqual(record.read_bytes(), expected + b"".join(old_rows[1:]))
+        self.commit()
+        self.assertEqual(script, self.console.read_bytes())
+
+    def test_only_the_exact_isolated_preamble_can_switch(self):
+        prefix = Path("/an agent's $HOME/venv")
+        header = seed_switch.isolated_header(prefix)
+        compile(header + b"pass\n", "richi", "exec")
+        self.assertEqual(shlex.split(header.decode().splitlines()[1]),
+                         ["exec", str(prefix / "bin/python"), "-I", "-B", "$0", "$@"])
+        self.assertTrue(seed_switch._console_supported(prefix, header))
+        for changed in (header.replace(b"bin/python", b"bin/python3.9"), header.replace(b"-I", b"-E"),
+                        header.replace(b"-B ", b""), header.replace(b'"$@"', b'"$1"')):
+            with self.subTest(changed=changed):
+                self.assertFalse(seed_switch._console_supported(prefix, changed))
+
+    def test_installer_leaves_unknown_pip_scripts_and_bad_records_untouched(self):
+        self.seed()
+        site = self.anchor.parent
+        record = site / "richi-1.0.1.dist-info/RECORD"
+        script = self.console.read_bytes()
+        rows = record.read_bytes()
+        for original, metadata in (
+            (script, rows + rows.splitlines(keepends=True)[0]),
+            (script, rows.replace(b"sha256=", b"sha256=bad")),
+            (script.replace(b"bin/python", b"bin/python3.9"), None),
+            (script.replace(b'"$@"', b'--other "$@"'), None),
+        ):
+            if metadata is None:
+                digest = base64.urlsafe_b64encode(hashlib.sha256(original).digest()).decode().rstrip("=")
+                metadata = f"../../../bin/richi,sha256={digest},{len(original)}\n".encode()
+            with self.subTest(original=original, metadata=metadata):
+                self.console.write_bytes(original)
+                record.write_bytes(metadata)
+                installer.prepare_seed_console(self.prefix, site, "1.0.1")
+                self.assertEqual(self.console.read_bytes(), original)
+                self.assertEqual(record.read_bytes(), metadata)
 
     def test_versioned_console_is_ineligible_even_with_matching_record(self):
         self.console.write_text(self.console.read_text().replace("/bin/python", "/bin/python3.9"))

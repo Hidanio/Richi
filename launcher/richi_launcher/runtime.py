@@ -199,12 +199,17 @@ def _standard_interpreter():
     )
 
 
-def can_reuse_interpreter(settings, command):
-    # The managed bootstrap already starts the selected launcher with -I -B.
-    # Dev needs a fresh bytecode path, and a map needs the exact runner argv.
-    if not (
+def can_reuse_interpreter(command, tail):
+    """Only called for a fixed release. A map probe needs the full runner."""
+    read = (
         command in {"recall", "brief", "discover", "fetch", "search", "query", "context"}
-        and not settings.dev and _standard_interpreter()
+        or (command == "entry" and tail and tail[0] in {"get", "read"})
+        or (command == "project" and tail[:1] == ["check"])
+        or (command == "rules" and tail[:1] == ["show"])
+        or (command == "--version" and not tail and os.environ.get("RICHI_MAP_PROBE") != "1")
+    )
+    if not (
+        read and _standard_interpreter()
         and not any(name == "richi" or name.startswith("richi.") for name in sys.modules)
     ):
         return False

@@ -169,6 +169,48 @@ def _connect(console, args, agent, hooks):
     return result
 
 
+def prepare_seed_console(prefix, site, version):
+    """Start fresh installer seeds in the same isolated mode as upgraded releases."""
+    from . import seed_switch
+
+    console = prefix / "bin/richi"
+    before = setup_files.snapshot(console)
+    script = setup_files.contents(before)
+    executable = str(prefix / "bin/python")
+    if "\\" in executable or b"\nfrom richi_bootstrap import main\n" not in script:
+        return
+    # Only replace pip's known headers. In particular, never change the
+    # interpreter selected by a custom wrapper or a version-specific path.
+    headers = (
+        f"#!{executable}\n",
+        *(f"#!/bin/sh\n'''exec' {path} \"$0\" \"$@\"\n' '''\n"
+          for path in (executable, f'"{executable}"')),
+    )
+    for header in headers:
+        if script.startswith(header.encode()):
+            isolated = seed_switch.isolated_header(prefix) + script[len(header.encode()):]
+            break
+    else:
+        return
+
+    # The switch verifies pip's RECORD before accepting the console. Preserve
+    # every other row and both modes. A failed write leaves the seed creating.
+    record = site / f"richi-{version}.dist-info/RECORD"
+    metadata = setup_files.snapshot(record)
+    rows = setup_files.contents(metadata).splitlines(keepends=True)
+    name = b"../../../bin/richi,"
+    matches = [i for i, row in enumerate(rows) if row.startswith(name)]
+    if len(matches) != 1:
+        return
+    index = matches[0]
+    old = name + ",".join(seed_switch.record_value(script)).encode()
+    if rows[index].rstrip(b"\r\n") != old:
+        return
+    rows[index] = name + ",".join(seed_switch.record_value(isolated)).encode() + rows[index][len(old):]
+    setup_files.replace(console, before, setup_files.file_value(isolated, before["mode"]))
+    setup_files.replace(record, metadata, setup_files.file_value(b"".join(rows), metadata["mode"]))
+
+
 def install(args):
     if args.version is not None:
         releases.version_tuple(args.version)
@@ -303,9 +345,13 @@ def install(args):
                 _run([python, "-I", "-m", "pip", "--isolated", "install", "--upgrade", "pip"])
             _run([python, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
                   "--no-input", "install", "--no-index", "--no-deps", "--no-cache-dir", str(wheel)])
-            _run([python, "-I", "-c", "from richi_launcher import agent_setup; "
-                  "assert agent_setup.PROTOCOL == 1; "
-                  "import richi_bootstrap; assert richi_bootstrap.AGENT_SETUP_PROTOCOL == 1"])
+            # A pinned older wheel keeps the console its own launcher recognizes.
+            _run([python, "-I", "-c", "import sys, richi_bootstrap; from pathlib import Path; "
+                  "from richi_launcher import agent_setup, installer; "
+                  "assert agent_setup.PROTOCOL == 1; assert richi_bootstrap.AGENT_SETUP_PROTOCOL == 1\n"
+                  "if hasattr(installer, 'prepare_seed_console'):\n"
+                  "    installer.prepare_seed_console(Path(sys.prefix), Path(richi_bootstrap.__file__).parent, sys.argv[1])",
+                  manifest["version"]])
             owner = dict(owner, phase="installed")
             _write(prefix / MARKER, owner)
             result = _connect(prefix / "bin/richi", args, agent, hooks)

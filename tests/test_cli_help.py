@@ -1322,12 +1322,76 @@ class RecallStartupTests(unittest.TestCase):
             ["-wdefault", "--chat=agent", "recall", "cache", "--read-order", "http://localhost", "--rerank-model", "test"],
             ["--config", "example.json", "recall", "--", "--help"],
         ):
-            with self.subTest(argv=argv):
-                (code, _, stderr), call = self.invoke(argv, selected_command="recall")
+            for hint in (None, "recall"):
+                with self.subTest(argv=argv, hint=hint):
+                    (code, _, stderr), call = self.invoke(iter(argv), selected_command=hint)
+                    self.assertEqual((code, stderr), (0, ""))
+                    args, cli = call.args
+                    self.assertEqual(args, full.parse_args(argv))
+                    self.assertEqual(list(help_format.subcommands(cli).choices), ["recall"])
+
+    def test_entry_reads_use_only_the_two_read_commands(self):
+        full = memory.parser()
+        for argv in (
+            ["entry", "get", "recall"],
+            ["--compact-json", "--db", "db", "--config", "cfg", "--project-path", ".",
+             "entry", "get", "task:A", "--history"],
+            ["-wdefault", "--chat=agent", "entry", "read", "task:B", "--max-chars=3000"],
+            ["entry", "read", "--", "--help"],
+        ):
+            for hint in (None, "entry"):
+                with self.subTest(argv=argv, hint=hint):
+                    (code, _, stderr), call = self.invoke(iter(argv), selected_command=hint)
+                    self.assertEqual((code, stderr), (0, ""))
+                    args, cli = call.args
+                    self.assertEqual(args, full.parse_args(argv))
+                    choices = help_format.subcommands(cli).choices
+                    self.assertEqual(list(choices), ["entry"])
+                    self.assertEqual(list(help_format.subcommands(choices["entry"]).choices), ["get", "read"])
+
+    def test_project_and_rules_reads_use_the_common_arguments(self):
+        full = memory.parser()
+        for argv, command in (
+            (["--project-path", ".", "rules", "show", "--agent", "codex"], "rules"),
+            (["rules", "show", "--task", "task:A", "--revision", "2", "--claim-id", "claim"], "rules"),
+            (["project", "check", ".", "--id", "demo"], "project"),
+        ):
+            for hint in (None, command):
+                with self.subTest(argv=argv, hint=hint):
+                    (code, _, stderr), call = self.invoke(argv, selected_command=hint)
+                    self.assertEqual((code, stderr), (0, ""))
+                    args, cli = call.args
+                    self.assertEqual(args, full.parse_args(argv))
+                    self.assertEqual(list(help_format.subcommands(cli).choices), [command])
+
+    def test_writes_and_command_names_as_option_values_still_parse_in_full(self):
+        full = memory.parser()
+        for argv, hint in (
+            (["entry", "put", "--json", "recall"], None),
+            (["entry", "put", "--json", "-"], "entry"),
+            (["rules", "list"], "rules"),
+            (["project", "add", "."], "project"),
+            (["--db", "recall", "entry", "get", "task:A"], None),
+            (["recall", "entry"], "entry"),
+        ):
+            with self.subTest(argv=argv, hint=hint):
+                (code, _, stderr), call = self.invoke(argv, selected_command=hint)
                 self.assertEqual((code, stderr), (0, ""))
                 args, cli = call.args
                 self.assertEqual(args, full.parse_args(argv))
-                self.assertEqual(list(help_format.subcommands(cli).choices), ["recall"])
+                self.assertIn("scenario", help_format.subcommands(cli).choices)
+
+    def test_version_skips_subcommands_and_keeps_map_probe(self):
+        from richi import __version__, serve
+
+        for probe in ("0", "1"):
+            with self.subTest(probe=probe), mock.patch.dict(os.environ, {cli_parser.MAP_PROBE_ENV: probe}), \
+                    mock.patch.object(serve, "answer_probe") as answer, \
+                    mock.patch.object(memory.CommandParser, "add_subparsers", side_effect=AssertionError):
+                result, call = self.invoke(["--version"])
+                self.assertEqual(result, (0, "Richi " + __version__ + "\n", ""))
+                self.assertIsNone(call)
+                self.assertEqual(answer.call_count, int(probe))
 
     def test_help_and_errors_are_rendered_by_the_full_tree(self):
         for argv in (
@@ -1336,11 +1400,26 @@ class RecallStartupTests(unittest.TestCase):
             ["recall", "cache", "--lmit", "3"], ["recall", "--db", "test.sqlite3", "cache"],
             ["--unknown", "recall", "cache"], ["recall", "cache", "extra"],
         ):
-            with self.subTest(argv=argv):
-                expected, _ = self.invoke(argv)
-                result, call = self.invoke(iter(argv), selected_command="recall")
-                self.assertEqual(result, expected)
-                self.assertIsNone(call)
+            expected, _ = self.invoke(argv, selected_command="map")
+            for hint in (None, "recall"):
+                with self.subTest(argv=argv, hint=hint):
+                    result, call = self.invoke(iter(argv), selected_command=hint)
+                    self.assertEqual(result, expected)
+                    self.assertIsNone(call)
+
+    def test_entry_help_and_errors_use_the_full_tree(self):
+        for argv in (
+            ["entry", "get", "--help"], ["entry", "read", "-h"], ["help", "entry", "get"],
+            ["entry", "get"], ["entry", "get", "x", "--hist"], ["entry", "get", "x", "y"],
+            ["entry", "get", "x", "--compact-json"], ["entry", "read", "x", "--max-chars", "0"],
+            ["entry", "read", "--db", "example", "x"], ["entry", "gett", "x"],
+        ):
+            expected, _ = self.invoke(argv, selected_command="map")
+            for hint in (None, "entry"):
+                with self.subTest(argv=argv, hint=hint):
+                    result, call = self.invoke(iter(argv), selected_command=hint)
+                    self.assertEqual(result, expected)
+                    self.assertIsNone(call)
 
     def test_checkpoint_bridge_keeps_its_own_short_parser(self):
         bridge = ["--db", "/db", "--project-path", "/repo", "--compact-json",
@@ -1377,7 +1456,7 @@ from pathlib import Path
 Path(sys.argv[4]).as_uri()
 before = set(sys.modules)
 from richi import memory
-code = memory.main(sys.argv[3:], selected_command="recall")
+code = memory.main(sys.argv[3:])
 unrelated = {"richi.cli_help", "richi.rules", "richi.scenario_commands", "richi.cleanup",
              "urllib.request"}.intersection(sys.modules) - before
 if unrelated:

@@ -101,7 +101,16 @@ class InstallerLifecycleTests(unittest.TestCase):
             console = home / ".local/bin/richi"
             prefix = Path(configured["prefix"])
             python = prefix / "bin/python"
-            self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.1.0")
+            # The pip console must start isolated even when invoked via the
+            # public symlink. An inherited PYTHONHOME would break startup.
+            self.assertEqual(shlex.split(console.read_text().splitlines()[1]),
+                             ["exec", str(python), "-I", "-B", "$0", "$@"])
+            console_inode = console.stat().st_ino
+            self.environment["PYTHONHOME"] = str(home / "missing-python")
+            try:
+                self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.1.0")
+            finally:
+                self.environment.pop("PYTHONHOME")
             self.assertEqual(json.loads(self.run_process([console, "setup", "--status"]).stdout)["status"], "configured")
             self.assertFalse(list(home.rglob("*.sqlite3")))
             self.assertFalse(list(home.rglob("chat-workspaces.json")))
@@ -142,6 +151,7 @@ class InstallerLifecycleTests(unittest.TestCase):
                 self.assertEqual(claude_skill.resolve(), skill.resolve())
                 self.assertTrue((skill / "SKILL.md").is_file())
             self.run_process([console, "update", "rollback"])
+            self.assertEqual(console.stat().st_ino, console_inode)
             self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.3.0")
             self.assertIn("v0.3.0", json.loads(self.run_process([console, "setup", "--status"]).stdout)["generation"])
             self.assertEqual(claude_skill.resolve(), skill.resolve())
