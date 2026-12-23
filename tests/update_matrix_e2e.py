@@ -826,6 +826,11 @@ def switch_runtime(source, candidate, home, installation, archive):
 
 def automatic(source, candidate, home, *, archive=None):
     prepare(home, source)
+    profile = Path(home.env["HOME"]) / ".codex"
+    trusted = {}
+    if archive and source.key >= (1, 5, 2):
+        for path in (profile / "richi/codex/checkpoint_bridge.py", profile / "hooks.json"):
+            trusted[path] = path.read_bytes()
     before = store_files(home.store)
     enabled = json.loads(home.update(candidate, "auto", "enable", "--install").stdout)
     assert enabled["status"] == "enabled" and enabled["auto_install"] is True, enabled
@@ -838,6 +843,8 @@ def automatic(source, candidate, home, *, archive=None):
     assert status["enabled"] and status["auto_install"] and status["status"] == "enabled", status
     if archive:
         switch_runtime(source, candidate, home, status["installation"], archive)
+        for path, original in trusted.items():
+            assert path.read_bytes() == original, path
     home.stop_map()
 
 

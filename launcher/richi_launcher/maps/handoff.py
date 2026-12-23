@@ -56,13 +56,17 @@ def stable_command(argv):
     """
     try:
         ctx = context()
-        if (Path(ctx["root"]) / "state.json").exists():
-            anchor = Path(bootstrap.read_state(ctx)["seed_bootstrap"])
-        else:
-            anchor = Path(ctx["bootstrap"])
+        state = bootstrap.read_state(ctx) if (Path(ctx["root"]) / "state.json").exists() else None
+        anchor = Path(state["seed_bootstrap"] if state else ctx["bootstrap"])
         python = Path(ctx["original_prefix"]) / "bin" / "python"
         if not python.exists() or not anchor.is_file():
             raise bootstrap.InstallationError("The installation entry point is unavailable")
+        if state and state.get("managed_python"):
+            # The original bootstrap remains the seed lease. After a minor
+            # switch only the original venv's current site should supply code.
+            if str(python.resolve()) != state["managed_python"]:
+                raise bootstrap.InstallationError("The managed interpreter is unavailable")
+            return [str(python), "-I", "-B", "-m", "richi", *map(str, argv)], True
     except (bootstrap.InstallationError, OSError, KeyError, ValueError):
         from ..runtime import bootstrap_command
         return bootstrap_command(argv), False

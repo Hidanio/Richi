@@ -777,6 +777,18 @@ class InstallationTests(unittest.TestCase):
             with patch.object(auto, "_now", return_value=auto.status()["next_due"]):
                 self.assertEqual(auto.run()["status"], "updated")
 
+    def test_unpublished_environment_sync_retries_without_changing_the_pair(self):
+        with self.scheduled_switch() as auto:
+            before = self.state()
+            with patch("richi_launcher.installation_files.sync_environment", side_effect=OSError("disk full")):
+                result = auto.run()
+            self.assertEqual(result["status"], "check_failed")
+            self.assertIsNone(auto.status()["quarantine"])
+            self.assertIsNone(auto.status()["in_progress"])
+            self.assertEqual(self.state(), before)
+            with patch.object(auto, "_now", return_value=result["next_due"]):
+                self.assertEqual(auto.run()["status"], "updated")
+
     def test_revoke_during_provisioning_stops_before_staging(self):
         from richi_launcher import runtime_transition, update_scheduler
         with self.scheduled_switch() as auto, patch.object(update_scheduler, "remove"):

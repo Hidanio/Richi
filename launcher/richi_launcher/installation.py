@@ -479,7 +479,11 @@ def _prepare(ctx, release, candidates, interpreter):
         if interpreter:
             from .installation_files import sync_environment
             bootstrap.require_interpreter(record, str(interpreter))
-            sync_environment(Path(record["prefix"]))
+            try:
+                sync_environment(Path(record["prefix"]))
+            except OSError as exc:
+                from .managed_runtime import ProvisioningIOError
+                raise ProvisioningIOError("Cannot sync staged Python environment: " + str(exc)) from exc
     return generation, record
 
 

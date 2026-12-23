@@ -19,7 +19,7 @@ from .releases import _transfer
 
 
 class ProvisioningIOError(ConfigError):
-    """Local Python preparation failed before staging a Richi release."""
+    """Temporary failure preparing a private Python environment before activation."""
 
 
 class _Pin(NamedTuple):
@@ -275,7 +275,7 @@ def resolve(ctx):
         sync_directory(root.parent)
         sync_directory(root.parent.parent)
         return python
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ProvisioningIOError("Cannot install managed Python: " + str(exc)) from exc
-    except (tarfile.TarError, EOFError, subprocess.TimeoutExpired) as exc:
+    except (tarfile.TarError, EOFError) as exc:
         raise ConfigError("Cannot install managed Python: " + str(exc)) from exc

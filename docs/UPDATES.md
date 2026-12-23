@@ -229,10 +229,14 @@ richi update cleanup
 
 The result lists removed and deferred versions and cleanup errors. `check`
 does not delete anything. The original environment retains Python and a small
-bootstrap module. After a Python switch or cleanup, a small module also lets
-checkpoint hooks installed by Richi 1.5.2 read chat bindings through the active
-release. The trusted script in the agent profile stays unchanged. Richi removes
-retired seed code only when the installed wheel's `RECORD` identifies the remaining files. If that proof is missing or
+bootstrap module. When this version switches Python or removes the original
+package, it leaves a module that lets checkpoint hooks from Richi 1.5.2 read
+chat bindings through the active release. The trusted profile script stays
+unchanged. If an older manager already removed that package, reminders can
+stop until a successful Python switch. Cleanup cannot restore the module
+once the old manager has dropped the original installation record.
+Richi removes retired seed code only when the installed wheel's `RECORD`
+identifies the remaining files. If that proof is missing or
 a local edit is present, cleanup reports the problem and keeps the files.
 
 State lives under `installations/` in Richi's platform data directory, separately
@@ -466,7 +470,8 @@ The schedule starts the original installation's permanent Python with a cleaned
 environment. Background mode does not change SQLite, workspace settings or dev
 sources.
 
-A transient network failure schedules a retry after 15 minutes, then 30 minutes,
+A temporary network failure, a timeout while checking Python, or an I/O
+error while syncing its files schedules a retry after 15 minutes, then 30 minutes,
 doubling up to the chosen interval. No published releases is a normal `no_release`
 result. If GitHub sends a longer wait in `Retry-After` or a reset time for
 an exhausted API quota, the scheduler waits until that deadline as well.

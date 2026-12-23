@@ -232,6 +232,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.resolve(self.ctx), self.python)
         self.assertEqual(self._transfer_mock.call_count, 2)
 
+    def test_probe_timeout_allows_retry_without_publishing(self):
+        self.run_mock.side_effect = subprocess.TimeoutExpired("probe", 30)
+        with self.assertRaises(runtime.ProvisioningIOError):
+            runtime.resolve(self.ctx)
+        self.assertFalse(self.python.exists())
+        self.run_mock.side_effect = self._run
+        self.assertEqual(runtime.resolve(self.ctx), self.python)
+
     def test_wrong_version_or_prefix_never_published(self):
         for fault in ("version", "prefix", "exit"):
             def probe(argv, **kwargs):

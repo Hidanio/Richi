@@ -181,6 +181,22 @@ class SeedSwitchTests(unittest.TestCase):
         self.assertEqual(self.anchor.stat().st_ino, lease)
         self.assertEqual(self.console.stat().st_ino, console)
 
+    def test_map_restarts_through_the_switched_site_without_importing_the_seed_lease(self):
+        from richi_launcher.maps import handoff
+        self.seed()
+        self.commit()
+        self.state["managed_python"] = str(self.target)
+        (self.root / "state.json").write_text("{}")
+        with patch.object(handoff, "context", return_value=self.ctx), \
+                patch.object(bootstrap, "read_state", return_value=self.state):
+            for args in (["--version"], ["map", "serve"]):
+                command, stable = handoff.stable_command(args)
+                self.assertTrue(stable)
+                self.assertEqual(command, [str(self.bin / "python"), "-I", "-B", "-m", "richi", *args])
+            self.state["managed_python"] = str(self.base)
+            with patch("richi_launcher.runtime.bootstrap_command", return_value=["fallback"]):
+                self.assertFalse(handoff.stable_command(["--version"])[1])
+
     def test_console_must_use_an_alias_that_moves_with_the_seed(self):
         prefix = Path("/prefix")
         for alias in ("python", "python3", "python3.15", "python3.9", "python-other"):
