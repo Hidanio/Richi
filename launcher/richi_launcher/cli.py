@@ -401,10 +401,13 @@ def _runtime_help(in_chat, selectors, command, tail):
     --version names the selected runtime there, so a broken selection stays
     an error."""
     runtime = None
+    reuse = in_chat and command == "--version" and can_reuse_interpreter(command, tail)
     if not in_chat:
         try:
             settings = resolve_settings(**selectors)
-            runtime = resolve_runtime(settings)
+            reuse = command == "--version" and not settings.dev and can_reuse_interpreter(command, tail)
+            if not reuse:
+                runtime = resolve_runtime(settings)
         except ConfigError:
             if command == "--version":
                 raise
@@ -416,9 +419,11 @@ def _runtime_help(in_chat, selectors, command, tail):
             if command != "map" and "RICHI_INSTALLATION_GENERATION" in os.environ and not _setup_pending():
                 _hand_off_maps(settings.port, _interactive(None))
     arguments = ([command] if command is not None else []) + tail
-    execution = runtime_command(runtime or installed_runtime(), arguments)
     environment = dict(os.environ)
     environment.pop(ACTIVE_RUNTIME, None)
+    if reuse:
+        return run_release_cli(command, arguments, environment)
+    execution = runtime_command(runtime or installed_runtime(), arguments)
     os.execve(execution[0], execution, environment)
     return 0
 
@@ -513,7 +518,10 @@ def main(argv=None):
             or (command == "setup" and ("--status" in tail or "--dry-run" in tail))
             or (command == "agents" and "--status" in tail)
         )
-        if _setup_pending() and not readonly_setup:
+        # Update mutations recover under the installation lock. Status and
+        # check-only ticks must not change the seed, and a journal conflict
+        # must never prevent revoking automatic installation consent.
+        if command != "update" and not readonly_setup and _setup_pending():
             from .agent_setup import recover_pending
             recover_pending()
         if _checks_arguments(command, tail):
@@ -588,7 +596,9 @@ def main(argv=None):
                     _typo(command)
                 raise
         settings = resolve_settings() if unbound_hook else resolve_settings(**selectors)
-        selected = None if can_reuse_interpreter(settings, command) else resolve_runtime(settings)
+        # A dev checkout always needs its own bytecode path and fresh imports.
+        reuse = not settings.dev and can_reuse_interpreter(command, tail)
+        selected = None if reuse else resolve_runtime(settings)
         if unbound_hook:
             arguments = []
             if project_path is not None:
@@ -633,6 +643,14 @@ def main(argv=None):
         if command is not None:
             arguments.append(command)
         arguments.extend(tail)
+        generation = os.environ.get("RICHI_INSTALLATION_GENERATION")
+        if generation and generation != "seed" and not compact_json and _interactive(chat_id):
+            try:
+                from .update import offer_auto_updates
+                offer_auto_updates(command, _after_dash(tail))
+            except Exception:
+                # A terminal or metadata failure must not block this command.
+                pass
         environment = dict(os.environ)
         environment.pop(ACTIVE_RUNTIME, None)
         environment.pop("RICHI_DB", None)

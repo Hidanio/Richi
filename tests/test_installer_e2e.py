@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,10 +14,41 @@ from cli_environment import cli_environment, synthetic_port
 import test_update_e2e as lifecycle
 
 
+# The wheel-only feed exercises upgrades on the original interpreter.
+_WHEEL_ONLY = lifecycle._OFFLINE_COMMAND.replace(
+    "responses = json.loads", "from richi_launcher import managed_runtime\n"
+    "managed_runtime.target = lambda: None\nresponses = json.loads")
+
+
 class InstallerLifecycleTests(unittest.TestCase):
     make_wheel = lifecycle.UpdateWheelLifecycleTests.make_wheel
     feed_fixture = lifecycle.UpdateWheelLifecycleTests.feed_fixture
     run_process = lifecycle.UpdateWheelLifecycleTests.run_process
+
+    def check_reminder_after_rollback(self, home, console):
+        # The original Python now has only the bootstrap. Run the actual profile
+        # command since a successful setup status cannot detect a silent hook.
+        hooks = json.loads((home / ".claude/settings.json").read_text())["hooks"]
+        command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
+        repo = self.root / "project"
+        repo.mkdir()
+        project = {"id": "demo", "name": "Demo", "repo_path": str(repo)}
+        payload = self.root / "project.json"
+        payload.write_text(json.dumps(project))
+        self.run_process([console, "--workspace", "alpha", "project", "upsert", "--json", payload])
+        event = {"hook_event_name": "PostToolUse", "session_id": "sample", "cwd": str(repo),
+                 "tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_response": {"exit_code": 0}}
+
+        def invoke():
+            result = subprocess.run(command, input=json.dumps(event), env=self.environment, cwd=repo,
+                                    capture_output=True, text=True, check=True, timeout=10)
+            return json.loads(result.stdout)
+
+        self.assertEqual(invoke(), {})
+        self.run_process([console, "--chat", "claude:sample", "chat", "bind", "alpha"])
+        reply = invoke()
+        self.assertIn("hookSpecificOutput", reply)
+        self.assertIn("checkpoint", reply["hookSpecificOutput"]["additionalContext"])
 
     def test_zipapp_install_repeat_update_and_rollback_preserve_user_state(self):
         with tempfile.TemporaryDirectory(prefix="richi-setup-lifecycle-") as temporary:
@@ -69,7 +101,16 @@ class InstallerLifecycleTests(unittest.TestCase):
             console = home / ".local/bin/richi"
             prefix = Path(configured["prefix"])
             python = prefix / "bin/python"
-            self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.1.0")
+            # The pip console must start isolated even when invoked via the
+            # public symlink. An inherited PYTHONHOME would break startup.
+            self.assertEqual(shlex.split(console.read_text().splitlines()[1]),
+                             ["exec", str(python), "-I", "-B", "$0", "$@"])
+            console_inode = console.stat().st_ino
+            self.environment["PYTHONHOME"] = str(home / "missing-python")
+            try:
+                self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.1.0")
+            finally:
+                self.environment.pop("PYTHONHOME")
             self.assertEqual(json.loads(self.run_process([console, "setup", "--status"]).stdout)["status"], "configured")
             self.assertFalse(list(home.rglob("*.sqlite3")))
             self.assertFalse(list(home.rglob("chat-workspaces.json")))
@@ -96,7 +137,7 @@ class InstallerLifecycleTests(unittest.TestCase):
                          if p.is_file() and (p.suffix == ".sqlite3" or p.name in {
                              "workspaces.json", "chat-workspaces.json", "config.json"})}
             offline = self.root / "offline.py"
-            offline.write_text(lifecycle._OFFLINE_COMMAND)
+            offline.write_text(_WHEEL_ONLY)
             first_target = os.readlink(skill)
             for version in ("0.2.0", "0.3.0", "0.4.0"):
                 self.run_process([python, "-I", offline, feeds[version], "update", "apply"])
@@ -110,6 +151,7 @@ class InstallerLifecycleTests(unittest.TestCase):
                 self.assertEqual(claude_skill.resolve(), skill.resolve())
                 self.assertTrue((skill / "SKILL.md").is_file())
             self.run_process([console, "update", "rollback"])
+            self.assertEqual(console.stat().st_ino, console_inode)
             self.assertEqual(self.run_process([console, "--version"]).stdout.strip(), "Richi 0.3.0")
             self.assertIn("v0.3.0", json.loads(self.run_process([console, "setup", "--status"]).stdout)["generation"])
             self.assertEqual(claude_skill.resolve(), skill.resolve())
@@ -117,6 +159,7 @@ class InstallerLifecycleTests(unittest.TestCase):
             self.assertEqual(instructions.read_bytes(), installed_instructions)
             for path, contents in protected.items():
                 self.assertEqual(path.read_bytes(), contents, str(path))
+            self.check_reminder_after_rollback(home, console)
             # Neither an update nor rollback may discard local skill edits.
             with (skill / "SKILL.md").open("a") as stream:
                 stream.write("\nUser edit\n")
@@ -195,7 +238,7 @@ class InstallerLifecycleTests(unittest.TestCase):
             for agent in ("codex", "claude", "cursor", "antigravity"):
                 self.assertEqual((status(agent)["status"], status(agent)["skill_mode"]), ("configured", "dev"))
             offline = self.root / "offline.py"
-            offline.write_text(lifecycle._OFFLINE_COMMAND)
+            offline.write_text(_WHEEL_ONLY)
             updated = json.loads(self.run_process([python, "-I", offline, feeds["0.2.0"], "update", "apply"]).stdout)
             self.assertEqual(updated["agent_skills"]["claude"]["mode"], "dev")
             self.assertEqual(updated["agent_skills"]["cursor"]["mode"], "dev")

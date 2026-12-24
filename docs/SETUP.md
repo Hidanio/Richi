@@ -5,13 +5,29 @@ English | [Русский](SETUP.ru.md)
 
 If Richi is installed, open `richi agents` in a terminal or go straight to
 [checkpoint settings](#checkpoint-hooks). For a first installation, expand
-your client's row. Omit `--yes` if you want to review the plan first.
+your client’s row.
+
+**Installers 1.5.1 and 1.5.2** accept the following command. Replace `claude` with `codex`, `cursor` or `antigravity` for another client.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+```
+
+**From 1.6.0**, on a new installation, the commands below schedule checks every six hours
+and install compatible stable releases automatically. For manual updates,
+replace `--auto-update` with `--no-auto-update`. Omit `--yes` to review the
+plan before confirming it in a terminal.
+
+To check which agents and options the published installer supports, replace
+`--agent ID --yes --auto-update` with `--help` in your client’s command.
+On 1.5.1 and 1.5.2, you can enable automatic updates after installation with
+`richi update auto enable --interval 6h --install`.
 
 <details>
 <summary>Install for Claude Code</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
 
 </details>
@@ -20,7 +36,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Install for Cursor</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent cursor --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent cursor --yes --auto-update
 ```
 
 </details>
@@ -29,7 +45,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Install for Antigravity</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent antigravity --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent antigravity --yes --auto-update
 ```
 
 </details>
@@ -38,16 +54,15 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Install for Codex</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes --auto-update
 ```
 
 </details>
 
 See the notes for [Claude Code](#claude-code), [Cursor](#local-cursor-agent),
-[Antigravity](#antigravity) and [Codex](#codex). To check which agents the
-stable installer supports, replace `--agent ID --yes` in the selected command
-with `--help`. If your client is missing, check the
-[source installation guide](INSTALLATION.md). Custom clients can
+[Antigravity](#antigravity) and [Codex](#codex). If your client is missing
+from the installer help, check the [source installation guide](INSTALLATION.md).
+Custom clients can
 [send events through the CLI](../skills/richi/references/CHECKPOINTS.md#other-clients).
 
 You need macOS or Linux, curl and Python 3.9+ with sqlite3, venv and ensurepip.
@@ -69,6 +84,44 @@ Open a new chat in the selected agent and choose its workspace. The agent can
 initialize an empty store after selection. Open a new terminal for the PATH
 change or use `~/.local/bin/richi` immediately. The installer can run before you have a workspace database. It leaves existing
 workspace settings, chat bindings and data in place.
+
+<a id="настройки-обновлений-при-установке"></a>
+## Update settings at installation
+
+The schedule applies to every workspace that uses this installation.
+Check it with `richi update auto status`.
+
+- On a first online installation of the latest release, confirming the
+  interactive plan enables automatic updates every six hours unless you
+  specify `--no-auto-update`.
+- With `--yes`, the installer enables the schedule only if you also pass
+  `--auto-update`.
+- A new installation from a pinned version or local wheel leaves the schedule
+  off. The installer rejects `--auto-update` with `--version` or `--wheel`.
+
+Rerunning the installer preserves your update settings, including checks
+only, disabled updates and a pause after rollback. If agent setup failed
+after the installer marked the package as installed, a retry keeps those
+settings even with `--auto-update`. If creation stopped before that point,
+the retry starts a new installation. Repeat `--no-auto-update` to keep
+updates off.
+
+An online rerun can change the active release. It can also switch to a private
+Python even if the Richi version stays the same. Automatic installation can then
+pause at the next check. To resume, confirm the new environment with
+`richi update auto enable --install`. This clears any blocked release and
+sets the interval to six hours. To keep a custom interval, include it with
+`--interval`. See [update settings](UPDATES.md#background-checks-and-installation-choice).
+
+If you removed a previous environment but its schedule is still enabled or
+its release metadata or setup journal remains, choose a new `--prefix`.
+This prevents an old task from updating the replacement installation.
+
+If the installer cannot confirm the schedule, Richi remains installed. The
+installer prints a warning and reports `unconfirmed` in `auto_update.status`.
+Check registration with `richi update auto status`. Once the scheduler is
+available, run `richi update auto enable --interval 6h --install` to enable
+automatic updates.
 
 <a id="область-действия-и-существующие-настройки"></a>
 ## Scope and existing settings
@@ -99,7 +152,7 @@ preview the plan. This example uses Cursor.
 curl -fL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh -o richi-install.sh
 less richi-install.sh
 sh richi-install.sh --help
-sh richi-install.sh --agent cursor --dry-run
+sh richi-install.sh --agent cursor --dry-run --auto-update
 ```
 
 The preview leaves the client unchanged. To install, repeat the last command
@@ -109,7 +162,11 @@ The bootstrap downloads a standalone installer over HTTPS and verifies its
 SHA256 before execution. The installer verifies the official wheel's checksum,
 size, identity and compatibility. Checksums detect corruption; authenticity
 relies on the official GitHub repository and HTTPS. No PyPI package named Richi
-is fetched. Online first installation upgrades pip in the dedicated environment.
+is fetched. On macOS and glibc Linux (arm64 and x86-64), a new online
+installation downloads a [private Python](UPDATES.md#private-python) and uses
+its bundled pip. The system Python starts the installer. On other supported
+systems the installer creates a virtual environment with that Python and upgrades
+pip there. Offline installation with a local wheel keeps the original Python.
 
 Repeating the installation reuses the managed environment, checks for a newer
 stable release and reconciles setup without duplicate instruction blocks.
@@ -177,16 +234,17 @@ session hook gives the agent the path to the installed `SKILL.md`.
 
 The complete skill and references are bundled from `skills/richi/` into
 the wheel. Update and rollback switch its managed link to the matching package.
-A recoverable file journal coordinates the skill link, ownership metadata and
-runtime pointer. Interrupted activation is completed or undone on the next CLI
-call other than help, `richi --version` or a read-only `richi setup --status`,
-`richi setup --dry-run` or `richi agents --status`. Edited skill contents or
-replaced links block activation and are preserved.
+A journal ties skill links, ownership records and Python paths to the active
+release. An ordinary CLI call such as `richi config show` finishes or undoes
+an interrupted switch. Help, `richi --version`, `richi setup --status`,
+`richi setup --dry-run` and `richi agents --status` leave the journal alone.
+The updater recovers files under the installation lock during apply, rollback,
+cleanup or authorized automatic installation and recovery. Checks, status and
+disabling the scheduler leave these files alone. Richi preserves edited files
+and replaced links and stops the switch if they conflict.
 Releases without the setup protocol cannot replace a managed integration. Open
 a new chat after updating, since running agents may retain loaded skill content.
 
-Automatic installation stays off unless explicitly enabled with
-`richi update auto enable --interval 6h --install`; see [UPDATES.md](UPDATES.md).
 Workspace dev settings are preserved. For every connected agent,
 `richi config set dev true` links the skill to the checkout's `skills/richi`
 or to `skills/project-memory` when the rollback release or a pinned checkout
@@ -218,12 +276,15 @@ Codex. For another agent, add the option listed by `python3 -I richi-installer.p
 python3 -I richi-installer.pyz --yes --wheel richi-X.Y.Z-py3-none-any.whl --manifest richi-release.json
 ```
 
-Offline mode uses ensurepip without an online pip upgrade. Repeating the same
-initial wheel is idempotent; a different wheel requires a new prefix or the
-verified `richi update apply --version X.Y.Z` path. Online installer `--version`
-pins the wheel version, not the bootstrap download. The release workflow tests
-the exact wheel and installer on Python 3.9, 3.12, 3.13 and 3.14 on Linux and
-Python 3.9 and 3.14 on macOS before publishing; see [RELEASING.md](RELEASING.md).
+Offline mode uses ensurepip and keeps its bundled pip version. Repeating
+the installation with the same initial wheel reuses the environment. For
+a different wheel, choose a new `--prefix` or update online with
+`richi update apply --version X.Y.Z`. The `--version` option pins the wheel
+version. The bootstrap script always downloads the latest stable installer.
+
+Before publishing, CI tests the exact wheel and installer on Python 3.9, 3.12,
+3.14 and 3.15 on Linux and Python 3.9 and 3.15 on macOS.
+See the [release guide](RELEASING.md).
 
 <a id="резервные-копии-восстановление-и-удаление"></a>
 ## Backups, recovery and removal

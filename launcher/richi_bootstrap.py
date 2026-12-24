@@ -221,6 +221,20 @@ def _lease(path):
         raise
 
 
+def require_interpreter(record, expected):
+    """Check only the selected environment so rollback can bypass a broken release."""
+    prefix = Path(record["prefix"])
+    try:
+        actual = (prefix / "bin/python").resolve(strict=True)
+        config = (prefix / "pyvenv.cfg").read_text(encoding="utf-8")
+        homes = [line.partition("=")[2].strip() for line in config.splitlines()
+                 if line.partition("=")[0].strip().lower() == "home"]
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        raise InstallationError("Cannot verify managed Python in " + str(prefix)) from exc
+    if str(actual) != expected or not actual.is_file() or homes != [str(actual.parent)]:
+        raise InstallationError("Release no longer points to its managed Python: " + str(prefix))
+
+
 def select(ctx, previous=False):
     """Return the selected generation while holding its inheritable lease."""
     import fcntl
@@ -239,6 +253,11 @@ def select(ctx, previous=False):
         if generation is None:
             raise InstallationError("No previous Richi release is available for rollback")
         record = state["generations"][generation]
+        # An interrupted activation can have changed the original prefix
+        # before committing the pointer. The seed must still enter recovery.
+        recovering_seed = generation == "seed" and (root / "setup-pending.json").exists()
+        if state.get("managed_python") and not recovering_seed:
+            require_interpreter(record, state["managed_python"])
         if previous:
             require_schema_compatible(state["generations"][state["current"]], record)
         if previous and (root / "agent-setup.json").exists():
@@ -287,10 +306,16 @@ def main(argv=None):
         os.environ[LEASE_ENV] = str(fd)
         os.environ[ROOT_ENV] = ctx["root"]
         os.environ[GENERATION_ENV] = generation
-        if Path(record["prefix"]) != Path(sys.prefix).resolve():
+        # Before the pointer commit, a cross-minor switch can leave the
+        # original prefix running the new interpreter with only a trampoline.
+        # Rollback must load the selected seed's launcher and its own anchor.
+        seed_site = generation == "seed" and record["site"] != ctx["site"]
+        if seed_site or Path(record["prefix"]) != Path(sys.prefix).resolve():
             python = str(Path(record["prefix"]) / "bin" / "python")
-            code = "import sys; from richi_launcher.cli import main; sys.exit(main(sys.argv[1:]))"
-            os.execve(python, [python, "-I", "-B", "-c", code, *argv], dict(os.environ))
+            prelude = "sys.path.insert(0, sys.argv.pop(1)); " if seed_site else ""
+            code = "import sys; " + prelude + "from richi_launcher.cli import main; sys.exit(main(sys.argv[1:]))"
+            site = [record["site"]] if seed_site else []
+            os.execve(python, [python, "-I", "-B", "-c", code, *site, *argv], dict(os.environ))
         from richi_launcher.cli import main as launch
         return launch(argv)
     except (InstallationError, OSError) as exc:

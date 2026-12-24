@@ -283,7 +283,7 @@ class ChatCliTests(unittest.TestCase):
         # Native hooks invoke the installation's Python in isolated mode. Use a
         # disposable interpreter with only the fixture's package on its import path.
         prefix = self.root / "hook-venv"
-        venv.EnvBuilder(with_pip=False).create(prefix)
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(prefix)
         python = prefix / "bin/python"
         site = subprocess.check_output([python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
                                        text=True).strip()

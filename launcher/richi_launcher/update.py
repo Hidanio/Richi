@@ -97,12 +97,29 @@ def parser():
     return complete(parser)
 
 
-def _offer_review(chat_id):
+def _agent_shell():
     from .chats import AGENT_SHELL_VARS, CHAT_ID_VARS
+    return (any(key in os.environ for key in CHAT_ID_VARS)
+            or any(os.environ.get(key) for key in AGENT_SHELL_VARS))
+
+
+def offer_auto_updates(command, tail):
+    """Only the foreground user of the terminal should consume the one-time hint."""
+    if (_agent_shell() or not sys.stdout.isatty() or not sys.stderr.isatty()
+            or os.tcgetpgrp(sys.stdin.fileno()) != os.getpgrp()
+            or any(os.environ.get(key) for key in ("RICHI_MAP_PROBE", "RICHI_MAPS_PASSIVE", "RICHI_MAP_LISTEN_FD"))
+            or (command in {"scenario", "checkpoint"} and tail[:1] == ["hook"])
+            or (command == "map" and "serve" in tail)):
+        return
+    from .auto_update import offer_once
+    hint = offer_once()
+    if hint:
+        print(hint, file=sys.stderr, flush=True)
+
+
+def _offer_review(chat_id):
     from .cli import _interactive
-    if (not _interactive(chat_id) or not sys.stderr.isatty()
-            or any(key in os.environ for key in CHAT_ID_VARS)
-            or any(os.environ.get(key) for key in AGENT_SHELL_VARS)):
+    if not _interactive(chat_id) or not sys.stderr.isatty() or _agent_shell():
         return False
     print("Richi has been updated. Show historical preferences from the selected workspace now? [y/N] ",
           file=sys.stderr, end="", flush=True)
@@ -181,6 +198,11 @@ def command(argv, *, chat_id=None):
     current = local.get("current") or {}
     candidate = release["version"]
     assessment = installation.assess_release(release["manifest"], current)
+    if assessment["status"] == "up_to_date":
+        from . import runtime_transition
+        if runtime_transition.pending(local):
+            assessment = {"status": "update_available", "can_apply": True,
+                          "message": "A private Python runtime is available for this installation"}
     return {"status": assessment["status"], "installation": local,
             "release": {"version": candidate, "tag": release["tag"], "url": release["html_url"]},
             "can_apply": bool(local.get("supported")) and assessment["can_apply"],

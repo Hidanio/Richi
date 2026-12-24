@@ -4,62 +4,17 @@ The journal and backups are private local files. An interrupted setup is undone;
 an interrupted release activation is completed or undone according to state.json.
 Callers hold the installation update and state locks through the transaction.
 """
-import base64
 import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 import uuid
 
 from .config import ConfigError
+from .installation_files import sync_directory as _sync
+from .installation_files import MAX_FILE, change, contents, file_value, safe_path, snapshot
 
 JOURNAL = "setup-pending.json"
-MAX_FILE = 1024 * 1024
-
-
-def safe_path(path):
-    path = Path(os.path.abspath(os.path.expanduser(str(path))))
-    if any(ord(c) < 32 or ord(c) == 127 for c in str(path)):
-        raise ConfigError("Setup paths cannot contain control characters")
-    if path.parent.resolve() != path.parent:
-        raise ConfigError("Setup refuses symlinked parent directories: " + str(path))
-    return path
-
-
-def snapshot(path):
-    path = safe_path(path)
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return {"kind": "absent"}
-    if stat.S_ISLNK(info.st_mode):
-        return {"kind": "link", "target": os.readlink(path)}
-    if stat.S_ISDIR(info.st_mode):
-        return {"kind": "directory", "device": info.st_dev, "inode": info.st_ino}
-    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
-        raise ConfigError("Setup requires a regular file of at most 1 MiB: " + str(path))
-    return {"kind": "file", "data": base64.b64encode(path.read_bytes()).decode("ascii"),
-            "mode": stat.S_IMODE(info.st_mode)}
-
-
-def file_value(data, mode=0o600):
-    if len(data) > MAX_FILE:
-        raise ConfigError("Setup output exceeds 1 MiB")
-    return {"kind": "file", "data": base64.b64encode(data).decode("ascii"), "mode": mode}
-
-
-def contents(value):
-    if value["kind"] == "absent":
-        return b""
-    if value["kind"] != "file":
-        raise ConfigError("Instruction and shell files must be regular files; symlinks are not overwritten")
-    return base64.b64decode(value["data"], validate=True)
-
-
-def change(path, after, *, before=None):
-    path = safe_path(path)
-    return {"path": str(path), "before": snapshot(path) if before is None else before, "after": after}
 
 
 def backup_skill(op):
@@ -99,15 +54,7 @@ def managed_file(path, data, *, expected, label):
     return change(path, file_value(data, before.get("mode", 0o600)), before=before)
 
 
-def _sync(directory):
-    descriptor = os.open(str(directory), os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def replace(path, expected, value):
+def replace(path, expected, value, *, staging=None):
     path = safe_path(path)
     if snapshot(path) != expected:
         raise ConfigError("File changed during setup; preserved it: " + str(path))
@@ -117,12 +64,15 @@ def replace(path, expected, value):
     if value["kind"] == "absent":
         path.unlink()
     elif value["kind"] in {"file", "link"}:
-        temporary = path.parent / (".richi-" + uuid.uuid4().hex)
+        temporary = (staging or path.parent) / (".richi-" + uuid.uuid4().hex)
+        created = False
         try:
             if value["kind"] == "link":
                 temporary.symlink_to(value["target"])
+                created = True
             else:
                 with temporary.open("xb") as stream:
+                    created = True
                     os.fchmod(stream.fileno(), value["mode"])
                     stream.write(contents(value))
                     stream.flush()
@@ -130,14 +80,18 @@ def replace(path, expected, value):
             if snapshot(path) != expected:
                 raise ConfigError("File changed during setup; preserved it: " + str(path))
             os.replace(temporary, path)
+            created = False
         finally:
-            temporary.unlink(missing_ok=True)
+            if created:
+                temporary.unlink(missing_ok=True)
     else:
         raise ConfigError("Cannot replace a directory with file contents")
     _sync(path.parent)
+    if staging and staging != path.parent:
+        _sync(staging)
 
 
-def _apply(op, forward):
+def _apply(op, forward, ctx):
     path = Path(op["path"])
     if "backup" in op:
         backup = safe_path(op["backup"])
@@ -168,7 +122,12 @@ def _apply(op, forward):
     before, after = (op["before"], op["after"]) if forward else (op["after"], op["before"])
     if snapshot(path) == after:
         return
-    replace(path, before, after)
+    staging = None
+    if op.get("seed_edit"):
+        staging = Path(ctx["original_prefix"])
+        if not path.is_relative_to(staging):
+            raise ConfigError("Seed edit outside the original environment")
+    replace(path, before, after, staging=staging)
 
 
 def recover(ctx):
@@ -193,7 +152,7 @@ def recover(ctx):
         # Reverse only operations which were applied. Untouched operations
         # already match their before-state and are idempotently skipped.
         for op in operations if committed else reversed(operations):
-            _apply(op, committed)
+            _apply(op, committed, ctx)
     except (ValueError, KeyError, TypeError) as exc:
         raise ConfigError("Cannot recover setup journal; preserved files: " + str(exc)) from exc
     journal.unlink()
@@ -221,7 +180,7 @@ def begin(ctx, operations, generation=None):
     installation._atomic_json(journal, transaction)
     try:
         for op in operations:
-            _apply(op, True)
+            _apply(op, True, ctx)
     except BaseException:
         recover(ctx)
         raise

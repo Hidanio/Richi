@@ -46,12 +46,12 @@ class AutoUpdateTests(unittest.TestCase):
                 "wheel": {"filename": "richi-" + version + "-py3-none-any.whl", "size": 1,
                           "sha256": checksum}}}
 
-    def apply(self, release, *, expected_generation, blocking, before_apply, activation_guard, require_auto):
+    def apply(self, release, *, expected_generation, blocking, before_apply, activation_guard, require_auto, before_stage=None):
         self.assertFalse(blocking)
         self.assertTrue(require_auto)
         if expected_generation != self.current["generation"]:
             return {"status": "superseded"}
-        if not before_apply():
+        if not before_apply() or (before_stage and not before_stage()):
             return {"status": "cancelled"}
         with activation_guard() as allowed:
             if not allowed:
@@ -80,6 +80,109 @@ class AutoUpdateTests(unittest.TestCase):
         thread.start()
         self.addCleanup(lambda: thread.join(5))
         return thread, result
+
+    def test_first_install_only_initializes_fresh_policy(self):
+        result = auto_update.enable(auto_install=True, initial=True)
+        self.assertTrue(result["auto_install"])
+        self.assertEqual(result["interval_seconds"], 21600)
+        self.assertEqual(self.state()["approved_generation"], "seed")
+        self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+        update_scheduler.install.assert_called_once_with(self.ctx)
+        releases.fetch_release.assert_not_called()
+
+    def test_first_install_keeps_prior_policy_pause_and_history(self):
+        for setup in (lambda: auto_update.enable(900), auto_update.disable,
+                      lambda: auto_update.enable(1800, auto_install=True)):
+            setup()
+            before = self.files()
+            update_scheduler.install.reset_mock()
+            self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+            self.assertEqual(self.files(), before)
+            update_scheduler.install.assert_not_called()
+        with self.assertRaises(ConfigError):
+            auto_update.enable(initial=True)
+
+    def test_initial_scheduler_does_not_reset_partial_or_reused_installations(self):
+        self.root.mkdir()
+        for name in ("auto-pause.json", "auto-state.json", "auto-offer", "state.json"):
+            path = self.root / name
+            path.write_bytes(b"other installation")
+            self.addCleanup(path.unlink, missing_ok=True)
+            with self.subTest(name=name):
+                self.assertEqual(auto_update.enable(auto_install=True, initial=True)["status"], "preserved")
+                self.assertEqual(path.read_bytes(), b"other installation")
+                path.unlink()
+        update_scheduler.install.assert_not_called()
+
+    def legacy_installer(self):
+        from richi_launcher.installation_files import MARKER
+        prefix = Path(self.ctx["original_prefix"])
+        prefix.mkdir()
+        marker = prefix / MARKER
+        installation._atomic_json(marker, {"prefix": str(prefix), "phase": "configured", "format_version": 1})
+        self.root.mkdir()
+        installation._atomic_json(self.root / "state.json", {"current": "bridge"})
+        return marker
+
+    def test_legacy_offer_requires_completed_setup_and_upgrade(self):
+        marker = self.legacy_installer()
+        old = json.loads(marker.read_text())
+        with patch.object(installation, "_state", return_value={"current": "bridge"}) as read:
+            for phase in ("creating", "installed"):
+                installation._atomic_json(marker, dict(old, phase=phase))
+                self.assertIsNone(auto_update.offer_once())
+            installation._atomic_json(marker, old)
+            (self.root / "state.json").unlink()
+            self.assertIsNone(auto_update.offer_once())
+            read.assert_not_called()
+        self.assertFalse((self.root / "auto-offer").exists())
+
+    def test_an_explicit_choice_before_lock_acquisition_suppresses_offer(self):
+        self.legacy_installer()
+        lock = auto_update._lock
+        def choose(ctx, **kwargs):
+            installation._atomic_json(self.root / "auto.json", {"format_version": 2, "enabled": False,
+                                                                 "interval_seconds": 21600})
+            return lock(ctx, **kwargs)
+        with patch.object(auto_update, "_lock", side_effect=choose) as acquire, \
+                patch.object(installation, "_state", return_value={"current": "bridge"}) as read:
+            self.assertIsNone(auto_update.offer_once())
+            acquire.assert_called_once_with(self.ctx, blocking=False)
+            read.assert_not_called()
+        self.assertFalse((self.root / "auto-offer").exists())
+
+    def test_legacy_offer_is_per_installation_never_a_policy(self):
+        marker = self.legacy_installer()
+        with patch.object(installation, "_state", return_value={"current": "bridge"}):
+            with auto_update._lock(self.ctx):
+                self.assertIsNone(auto_update.offer_once())
+            self.assertIn("richi update auto enable --install", auto_update.offer_once())
+            self.assertIsNone(auto_update.offer_once())
+        self.assertTrue(marker.exists())
+        self.assertFalse((self.root / "auto.json").exists())
+        self.assertFalse((self.root / "auto-state.json").exists())
+        self.assertFalse(auto_update.status()["enabled"])
+        update_scheduler.install.assert_not_called()
+        releases.fetch_release.assert_not_called()
+        self.assertTrue(auto_update.enable(auto_install=True)["auto_install"])
+
+    def test_no_offer_for_new_seed_or_known_decision_including_early_disable(self):
+        marker = self.legacy_installer()
+        with patch.object(installation, "_state", return_value={"current": "seed"}):
+            self.assertIsNone(auto_update.offer_once())
+        old = json.loads(marker.read_text())
+        with patch.object(installation, "_state", return_value={"current": "bridge"}):
+            installation._atomic_json(marker, dict(old, auto_update_offered=True))
+            self.assertIsNone(auto_update.offer_once())
+            installation._atomic_json(marker, old)
+            auto_update.disable()
+            self.assertFalse(json.loads((self.root / "auto.json").read_text())["enabled"])
+            self.assertIsNone(auto_update.offer_once())
+            auto_update.enable(900)
+            self.assertIsNone(auto_update.offer_once())
+            auto_update.enable(auto_install=True)
+            self.assertIsNone(auto_update.offer_once())
+        self.assertFalse((self.root / "auto-offer").exists())
 
     def test_disabled_status_and_tick_are_read_only(self):
         before = list(self.base.rglob("*"))
@@ -341,16 +444,21 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertFalse(auto_update.status()["auto_install"])
 
     def test_failed_reenable_keeps_revocation_and_retires_old_attempt(self):
-        auto_update.enable(auto_install=True)
-        self.pending()
+        self.prepare_activation()
+        marker = self.prepared_files()
+        journal = self.root / "setup-pending.json"
+        original = journal.read_bytes()
         update_scheduler.install.side_effect = ConfigError("OS registration unavailable")
         with self.assertRaises(ConfigError):
             auto_update.enable()
         self.assertFalse(auto_update.status()["auto_install"])
-        self.assertEqual(auto_update.run()["status"], "cancelled")
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
+            self.assertEqual(auto_update.run()["status"], "cancelled")
         self.assertIsNone(self.state()["in_progress"])
         self.due()
         self.assertEqual(auto_update.run()["status"], "update_available")
+        self.assertEqual(marker.read_bytes(), b"prepared")
+        self.assertEqual(journal.read_bytes(), original)
         installation.apply_release.assert_not_called()
 
     def test_legacy_interrupted_installation_is_retired_without_resuming_it(self):
@@ -431,6 +539,48 @@ class AutoUpdateTests(unittest.TestCase):
         releases.fetch_release.return_value = None
         auto_update.run()
         self.assertEqual(self.state()["failure_count"], 0)
+
+    def test_rate_limit_during_rollback_lookup_waits_for_the_later_deadline(self):
+        auto_update.enable(900, auto_install=True)
+        from email.utils import formatdate
+        for delay, reset in ((1200, 0), (0, 6000), (7200, 6000), (6000, 7200), ("date", 3600)):
+            headers = {}
+            if reset:
+                headers.update({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(self.clock + reset)})
+            if delay == "date":
+                delay = 8000
+                headers["Retry-After"] = formatdate(self.clock + delay, usegmt=True)
+            elif delay:
+                headers["retry-after"] = str(delay)
+            with self.subTest(headers=headers), patch.object(releases, "build_opener") as opener, \
+                    patch.object(releases.time, "time", return_value=self.clock):
+                url = releases._API + "tags/v0.1.0"
+                opener.return_value.open.side_effect = HTTPError(url, 403, "limited", headers, io.BytesIO())
+                def limited(*args, **kwargs):
+                    releases._stream_response(url, 1024, lambda block: True)
+                installation.apply_release.side_effect = limited
+                result = auto_update.run()
+                self.assertEqual(result["status"], "download_failed")
+                self.assertIsNone(self.state()["quarantine"])
+                deadline = self.clock + max(reset, delay)
+                self.assertGreaterEqual(result["next_due"], deadline)
+                self.clock = deadline - 1
+                self.assertEqual(auto_update.run()["status"], "not_due")
+                self.due()
+        installation.apply_release.side_effect = self.apply
+        self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_local_io_before_wheel_staging_retries_the_same_release(self):
+        from richi_launcher import managed_runtime
+        auto_update.enable(auto_install=True)
+        installation.apply_release.side_effect = managed_runtime.ProvisioningIOError("directory sync")
+        result = auto_update.run()
+        self.assertEqual(result["status"], "check_failed")
+        self.assertEqual(result["next_due"] - self.clock, 900)
+        self.assertIsNone(self.state()["quarantine"])
+        self.due()
+        installation.apply_release.side_effect = self.apply
+        self.assertEqual(auto_update.run()["status"], "updated")
 
     def test_download_network_failure_retries_without_quarantine(self):
         auto_update.enable(auto_install=True)
@@ -606,6 +756,158 @@ class AutoUpdateTests(unittest.TestCase):
                 "expected_generation": "seed", "version": "0.2.0", "wheel_sha256": "a" * 64,
                 "policy_id": json.loads((self.root / "auto.json").read_text())["policy_id"]}
         self.save(state)
+
+    def prepare_activation(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        attempt = self.state()["in_progress"]
+        with auto_update._activation_guard(self.ctx, attempt) as prepare:
+            prepare("staged-release")
+            self.assertEqual(self.state()["in_progress"]["target_generation"], "staged-release")
+        self.assertEqual(self.state()["approved_generation"], "seed")
+
+    def test_activation_rechecks_approval_for_the_expected_generation(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        state = self.state()
+        state["approved_generation"] = "another-release"
+        self.save(state)
+        with auto_update._activation_guard(self.ctx, state["in_progress"]) as prepare:
+            self.assertIs(prepare, False)
+        self.assertEqual(self.state(), state)
+
+    def test_recover_exact_target_before_final_approval(self):
+        self.prepare_activation()
+        self.current = {"version": "0.2.0", "generation": "staged-release", "wheel_sha256": "a" * 64}
+        self.assertEqual(auto_update.run()["status"], "recovered_updated")
+        self.assertEqual(self.state()["approved_generation"], "staged-release")
+        self.assertIsNone(self.state()["in_progress"])
+        releases.fetch_release.assert_not_called()
+
+    def test_reject_manual_activation_even_if_prepared_bytes_match(self):
+        self.prepare_activation()
+        self.current = {"version": "0.2.0", "generation": "manual-release", "wheel_sha256": "a" * 64}
+        marker = self.prepared_files("manual-release")
+        journal = self.root / "setup-pending.json"
+        original = journal.read_bytes()
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
+            self.assertEqual(auto_update.run()["status"], "superseded")
+        self.assertEqual(marker.read_bytes(), b"prepared")
+        self.assertEqual(journal.read_bytes(), original)
+        self.assertEqual(self.state()["approved_generation"], "seed")
+        self.assertEqual(auto_update.run()["status"], "paused")
+
+    def prepared_files(self, generation="staged-release"):
+        from richi_launcher import setup_files
+        marker = self.root / "staged-file"
+        change = setup_files.change(marker, setup_files.file_value(b"prepared"))
+        setup_files.begin(self.ctx, [change], generation=generation)
+        self.assertTrue(marker.exists())
+        return marker
+
+    def test_restart_before_pointer_recovers_files_and_retries(self):
+        self.prepare_activation()
+        marker = self.prepared_files()
+        with patch.object(installation, "_state", return_value={"current": self.current["generation"]}):
+            self.assertEqual(auto_update.run()["status"], "interrupted_check")
+        self.assertFalse(marker.exists())
+        self.assertFalse(installation.files_pending(self.ctx))
+        self.assertIsNone(self.state()["quarantine"])
+        self.due()
+        self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_same_wheel_reports_a_damaged_rollback_without_blocking_a_new_release(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        local = dict(self.local(), previous={"python_error": "wrong Python"})
+        with patch.object(installation, "status", return_value=local), \
+                patch("richi_launcher.runtime_transition.pending", return_value=False):
+            auto_update.enable(auto_install=True)
+            result = auto_update.run()
+            self.assertEqual((result["status"], result["error"]), ("unsupported", "wrong Python"))
+            installation.apply_release.assert_not_called()
+            self.due()
+            releases.fetch_release.return_value = self.release("0.3.0")
+            self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_same_wheel_needs_explicit_install_consent_for_python_switch(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        with patch("richi_launcher.runtime_transition.pending", return_value=True) as pending:
+            auto_update.enable()
+            self.assertEqual(auto_update.run()["status"], "up_to_date")
+            pending.assert_not_called()
+            installation.apply_release.assert_not_called()
+            auto_update.enable(auto_install=True)
+            self.assertEqual(auto_update.run()["status"], "updated")
+            installation.apply_release.assert_called_once()
+
+    def test_withdrawing_a_failed_release_does_not_lift_quarantine(self):
+        self.current = {"version": "0.1.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        installation.apply_release.side_effect = ConfigError("failed switch")
+        self.assertEqual(auto_update.run()["status"], "candidate_failed")
+        blocked = self.state()["quarantine"]
+        for version in ("0.1.0", "0.2.0"):
+            releases.fetch_release.return_value = self.release(version)
+            self.due()
+            expected = "up_to_date" if version == self.current["version"] else "quarantined"
+            self.assertEqual(auto_update.run()["status"], expected)
+            self.assertEqual(self.state()["quarantine"], blocked)
+            installation.apply_release.assert_called_once()
+
+    def test_ineligible_seed_does_not_unblock_a_failed_same_wheel_switch(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True) as pending:
+            installation.apply_release.side_effect = ConfigError("failed switch")
+            self.assertEqual(auto_update.run()["status"], "candidate_failed")
+            blocked = self.state()["quarantine"]
+            installation.apply_release.side_effect = self.apply
+            for eligible in (False, True):
+                pending.return_value = eligible
+                self.due()
+                self.assertEqual(auto_update.run()["status"], "quarantined" if eligible else "up_to_date")
+                self.assertEqual(self.state()["quarantine"], blocked)
+                installation.apply_release.assert_called_once()
+            auto_update.enable(auto_install=True)
+            self.assertEqual(auto_update.run()["status"], "updated")
+            self.assertIsNone(self.state()["quarantine"])
+
+    def test_interrupted_runtime_download_retries_current_wheel(self):
+        self.current = {"version": "0.2.0", "generation": "release", "wheel_sha256": "a" * 64}
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True):
+            with patch.object(installation, "apply_release", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    auto_update.run()
+            self.assertEqual(self.state()["in_progress"]["phase"], "checking")
+            self.assertEqual(auto_update.run()["status"], "interrupted_check")
+            self.assertIsNone(self.state()["quarantine"])
+            self.due()
+            self.assertEqual(auto_update.run()["status"], "updated")
+
+    def test_recover_earlier_transfer_marker_without_quarantine(self):
+        auto_update.enable(auto_install=True)
+        self.pending()
+        state = self.state()
+        state["in_progress"]["python_transfer"] = True
+        self.save(state)
+        self.assertEqual(auto_update.run()["status"], "interrupted_check")
+        self.assertIsNone(auto_update.status()["quarantine"])
+        installation.apply_release.assert_not_called()
+
+    def test_interruption_after_runtime_transfer_quarantines_candidate(self):
+        def stop_after_transfer(*args, **kwargs):
+            self.assertTrue(kwargs["before_stage"]())
+            self.assertEqual(self.state()["in_progress"]["phase"], "applying")
+            raise KeyboardInterrupt
+
+        auto_update.enable(auto_install=True)
+        with patch("richi_launcher.runtime_transition.pending", return_value=True), \
+                patch.object(installation, "apply_release", side_effect=stop_after_transfer):
+            with self.assertRaises(KeyboardInterrupt):
+                auto_update.run()
+        self.assertEqual(auto_update.run()["status"], "interrupted_candidate")
+        self.assertEqual(self.state()["quarantine"]["version"], "0.2.0")
 
     def test_crash_after_verified_activation_recovers_without_reinstalling(self):
         auto_update.enable(auto_install=True)

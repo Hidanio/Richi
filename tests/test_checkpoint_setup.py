@@ -116,10 +116,10 @@ class CheckpointSetupTests(test_agent_setup.AgentSetupFixture, unittest.TestCase
         settings = Path(profile["instructions"]).parent / "hooks.json"
         original_replace = setup_files.replace
 
-        def fail_settings_write(path, expected, value):
+        def fail_settings_write(path, expected, value, *, staging=None):
             if Path(path) == settings:
                 raise OSError("Profile is full")
-            return original_replace(path, expected, value)
+            return original_replace(path, expected, value, staging=staging)
 
         with patch.object(setup_files, "replace", side_effect=fail_settings_write):
             with self.assertRaisesRegex(agent_setup.MapError, "unavailable"):

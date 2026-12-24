@@ -51,10 +51,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux exercises every supported Python series; macOS runs the floor and
+        # Linux samples the supported Python range; macOS runs the floor and
         # ceiling on the hosted Intel pool to avoid arm64 runner-acquisition timeouts.
         os: [ubuntu-latest, macos-15-intel]
-        python: ['3.9', '3.12', '3.13', '3.14']
+        python: ['3.9', '3.12', '3.14', '3.15']
         # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest.
         exclude:
           - os: ubuntu-latest
@@ -62,7 +62,7 @@ jobs:
           - os: macos-15-intel
             python: '3.12'
           - os: macos-15-intel
-            python: '3.13'
+            python: '3.14'
         include:
           - os: ubuntu-24.04
             python: '3.9'
@@ -98,7 +98,13 @@ jobs:
           shutil.copyfile(Path(richi_bootstrap.__file__), Path('launcher/richi_bootstrap.py'))
           PY
       - run: python -m pip install -r tests/requirements.txt
+      - name: Install official MCP SDK for reference client tests
+        if: matrix.python == '3.12'
+        run: python -m pip install 'mcp>=2.4,<3'
       - run: python -m unittest discover -s tests -v
+        env:
+          RICHI_REQUIRE_MCP_SDK: ${{ matrix.python == '3.12' && '1' || '' }}
+      - run: python scripts/check_cli_docs.py
       - run: python evals/evaluate_recall.py
       - run: python -I -m richi --version
       - name: Test the exact installer artifact offline
@@ -107,7 +113,7 @@ jobs:
       - name: Update every published release to this release in place
         run: |
           python -m pip install build
-          python tests/update_matrix_e2e.py dist
+          python tests/update_matrix_e2e.py dist --require-runtime ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.15' && '--verify-other-runtimes' || '' }}
 
   publish:
     needs: [build, test]

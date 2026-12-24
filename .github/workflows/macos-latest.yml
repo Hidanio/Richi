@@ -1,0 +1,25 @@
+name: macOS latest
+# Keep Apple Silicon coverage independent of the PR and release queues.
+# GitHub can cancel hosted ARM64 jobs before a runner accepts them.
+on:
+  schedule:
+    - cron: '17 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - run: python -m pip install . -r tests/requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/check_cli_docs.py
+      - run: python evals/evaluate_recall.py

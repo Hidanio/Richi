@@ -7,6 +7,7 @@ are the trust boundary; checksums detect corruption, not a compromised publisher
 
 import ast
 from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPException
 import json
@@ -41,6 +42,44 @@ _VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{
 
 class TransientReleaseError(ConfigError):
     """Network failure which can be retried without quarantining a release."""
+
+    retry_at = 0
+
+
+def _retry_deadline(delay):
+    if re.fullmatch(r"[0-9]{1,10}", delay):
+        return int(time.time()) + int(delay) + 1
+    # A release mirror can also return an absolute HTTP date. Never
+    # interpret an unqualified local time in the user's time zone.
+    if not delay or len(delay) > 64:
+        return None
+    try:
+        date = parsedate_to_datetime(delay)
+        if date.tzinfo is not None:
+            return int(date.timestamp())
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _http_failure(error):
+    # GitHub can signal throttling with 403 as well as 429. An ordinary
+    # permission denial must not be retried as a download interruption.
+    headers = {key.lower(): value.strip() for key, value in (error.headers or {}).items()}
+    delay = headers.get("retry-after", "")
+    exhausted = headers.get("x-ratelimit-remaining") == "0"
+    deadline = _retry_deadline(delay)
+    limited = error.code == 403 and (exhausted or deadline is not None)
+    message = "GitHub release request failed (HTTP " + str(error.code) + ")"
+    if not (limited or error.code in {408, 429} or 500 <= error.code <= 599):
+        return ConfigError(message)
+    failure = TransientReleaseError(message)
+    if deadline is not None:
+        failure.retry_at = max(0, deadline)
+    reset = headers.get("x-ratelimit-reset", "")
+    if exhausted and re.fullmatch(r"[0-9]{1,10}", reset):
+        failure.retry_at = max(failure.retry_at, int(reset))
+    return failure
 
 
 class _ReleaseNotFound(ConfigError):
@@ -165,6 +204,8 @@ def _stream_response(url, limit, publish, asset=False):
                 # keep a large read alive indefinitely by dripping bytes.
                 block = response.read1(min(65536, limit - size + 1))
                 if not block:
+                    if length is not None and size < int(length):
+                        raise TransientReleaseError("Release download ended before its declared length")
                     return size
                 size += len(block)
                 if size > limit:
@@ -178,8 +219,7 @@ def _stream_response(url, limit, publish, asset=False):
             exc.close()
         if exc.code == 404:
             raise _ReleaseNotFound("No published stable Richi release was found") from exc
-        error_type = TransientReleaseError if exc.code in {408, 429} or 500 <= exc.code <= 599 else ConfigError
-        raise error_type("GitHub release request failed (HTTP " + str(exc.code) + ")") from exc
+        raise _http_failure(exc) from exc
     except (URLError, OSError, HTTPException) as exc:
         raise TransientReleaseError("Cannot download the official Richi release: " + str(exc)) from exc
     except ValueError as exc:
@@ -188,7 +228,7 @@ def _stream_response(url, limit, publish, asset=False):
         raise ConfigError("Cannot download the official Richi release: " + str(exc)) from exc
 
 
-def _transfer(url, limit, write, asset=False):
+def _transfer(url, limit, write, asset=False, *, timeout=None):
     # urllib socket timeouts measure inactivity, including during HTTP headers.
     # Keep all caller/file writes in this thread and bound the entire network
     # operation even if a remote peer drips protocol bytes without going idle.
@@ -196,7 +236,7 @@ def _transfer(url, limit, write, asset=False):
     # to the destination or keep the CLI alive. Its queue holds at most 128 KiB.
     messages = queue.Queue(maxsize=2)
     stopped = threading.Event()
-    deadline = time.monotonic() + TRANSFER_TIMEOUT
+    deadline = time.monotonic() + (TRANSFER_TIMEOUT if timeout is None else timeout)
 
     def publish(kind, value):
         while not stopped.is_set():

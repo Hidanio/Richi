@@ -13,7 +13,7 @@ import re
 import time
 import uuid
 
-from . import installation, releases
+from . import installation, managed_runtime, releases
 from .config import ConfigError
 
 DEFAULT_INTERVAL = 6 * 60 * 60
@@ -237,12 +237,45 @@ def notice():
     return None
 
 
-def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False):
-    """Enable scheduled checks; installing releases requires separate consent."""
+def _has_preferences(root):
+    # A pause or history can outlive a policy file. Do not reset either
+    # when the installer sees a reused prefix.
+    return any(os.path.lexists(root / name) for name in (
+        "auto.json", "auto-state.json", "auto-pause.json", "auto-offer"))
+
+
+def offer_once():
+    """Suggest the command once after an upgrade of a legacy installer seed."""
+    from . import installation_files
+    ctx = installation._context()
+    root = Path(ctx["root"])
+    if _has_preferences(root) or not (root / "state.json").is_file():
+        return None
+    prefix = Path(ctx["original_prefix"])
+    if not (prefix / installation_files.MARKER).is_file():
+        return None
+    owner = installation_files.installer_owner(prefix)
+    if owner["phase"] != "configured" or "auto_update_offered" in owner:
+        return None
+    with _lock(ctx, blocking=False) as acquired:
+        if not acquired or _has_preferences(root):
+            return None
+        if installation._state(ctx)["current"] == "seed":
+            return None
+        # The hint is informational. It never writes a policy or contacts the scheduler.
+        fd = os.open(str(root / "auto-offer"), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    return "To install stable Richi updates automatically every 6 hours, run: richi update auto enable --install"
+
+
+def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False, initial=False):
+    """Only the first installer may request initial scheduling without resetting a preference."""
     from . import update_scheduler
     _interval(interval_seconds)
     if type(auto_install) is not bool:
         raise ConfigError("Automatic installation must be a boolean")
+    if initial and not auto_install:
+        raise ConfigError("Initial scheduling requires installation consent")
     local = installation.status()
     if not local.get("supported"):
         raise ConfigError(local.get("reason", "Managed updates are unavailable"))
@@ -262,6 +295,10 @@ def enable(interval_seconds=DEFAULT_INTERVAL, *, auto_install=False):
                     _write(ctx, "auto.json", config)
         with installation._locked(ctx):
             with _lock(ctx):
+                if initial:
+                    root = Path(ctx["root"])
+                    if _has_preferences(root) or os.path.lexists(root / "state.json"):
+                        return {"status": "preserved"}
                 config, state = _config(ctx), _state(ctx)
                 local = installation.status()
                 if not local.get("supported"):
@@ -284,11 +321,11 @@ def disable():
     ctx = installation._context()
     with _lock(ctx, "auto-control.lock"):
         with _lock(ctx):
-            if (Path(ctx["root"]) / "auto.json").exists():
-                config = _config(ctx)
-                config.update(format_version=AUTO_POLICY_VERSION, enabled=False, auto_install=False,
-                              policy_id=uuid.uuid4().hex, disabled_at=_now())
-                _write(ctx, "auto.json", config)
+            # Record an explicit opt-out even before the first schedule.
+            config = _config(ctx)
+            config.update(format_version=AUTO_POLICY_VERSION, enabled=False, auto_install=False,
+                          policy_id=uuid.uuid4().hex, disabled_at=_now())
+            _write(ctx, "auto.json", config)
         update_scheduler.remove(ctx)
     return _snapshot(ctx)
 
@@ -323,10 +360,11 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         now = _now()
         failures = min(state["failure_count"] + 1, 100) if retry else 0
         delay = min(config["interval_seconds"], MIN_INTERVAL * 2 ** min(failures - 1, 12)) if retry else config["interval_seconds"]
-        state.update(in_progress=None, failure_count=failures, next_due=now + delay)
+        deadline = error.retry_at if retry and isinstance(error, releases.TransientReleaseError) else 0
+        state.update(in_progress=None, failure_count=failures, next_due=max(now + delay, deadline))
         if quarantine is not None:
             state["quarantine"] = quarantine
-        if outcome in {"updated", "recovered_updated", "up_to_date"}:
+        if outcome in {"updated", "recovered_updated"}:
             state["quarantine"] = None
         if append:
             entry = dict(result, time=now)
@@ -339,13 +377,46 @@ def _finish(ctx, attempt, outcome, *, version=None, error=None, retry=False,
         return result
 
 
+class _JournalError(ConfigError):
+    """A journal write failed before the installation pointer could change."""
+
+
+def _write_attempt(ctx, state):
+    try:
+        _write(ctx, "auto-state.json", state)
+    except OSError as exc:
+        raise _JournalError(str(exc)) from exc
+
+
+def _before_stage(ctx, attempt, version, checksum):
+    """Recheck consent and mark the first candidate download under update.lock."""
+    with _lock(ctx):
+        state = _state(ctx)
+        if state.get("in_progress") != attempt or not _allowed(ctx, attempt["policy_id"]):
+            return False
+        attempt.update(phase="applying", version=version, wheel_sha256=checksum)
+        state["in_progress"] = attempt
+        _write_attempt(ctx, state)
+        return True
+
+
 @contextmanager
 def _activation_guard(ctx, attempt):
     # installation.apply_release holds update.lock around this context. Keep
     # auto.lock through the pointer write so disable cannot race activation.
     with _lock(ctx):
-        allowed = _allowed(ctx, attempt["policy_id"])
-        yield allowed
+        state = _state(ctx)
+        active = state.get("in_progress")
+        allowed = (_allowed(ctx, attempt["policy_id"]) and active == attempt
+                   and state.get("approved_generation") == attempt["expected_generation"])
+
+        def prepare(generation):
+            # Persist the unique destination *before* committing the pointer.
+            # A manual activation of identical bytes gets a different ID.
+            active["target_generation"] = generation
+            _write_attempt(ctx, state)
+
+        yield prepare if allowed else False
         if allowed:
             state = _state(ctx)
             pending = state.get("in_progress")
@@ -370,6 +441,12 @@ def _recovery(ctx, pending):
                         or not (_allowed(ctx, pending["policy_id"], require_install=False) or checking_only)):
                     return {"status": "cancelled"}
                 local = installation.status()
+                if policy["auto_install"] and local.get("supported") and installation.files_pending(ctx):
+                    generation = local["current"]["generation"]
+                    if (generation == fresh.get("target_generation")
+                            or generation == fresh.get("expected_generation") == state.get("approved_generation")):
+                        installation.recover_files(ctx)
+                        local = installation.status()
                 if not local.get("supported"):
                     return {"status": "unsupported", "reason": local.get("reason")}
                 current, pending = local["current"], fresh
@@ -378,21 +455,28 @@ def _recovery(ctx, pending):
                 changed = current.get("generation") != pending.get("expected_generation")
                 verified = (pending["phase"] == "applying" and version == current.get("version")
                             and pending.get("wheel_sha256") == current.get("wheel_sha256"))
-                # Matching bytes alone do not prove this tick activated
-                # them: a manual update could install the same wheel after
-                # interruption. Only the activation guard's durable approval
-                # distinguishes that commit; ambiguous changes stay paused.
+                # Legacy journals only have the final approval. New ones also
+                # bind the exact target generation to this policy and attempt.
+                prepared = (pending.get("target_generation") == current["generation"]
+                            and state.get("approved_generation") == pending["expected_generation"])
                 if not auto_install:
                     # A legacy applying journal is not installation consent.
                     # Retire it without approving or resuming installation, and
                     # keep scheduled checks working after manual changes.
                     outcome = "cancelled" if pending["phase"] == "applying" else "interrupted_check"
-                elif changed and verified and state.get("approved_generation") == current["generation"]:
+                elif changed and verified and (prepared or state.get("approved_generation") == current["generation"]):
+                    if prepared:
+                        state["approved_generation"] = current["generation"]
+                        _write(ctx, "auto-state.json", state)
                     outcome = "recovered_updated"
                 elif changed:
                     _write(ctx, "auto-pause.json", {"format_version": 1, "reason": "installation_changed",
                            "time": _now(), "generation": current.get("generation")})
                     outcome = "superseded"
+                elif pending.get("target_generation") or pending.get("python_transfer") is True:
+                    # No candidate failed validation. Either the interpreter
+                    # transfer stopped or we reconciled a prepared activation.
+                    outcome = "interrupted_check"
                 else:
                     outcome = "interrupted_candidate" if pending["phase"] == "applying" else "interrupted_check"
     except installation._InstallationBusy:
@@ -450,7 +534,9 @@ def run():
                 recovery = False
             else:
                 recovery = True
-        if recovery:
+        # A manual switch can be interrupted without an automatic attempt.
+        # Restore its files before deciding whether the seed can be migrated.
+        if recovery or (config["auto_install"] and installation.files_pending(ctx)):
             return _recovery(ctx, pending)
         try:
             release = releases.fetch_release()
@@ -465,7 +551,12 @@ def run():
             return _finish(ctx, pending, "older_release", version=version)
         checksum = release["manifest"]["wheel"]["sha256"]
         if version == current["version"] and checksum == current.get("wheel_sha256"):
-            return _finish(ctx, pending, "up_to_date", version=version)
+            from . import runtime_transition
+            if not config["auto_install"] or not runtime_transition.pending(local):
+                error = (local.get("previous") or {}).get("python_error")
+                if error:
+                    return _finish(ctx, pending, "unsupported", version=version, error=error)
+                return _finish(ctx, pending, "up_to_date", version=version)
         if not config["auto_install"]:
             assessment = installation.assess_release(release["manifest"], current)
             if not assessment["can_apply"]:
@@ -476,24 +567,28 @@ def run():
         with _lock(ctx):
             state = _state(ctx)
             quarantined = state.get("quarantine")
-            if quarantined and releases.version_tuple(version) <= releases.version_tuple(quarantined["version"]):
-                blocked = True
-            else:
-                blocked = False
-                active = state.get("in_progress")
-                if active and active.get("attempt_id") == pending["attempt_id"]:
-                    pending.update(phase="applying", version=version, wheel_sha256=checksum)
-                    state["in_progress"] = pending
-                    _write(ctx, "auto-state.json", state)
+            blocked = quarantined and releases.version_tuple(version) <= releases.version_tuple(quarantined["version"])
         if blocked:
             return _finish(ctx, pending, "quarantined", version=version)
         try:
             result = installation.apply_release(release, expected_generation=pending["expected_generation"],
                         blocking=False, before_apply=lambda: _allowed(ctx, pending["policy_id"]),
+                        before_stage=lambda: _before_stage(ctx, pending, version, checksum),
                         activation_guard=lambda: _activation_guard(ctx, pending), require_auto=True)
+        except (_JournalError, managed_runtime.ProvisioningIOError) as exc:
+            return _finish(ctx, pending, "check_failed", version=version, error=exc, retry=True)
         except releases.TransientReleaseError as exc:
             return _finish(ctx, pending, "download_failed", version=version, error=exc, retry=True)
         except (ConfigError, OSError) as exc:
+            active = _state(ctx).get("in_progress")
+            if (active and active["attempt_id"] == pending["attempt_id"]
+                    and active.get("target_generation")):
+                # A prepared activation can fail while writing the file journal
+                # or replacing the pointer. Reconcile under both locks as after
+                # an interruption. apply_release wraps local I/O in ConfigError.
+                if (isinstance(exc, OSError) or isinstance(exc.__cause__, OSError)
+                        or installation._state(ctx)["current"] == active["target_generation"]):
+                    return _recovery(ctx, active)
             return _finish(ctx, pending, "candidate_failed", version=version, error=exc,
                            quarantine={"version": version, "wheel_sha256": checksum, "reason": _error(exc)})
         outcome = result["status"]

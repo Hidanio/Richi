@@ -5,13 +5,29 @@
 
 Если Richi уже установлен, откройте `richi agents` в терминале или перейдите
 к [настройке хуков](#checkpoint-hooks). Для первой установки раскройте
-строку своего клиента. Уберите `--yes`, если хотите сначала проверить план.
+строку своего клиента.
+
+Установщики **1.5.1 и 1.5.2** поддерживают команду без флагов обновления. Замените `claude` на `codex`, `cursor` или `antigravity` для другого клиента.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+```
+
+**С версии 1.6.0** при первой установке команды ниже включают проверку каждые шесть часов
+и автоматическую установку совместимых стабильных релизов. Для ручных
+обновлений замените `--auto-update` на `--no-auto-update`. Уберите `--yes`,
+чтобы изучить и подтвердить план в терминале.
+
+Чтобы узнать, какие агенты и параметры доступны в опубликованном установщике,
+замените `--agent ID --yes --auto-update` на `--help` в команде своего клиента.
+В версиях 1.5.1 и 1.5.2 после установки можно включить
+автообновление командой `richi update auto enable --interval 6h --install`.
 
 <details>
 <summary>Установить для Claude Code</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
 
 </details>
@@ -20,7 +36,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Установить для Cursor</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent cursor --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent cursor --yes --auto-update
 ```
 
 </details>
@@ -29,7 +45,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Установить для Antigravity</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent antigravity --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent antigravity --yes --auto-update
 ```
 
 </details>
@@ -38,16 +54,15 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 <summary>Установить для Codex</summary>
 
 ```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent codex --yes --auto-update
 ```
 
 </details>
 
 Особенности клиентов описаны в разделах [Claude Code](#claude-code),
 [Cursor](#локальный-cursor-agent), [Antigravity](#antigravity) и [Codex](#codex).
-Чтобы проверить список доступных агентов, замените в выбранной команде
-`--agent ID --yes` на `--help`. Если нужного клиента в стабильном выпуске ещё нет,
-[проверьте установку из исходников](INSTALLATION.ru.md). Для собственного
+Если нужного клиента нет в справке установщика, см.
+[руководство по установке из исходников](INSTALLATION.ru.md). Для собственного
 клиента можно [подключить события через CLI](../skills/richi/references/CHECKPOINTS.ru.md#другие-клиенты).
 
 Нужны macOS или Linux, curl и Python 3.9+ с sqlite3, venv и ensurepip.
@@ -58,7 +73,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 агенту. Без `--agent` он выбирает Codex.
 
 Если в выводе `install.sh --help` есть параметр `--checkpoint-hooks`, при
-первом подключении агента [хуки контрольных точек](#checkpoint-hooks)
+первом подключении агента [хуки чекпоинтов](#checkpoint-hooks)
 по умолчанию работают в режиме подсказок `remind`. Чтобы пропустить их
 установку, добавьте `--checkpoint-hooks off` перед `--yes` в команде выше.
 Параметр `--checkpoint-hooks once` разрешает заключительную проверку, на
@@ -71,6 +86,46 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 к команде через PATH или сразу используйте `~/.local/bin/richi`.
 Для установки база workspace не требуется. Установщик сохраняет существующие
 данные, настройки workspace и привязки чатов.
+
+<a id="update-settings-at-installation"></a>
+## Настройки обновлений при установке
+
+Расписание действует для всех рабочих пространств этой установки.
+Проверить его можно командой `richi update auto status`.
+
+- При первой установке последнего релиза через интернет подтверждение плана
+  в терминале включает автообновление каждые шесть часов. Чтобы оставить
+  расписание выключенным, укажите `--no-auto-update`.
+- Если вы указали `--yes`, установщик включит расписание только при наличии
+  флага `--auto-update`.
+- При первой установке выбранной версии или локального wheel расписание
+  остаётся выключенным. Установщик отклоняет сочетание `--auto-update`
+  с `--version` или `--wheel`.
+
+Повторный запуск установщика сохраняет прежний режим, включая проверки без
+установки, отключённые обновления и паузу после отката. Если настройка агента
+прервалась после того, как установщик отметил пакет как установленный,
+повторная попытка сохранит режим даже с `--auto-update`. Если создание
+окружения прервалось до этой отметки, установщик начнёт заново. Чтобы
+оставить обновления выключенными, снова укажите `--no-auto-update`.
+
+При повторном запуске через интернет установщик может сменить активный
+релиз. Переход на собственный Python возможен даже при той же версии Richi.
+Тогда при следующей проверке автоустановка может приостановиться.
+Чтобы возобновить её, подтвердите новое окружение командой
+`richi update auto enable --install`. Команда снимает блокировку релиза и
+задаёт интервал в шесть часов. Чтобы сохранить свой интервал, укажите его
+через `--interval`. Подробнее о [настройках обновлений](UPDATES.ru.md#background-checks-and-installation-choice).
+
+Если после удаления прежнего окружения остались включённое расписание,
+метаданные релиза или журнал незавершённой настройки, выберите другой
+`--prefix`. Так старое задание не сможет обновить новое окружение.
+
+Если установщик не смог подтвердить регистрацию задания, Richi останется
+установленным. Установщик выведет предупреждение и вернёт `unconfirmed`
+в поле `auto_update.status`. Проверьте регистрацию задания командой
+`richi update auto status`. Когда планировщик станет доступен, включите
+автообновление командой `richi update auto enable --interval 6h --install`.
 
 <a id="scope-and-existing-settings"></a>
 ## Область действия и существующие настройки
@@ -102,7 +157,7 @@ curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Ri
 curl -fL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh -o richi-install.sh
 less richi-install.sh
 sh richi-install.sh --help
-sh richi-install.sh --agent cursor --dry-run
+sh richi-install.sh --agent cursor --dry-run --auto-update
 ```
 
 Предпросмотр оставляет настройки клиента без изменений. Для установки повторите
@@ -112,8 +167,12 @@ sh richi-install.sh --agent cursor --dry-run
 SHA256 перед выполнением. Установщик проверяет контрольную сумму, размер,
 идентичность и совместимость официального wheel. Контрольные суммы обнаруживают
 повреждение; подлинность опирается на официальный GitHub-репозиторий и HTTPS.
-Пакет с именем Richi из PyPI не загружается. Первая онлайн-установка обновляет pip
-в выделенном окружении.
+Пакет с именем Richi из PyPI не загружается. В macOS и Linux с glibc (arm64 и x86-64)
+новая онлайн-установка загружает [собственный Python](UPDATES.ru.md#private-python)
+и использует встроенный в него pip. Системный Python запускает установщик.
+На остальных поддерживаемых системах установщик создаёт окружение на исходном
+Python и обновляет в нём pip. Установка из локального wheel без сети сохраняет
+исходный Python.
 
 Повторная установка использует уже созданное окружение, проверяет наличие
 более нового стабильного релиза и согласует настройку без дублирования блоков
@@ -187,17 +246,19 @@ richi update apply
 
 Полный skill и справочники включаются в wheel из `skills/richi/`.
 Обновление и откат переводят его управляемую ссылку на соответствующий пакет.
-Восстанавливаемый файловый журнал согласует ссылку skill, метаданные владения
-и указатель runtime. Прерванная активация завершается или отменяется при
-следующем вызове CLI, кроме справки, `richi --version` и только читающих
-`richi setup --status`, `richi setup --dry-run` и `richi agents --status`.
-Изменённые файлы skill или заменённые ссылки блокируют
-активацию и сохраняются. Релизы без протокола setup не могут заменить управляемую
+Журнал связывает ссылки на навык, сведения о владельце файлов и пути к Python
+с активным релизом. Обычная команда, например `richi config show`, завершает или
+отменяет прерванное переключение. Справка, `richi --version`, `richi setup --status`,
+`richi setup --dry-run` и `richi agents --status` оставляют журнал без изменений.
+При обновлении, откате или очистке Richi блокирует установку на время
+восстановления файлов. Это правило действует и при автоматической установке
+обновлений, если вы её разрешили, в том числе после сбоя.
+Проверка обновлений, просмотр статуса и отключение расписания эти файлы не меняют.
+При конфликте Richi сохраняет изменённые файлы и ссылки и останавливает переключение.
+Релизы без протокола setup не могут заменить управляемую
 интеграцию. После обновления откройте новый чат: работающие агенты могут сохранять
 уже загруженное содержимое skill.
 
-Автоустановка остаётся выключенной до явного включения через
-`richi update auto enable --interval 6h --install`; см. [UPDATES.md](UPDATES.ru.md).
 Dev-настройки workspace сохраняются. Для каждого подключённого агента
 `richi config set dev true` направляет ссылку на навык в `skills/richi` внутри
 checkout или в `skills/project-memory`, если прежнее имя нужно для отката или
@@ -231,13 +292,15 @@ checkout или в `skills/project-memory`, если прежнее имя ну�
 python3 -I richi-installer.pyz --yes --wheel richi-X.Y.Z-py3-none-any.whl --manifest richi-release.json
 ```
 
-Офлайн-режим использует ensurepip без онлайн-обновления pip. Повторная установка
-того же первоначального wheel идемпотентна; для другого wheel нужен новый prefix
-или проверенный путь `richi update apply --version X.Y.Z`. Параметр `--version`
-онлайн-установщика закрепляет версию wheel, а не загрузку bootstrap. Перед
-публикацией release workflow проверяет точные wheel и установщик на Python
-3.9, 3.12, 3.13 и 3.14 в Linux и на Python 3.9 и 3.14 в macOS; см.
-[RELEASING.md](RELEASING.ru.md).
+В офлайн-режиме установщик использует ensurepip и сохраняет встроенную
+версию pip. Повторная установка того же wheel сохраняет окружение.
+Для другого wheel выберите новый `--prefix` или обновите Richi через интернет
+командой `richi update apply --version X.Y.Z`. Параметр `--version` задаёт
+версию wheel. Начальный скрипт всегда скачивает последний стабильный установщик.
+
+Перед публикацией CI проверяет выпускаемые wheel и установщик на Python
+3.9, 3.12, 3.14 и 3.15 в Linux и на Python 3.9 и 3.15 в macOS.
+Подробнее о [подготовке релиза](RELEASING.ru.md).
 
 <a id="backups-recovery-and-removal"></a>
 ## Резервные копии, восстановление и удаление

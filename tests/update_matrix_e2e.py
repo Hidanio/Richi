@@ -27,7 +27,9 @@ scripts leave them alone.
 
 Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--list]
 DIST holds the candidate's wheel and its richi-release.json; install that wheel in
-the running Python first. Needs the git tags (a full clone) and the `build`
+the running Python first. The newest selected source also runs a second automatic
+update with the pinned Python archive (downloaded once or supplied locally by
+--python-archive). Needs the git tags (a full clone) and the `build`
 package; building a tag fetches its build backend.
 """
 import argparse
@@ -53,7 +55,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 from cli_environment import cli_environment, synthetic_port  # noqa: E402
 import test_update_e2e  # noqa: E402
-from richi_launcher import maps  # noqa: E402
+from richi_launcher import managed_runtime, maps  # noqa: E402
 
 # v1.0.0 was tagged from code reporting 0.1.0; its validation failed, nothing was published.
 FIRST_PUBLISHED = (1, 0, 1)
@@ -402,11 +404,12 @@ class Home:
     def map_log(self):
         return "\n".join(path.read_text(errors="replace")[-3000:] for path in sorted(self.root.rglob("map-server.log")))
 
-    def wait_for_map(self, version):
+    def wait_for_map(self, version, generation=None):
         deadline = time.monotonic() + MAP_TIMEOUT
         while True:
             current = self.health()
-            if maps.is_map(current) and current["runtime"]["version"] == version:
+            if (maps.is_map(current) and current["runtime"]["version"] == version
+                    and (generation is None or current.get("installation_generation") == generation)):
                 return current
             if time.monotonic() > deadline:
                 raise AssertionError("{}: the map did not reach {}: {}\n{}".format(
@@ -584,8 +587,250 @@ def rollback_with_new_agents(source, candidate, home):
     home.assert_map(home.map)
 
 
-def automatic(source, candidate, home):
+def matrix_runner():
+    """Keep wheel-only tests isolated from runtime downloads, including future tags."""
+    entry = "    raise SystemExit(bootstrap.main(sys.argv[2:]))"
+    setup = """
+    import importlib.util
+    if importlib.util.find_spec("richi_launcher.managed_runtime") is not None:
+        from richi_launcher import managed_runtime
+        managed_runtime._transfer = transfer
+        if not responses.pop("exercise_runtime", False):
+            managed_runtime.target = lambda: None
+"""
+    runner = test_update_e2e._OFFLINE_COMMAND
+    assert runner.count(entry) == 1
+    return runner.replace(entry, setup + entry)
+
+
+def verify_other_runtimes(work):
+    """Check release assets for other platforms without executing their code."""
+    native = managed_runtime.target()
+    for triple, pin in managed_runtime._PINS.items():
+        build = managed_runtime._PREFIX + triple
+        if build == native:
+            continue  # The installation tests unpack and run this one.
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            archive = Path(temporary) / "python.tar.gz"
+            root = Path(temporary) / "python"
+            managed_runtime._download(archive, build, pin)
+            managed_runtime._unpack(archive, root)
+            if managed_runtime._tree_digest(root) != pin.tree:
+                raise ValueError("Unexpected unpacked Python files for " + build)
+            print("Verified archive and unpacked files for " + build, flush=True)
+
+
+def runtime_archive(work, supplied):
+    build = managed_runtime.target()
+    if build is None:
+        if supplied is not None:
+            raise ValueError("This platform has no pinned Richi runtime")
+        return None
+    if supplied is None:
+        supplied = work / "python.tar.gz"
+        pin = managed_runtime._PINS[build[len(managed_runtime._PREFIX):]]
+        managed_runtime._download(supplied, build, pin)
+    return {managed_runtime.asset_url(build): str(supplied.resolve(strict=True))}
+
+
+_ONLINE_INSTALL = r"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from richi_launcher import installer, releases, managed_runtime, update_scheduler
+assert ".pyz/" in installer.__file__
+responses = json.loads(Path(sys.argv[2]).read_text())
+def transfer(url, limit, write, asset=False, *, timeout=None):
+    data = Path(responses[url]).read_bytes()
+    assert len(data) <= limit
+    write(data)
+    return len(data)
+managed_runtime._transfer = releases._transfer = transfer
+
+# The installed Python writes the real policy. Replace OS registration
+# inside that child so it cannot start a job on the machine running CI.
+scheduler = '''
+from pathlib import Path
+from richi_launcher import update_scheduler
+def register(ctx):
+    with (Path(ctx["root"]) / "synthetic-schedule").open("x") as spy:
+        spy.write(ctx["original_prefix"])
+    return {"status": "installed"}
+update_scheduler.install = register
+update_scheduler.status = lambda ctx: {"supported": True, "installed": True, "registered": True,
+                                       "active": True, "enabled": True, "backend": "synthetic"}
+'''
+def unexpected_scheduler(*args, **kwargs):
+    raise AssertionError("Unexpected scheduler command outside the isolated Python")
+update_scheduler._run = unexpected_scheduler
+run_command = installer._run
+def isolated(command, **kwargs):
+    if command[1:4] == ["-I", "-B", "-c"]:
+        command = [*command[:4], scheduler + command[4], *command[5:]]
+    elif ("auto" in command or "--auto-update" in command
+          or ("-c" in command and "auto_update" in command[command.index("-c") + 1])):
+        unexpected_scheduler()
+    return run_command(command, **kwargs)
+installer._run = isolated
+raise SystemExit(installer.main(["--yes", "--auto-update", "--no-path"]))
+"""
+
+
+def fresh_runtime(work, candidate, archive):
+    """Run the actual online installer against the pinned archive and candidate feed."""
+    root = work / "fresh"
+    root.mkdir()
+    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(synthetic_port()))
+    installer = candidate.installer
+    if not installer.exists():
+        installer = root / "richi-installer.pyz"
+        run([sys.executable, ROOT / "scripts/build_installer.py", candidate.wheel, "--output", installer])
+    feed = root / "feed.json"
+    responses = json.loads(candidate.feed.read_text())
+    feed.write_text(json.dumps({**responses, **archive}))
+    output = run([sys.executable, "-I", "-B", "-c", _ONLINE_INSTALL, installer, feed], env)
+    result = json.loads(output.stdout)
+    assert result["status"] == "configured" and result["version"] == candidate.version, result
+    assert result["checkpoint_hooks"] == "remind", result
+    assert result["auto_update"]["status"] == "enabled", result
+    assert result["auto_update"]["interval_seconds"] == 6 * 60 * 60, result
+    prefix = Path(result["prefix"])
+    assert prefix.is_relative_to(root)
+    console = prefix / "bin/richi"
+    python = prefix / "bin/python"
+    env["XDG_DATA_HOME"] = str(root / "different-data")
+    assert run([console, "--version"], env).stdout.strip() == "Richi " + candidate.version
+    feed.write_text(json.dumps({**responses, "exercise_runtime": True}))
+    command = [python, "-I", "-B", work / "offline.py", feed, "update"]
+    checked = json.loads(run([*command, "check"], env).stdout)
+    assert checked["status"] == "up_to_date", checked
+    local = checked["installation"]
+    installation = Path(local["root"])
+    assert installation.is_relative_to(root)
+    assert (installation / "synthetic-schedule").read_text() == str(prefix)
+    policy = json.loads((installation / "auto.json").read_text())
+    assert policy["enabled"] is True and policy["auto_install"] is True, policy
+    assert policy["interval_seconds"] == 6 * 60 * 60, policy
+    assert json.loads((installation / "auto-state.json").read_text())["approved_generation"] == "seed"
+    assert local["current"]["generation"] == "seed"
+    assert local["current"]["wheel_sha256"] == json.loads(candidate.manifest.read_text())["wheel"]["sha256"]
+    assert python.resolve(strict=True) == managed_runtime.expected(local) == Path(local["managed_python"])
+    repeated = json.loads(run([*command, "apply"], env).stdout)
+    assert repeated["status"] == "already_current", repeated
+    assert repeated["current"] == local["current"]
+
+
+def checkpoint_probe(home, source):
+    """Keep the hook registered before migration and exercise it through the original Python."""
+    # Never refresh an existing trusted profile just to make the test pass.
+    if source.key < (1, 5, 2):
+        home.cli("setup", "--yes", "--no-path", "--checkpoint-hooks", "remind")
+    profile = Path(home.env["HOME"]) / ".codex"
+    hooks = json.loads((profile / "hooks.json").read_text())["hooks"]
+    command = shlex.split(hooks["PostToolUse"][0]["hooks"][0]["command"])
+    assert command == [str(home.python), "-I", str(profile / "richi/codex/checkpoint_bridge.py"),
+                       "--agent", "codex", "--mode", "remind"], command
+    # Keep the original store untouched, even on an old schema.
+    repo = home.root / "hook-project"
+    repo.mkdir()
+    home.cli("workspace", "create", "reminders")
+    home.cli("--workspace", "reminders", "init")
+    home.put("reminders", ("project", "upsert"), {"id": "demo", "name": "Demo", "repo_path": str(repo)})
+    event = {"hook_event_name": "PostToolUse", "cwd": str(repo),
+             "tool_name": "Bash", "tool_input": {"command": "pytest"}, "tool_response": {"exit_code": 0}}
+
+    def verify(chat):
+        home.cli("--chat", chat, "chat", "bind", "reminders")
+        reply = json.loads(run(command, home.env, stdin=json.dumps(dict(event, session_id=chat))).stdout)
+        assert "checkpoint" in reply["hookSpecificOutput"]["additionalContext"], reply
+
+    return verify
+
+
+def switch_runtime(source, candidate, home, installation, archive):
+    """Offer the identical wheel again. The installed candidate now runs its own updater."""
+    root = Path(installation["root"])
+    assert root.is_relative_to(home.root) and not installation.get("managed_python")
+    expected = managed_runtime.expected(installation)
+    assert expected is not None and home.python.resolve(strict=True) != expected
+    feed = home.root / "runtime-responses.json"
+    responses = {**json.loads(source.feed.read_text()), **json.loads(candidate.feed.read_text()),
+                 **archive, "exercise_runtime": True}
+    feed.write_text(json.dumps(responses))
+
+    def tick():
+        # Advance only this synthetic installation's scheduler deadline.
+        path = root / "auto-state.json"
+        state = json.loads(path.read_text())
+        assert state["in_progress"] is None
+        path.write_text(json.dumps(dict(state, next_due=0)))
+        command = [home.python, "-I", "-B", home.runner, feed, "update", "auto", "run"]
+        return json.loads(run(command, home.env).stdout)
+
+    def check_only():
+        snapshot = (root / "state.json").read_bytes()
+        feed.write_text(json.dumps({**json.loads(candidate.feed.read_text()), "exercise_runtime": True}))
+        command = [home.python, "-I", "-B", home.runner, feed, "update", "check"]
+        checked = json.loads(run(command, home.env).stdout)
+        assert (root / "state.json").read_bytes() == snapshot
+        return checked
+
+    verify_reminder = checkpoint_probe(home, source)
+    before = store_files(home.store)
+    checked = check_only()
+    assert checked["status"] == "update_available" and checked["can_apply"], checked
+    assert not expected.exists()
+    feed.write_text(json.dumps(responses))
+    first = tick()
+    assert first["status"] == "updated" and first["version"] == candidate.version, first
+    state = json.loads((root / "state.json").read_text())
+    assert state["managed_python"] == str(expected)
+    assert state["current"] != installation["current"]["generation"]
+    prefixes = [home.python.parent.parent]
+    for key, release in (("current", candidate), ("previous", source)):
+        record = state["generations"][state[key]]
+        assert record["version"] == release.version
+        assert record["wheel_sha256"] == json.loads(release.manifest.read_text())["wheel"]["sha256"]
+        prefixes.append(Path(record["prefix"]))
+    for prefix in prefixes:
+        python = prefix / "bin/python"
+        assert python.resolve(strict=True) == expected
+        probe = "import sys, platform; print(platform.python_version(), sys.base_prefix)"
+        output = run([python, "-I", "-B", "-c", probe], home.env).stdout.strip()
+        assert output == managed_runtime.VERSION + " " + str(expected.parent.parent), output
+    assert run([home.python, "-I", "-B", "-m", "richi", "--version"], home.env).stdout.strip() == home.version()
+    verify_reminder("probe")
+    active = home.wait_for_map(candidate.version, state["current"])
+    assert active["pid"] == home.map["pid"]
+    home.activated(candidate, before)
+    # A repeat must need neither the Python archive nor another installation.
+    checked = check_only()
+    assert checked["status"] == "up_to_date" and not checked["can_apply"], checked
+    repeated = tick()
+    assert repeated["status"] == "up_to_date", repeated
+    assert json.loads((root / "state.json").read_text()) == state
+    # An existing 3.15 seed retains its original bootstrap. Only 1.0.1
+    # allowed an unchecked rollback. A new bootstrap always checks schemas.
+    probe = "import richi_bootstrap; print(richi_bootstrap.__file__)"
+    anchor = run([home.python, "-I", "-B", "-c", probe], home.env).stdout.strip()
+    retained = anchor == state["seed_bootstrap"]
+    if set(candidate.schemas).issubset(source.schemas) or (retained and rollback_allowed(source, candidate)):
+        home.rollback(source)
+        if source.key >= (1, 5, 2):
+            verify_reminder("rollback")
+        home.rollback(candidate)
+    else:
+        assert_schema_rollback_refused(source, candidate, home)
+    assert store_files(home.store) == before
+
+
+def automatic(source, candidate, home, *, archive=None):
     prepare(home, source)
+    profile = Path(home.env["HOME"]) / ".codex"
+    trusted = {}
+    if archive and source.key >= (1, 5, 2):
+        for path in (profile / "richi/codex/checkpoint_bridge.py", profile / "hooks.json"):
+            trusted[path] = path.read_bytes()
     before = store_files(home.store)
     enabled = json.loads(home.update(candidate, "auto", "enable", "--install").stdout)
     assert enabled["status"] == "enabled" and enabled["auto_install"] is True, enabled
@@ -596,6 +841,10 @@ def automatic(source, candidate, home):
     assert home.json("update", "auto", "run")["status"] == "not_due"
     status = json.loads(home.update(candidate, "auto", "status").stdout)
     assert status["enabled"] and status["auto_install"] and status["status"] == "enabled", status
+    if archive:
+        switch_runtime(source, candidate, home, status["installation"], archive)
+        for path, original in trusted.items():
+            assert path.read_bytes() == original, path
     home.stop_map()
 
 
@@ -652,6 +901,11 @@ def main(argv=None):
     parser.add_argument("--from", dest="only", action="append", metavar="TAG",
                         help="Run only this source release (repeatable); skips the chained path")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
+    parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
+    parser.add_argument("--require-runtime", action="store_true",
+                        help="Fail if this host cannot exercise installation and migration to private Python")
+    parser.add_argument("--verify-other-runtimes", action="store_true",
+                        help="Also download, unpack and hash each non-native Python archive (case-sensitive disk)")
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="richi-update-matrix-") as directory:
         work = Path(directory).resolve()
@@ -665,7 +919,7 @@ def main(argv=None):
         unknown = sorted(set(args.only or []) - set(tags))
         if unknown:
             parser.error("Not a source for {}: {} (sources: {})".format(candidate.version, " ".join(unknown), " ".join(tags)))
-        (work / "offline.py").write_text(test_update_e2e._OFFLINE_COMMAND)
+        (work / "offline.py").write_text(matrix_runner())
         selected = [tag for tag in tags if not args.only or tag in args.only]
         sources = {}
         for tag in selected:
@@ -674,8 +928,20 @@ def main(argv=None):
             print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
         runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
                 for tag in selected]
-        runs += [("automatic " + tag, "auto-" + tag, sources[tag], partial(automatic, sources[tag], candidate))
-                 for tag in selected]
+        if args.verify_other_runtimes:
+            verify_other_runtimes(work)
+        archive = runtime_archive(work, args.python_archive)
+        if args.require_runtime and not archive:
+            parser.error("This job requires a pinned Python runtime for the current platform")
+        if archive:
+            fresh_runtime(work, candidate, archive)
+            print("Passed fresh private Python installation", flush=True)
+        latest = max(selected, key=version_key)
+        for tag in selected:
+            fixture = archive if tag == latest else None
+            label = "automatic " + tag + (" with private Python" if fixture else "")
+            runs.append((label, "auto-" + tag, sources[tag],
+                         partial(automatic, sources[tag], candidate, archive=fixture)))
         legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
         if b"\nname: richi\n" in candidate.skill:
             # Keep the latest published source for each actual rollback outcome.

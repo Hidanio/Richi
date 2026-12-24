@@ -158,7 +158,7 @@ class SchedulerTests(unittest.TestCase):
         self.runner.stop()
         (self.original / "bin" / "python").unlink()
         with patch.object(scheduler.sys, "platform", REAL_PLATFORM):
-            venv.EnvBuilder(with_pip=False).create(str(self.original))
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(str(self.original))
         python = str(self.original / "bin" / "python")
         query = subprocess.run([python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
                                capture_output=True, text=True, check=True)

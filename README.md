@@ -21,9 +21,19 @@
 >
 > Richi decouples **swappable LLMs** and **task execution** from your **compounding engineering judgment**: engineering decisions, task-attached `decision_card` records, rejected dead ends, Git byte-level SHA-256 anchors, isolated standing `#rules`, immutable `/#storage` artifacts, and mechanically verified DAG workflows — in one local SQLite store (`Python 3.9+` stdlib, zero cloud) shared across **Claude Code**, **Codex**, **Cursor**, and **Antigravity**. Built for *mind engineering* — deliberate architectural design amplified by LLMs, not vibe coding.
 
+**Installers 1.5.1 and 1.5.2**
+
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
 ```
+
+**1.6.0 and later** with automatic updates
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
+```
+
+On a new installation, this command schedules checks every six hours and installs compatible stable releases automatically. For manual updates, replace `--auto-update` with `--no-auto-update`. On 1.5.1 and 1.5.2 you can enable automatic updates after installation with `richi update auto enable --interval 6h --install`.
 
 *Replace `claude` with `codex`, `cursor`, or `antigravity` (connect more clients anytime via `richi agents` or by rerunning with another `--agent`). Prefer a manual `pip` install? See [docs/INSTALLATION.md](docs/INSTALLATION.md). Next: run `richi init`, `richi project scan ~/code --apply`, and `richi map`.*
 
@@ -161,8 +171,9 @@ An EDOS only compounds if agents locate prior decisions without burning context 
 **Requirements**: macOS or Linux, **Python 3.9+**, `git` (for Git provenance). Zero third-party Python dependencies.
 
 ```sh
-# 1. Install Richi and connect your primary AI agent
-curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+# 1. Install Richi with automatic updates and connect your primary AI agent.
+# With installer 1.5.1 or 1.5.2, omit --auto-update and see the update options below.
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 
 # 2. Initialize the local store and register your repositories
 richi init
@@ -184,8 +195,9 @@ Start a new chat with your agent and ask it to run the built-in **`onboarding`**
 <summary><strong>Updates, rollback, dev mode, and offline install</strong></summary>
 
 ```sh
-# Check config and active runtime
+# Check config, active runtime and scheduled updates
 richi config show
+richi update auto status
 
 # Update to latest release or roll back safely (never deletes memory)
 richi update apply
@@ -199,6 +211,8 @@ richi config set development.source /path/to/Richi
 richi config set dev true
 richi config set dev false
 ```
+
+Rerunning the installer preserves your update settings. To enable automatic updates on an existing installation, run `richi update auto enable --interval 6h --install`. To stop all background update checks, run `richi update auto disable`. A manual rollback pauses automatic installation.
 
 See [docs/INSTALLATION.md](docs/INSTALLATION.md) (manual `pip` install), [docs/SETUP.md](docs/SETUP.md) (offline install & agent integrations), [docs/UPDATES.md](docs/UPDATES.md), and [docs/MIGRATION.md](docs/MIGRATION.md).
 
@@ -255,7 +269,7 @@ Static Markdown loads root files on every turn (even nested or glob rules stay s
 <details>
 <summary><strong>Does Richi run a background daemon or mutate my Git repo?</strong></summary>
 
-No. There is no always-on daemon and no background repository scanning. Richi runs on demand via CLI (`richi map` runs a local loopback server until `richi map stop`; optional update/disk checks are opt-in via OS scheduler), inspects Git strictly read-only, and owns scenario state/gates without executing arbitrary shell commands or spawning hidden agents.
+No. There is no always-on daemon and no background repository scanning. The quick start uses the OS scheduler for updates on new installations. Disk checks require separate opt-in. The CLI runs on demand, and `richi map` runs a local loopback server until `richi map stop`. Richi inspects Git strictly read-only and owns scenario state/gates without executing arbitrary shell commands or spawning hidden agents.
 
 </details>
 

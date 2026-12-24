@@ -94,6 +94,18 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
+    def test_retry_after_date_and_malformed_permission_denial(self):
+        from email.utils import formatdate
+        date = formatdate(2000000000, usegmt=True)
+        for code in (403, 429, 503):
+            error = HTTPError(releases._API, code, "busy", {"Retry-After": date}, io.BytesIO())
+            self.addCleanup(error.close)
+            self.assertEqual(releases._http_failure(error).retry_at, 2000000000)
+        for delay in ("", "never", "1234567890123", "Fri, 32 Dec 2027 02:00:00 GMT"):
+            error = HTTPError(releases._API, 403, "denied", {"Retry-After": delay}, io.BytesIO())
+            self.addCleanup(error.close)
+            self.assertIs(type(releases._http_failure(error)), ConfigError)
+
     def open_responses(self, mapping):
         def open_request(request, timeout):
             self.assertEqual(timeout, releases.REQUEST_TIMEOUT)
@@ -213,6 +225,20 @@ class ReleaseTests(unittest.TestCase):
             with mock.patch.object(releases, "build_opener", return_value=opener), self.assertRaises(ConfigError):
                 releases._transfer(releases._API + "latest", 5, lambda block: None)
 
+    def test_early_eof_is_transient_only_for_an_incomplete_http_response(self):
+        url = releases._API + "latest"
+        for length in (100, 7, None):
+            with self.subTest(length=length), mock.patch.object(releases, "build_opener") as opener:
+                response = Response(b"partial", url, length=False)
+                if length is not None:
+                    response.headers["Content-Length"] = str(length)
+                opener.return_value.open.return_value = response
+                if length == 100:
+                    with self.assertRaisesRegex(releases.TransientReleaseError, "declared length"):
+                        releases._transfer(url, 100, lambda _: None)
+                else:
+                    self.assertEqual(releases._transfer(url, 100, lambda _: None), 7)
+
     def test_transfer_deadline_and_final_url_are_enforced(self):
         url = releases._API + "latest"
         with self.open_responses({url: b"data"}), mock.patch.object(
@@ -224,6 +250,17 @@ class ReleaseTests(unittest.TestCase):
         with mock.patch.object(releases, "build_opener", return_value=opener):
             with self.assertRaisesRegex(ConfigError, "response URL"):
                 releases._transfer(url, 10, lambda block: None)
+
+    def test_archive_budget_extends_only_the_requested_transfer(self):
+        url = releases._API + "latest"
+        for seconds, timeout, succeeds in ((99, 180, True), (181, 180, False), (61, None, False)):
+            with self.subTest(seconds=seconds, timeout=timeout), self.open_responses({url: b"data"}), \
+                    mock.patch.object(releases.time, "monotonic", side_effect=[0, seconds, seconds]):
+                if succeeds:
+                    self.assertEqual(releases._transfer(url, 10, lambda _: None, timeout=timeout), 4)
+                else:
+                    with self.assertRaisesRegex(releases.TransientReleaseError, "time limit"):
+                        releases._transfer(url, 10, lambda _: None, timeout=timeout)
 
     def test_blocked_connection_and_body_are_bounded_without_late_file_writes(self):
         url = releases._API + "latest"

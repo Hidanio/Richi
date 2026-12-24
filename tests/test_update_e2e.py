@@ -99,7 +99,7 @@ if (Path(ctx["root"]) / "state.json").exists():
 
 responses = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 
-def transfer(url, limit, write, asset=False):
+def transfer(url, limit, write, asset=False, *, timeout=None):
     if url not in responses:
         raise AssertionError("Unexpected network request: " + url)
     data = Path(responses[url]).read_bytes()
@@ -678,6 +678,19 @@ class UpdateWheelLifecycleTests(unittest.TestCase):
                                                "committed": False, "operations": [change]}), encoding="utf-8")
                 self.assertIn("Cannot recover setup journal", self.console("status", ok=False).stderr)
                 self.assertEqual(self.console("--version").stdout.strip(), "Richi 0.1.0")
+                # A conflicting edit cannot prevent inspection or revocation.
+                feed = self.feed_fixture(newer, "0.2.0")
+                def update(*args):
+                    command = [self.python, "-I", "-B", offline, feed, "update", *args]
+                    return json.loads(self.run_process(command).stdout)
+                before = journal.read_bytes()
+                self.assertEqual(update("check")["status"], "update_available")
+                self.assertTrue(update("auto", "enable", "--install")["auto_install"])
+                self.assertTrue(update("auto", "status")["enabled"])
+                self.assertFalse(update("auto", "disable")["enabled"])
+                self.assertEqual(update("auto", "run")["status"], "disabled")
+                self.assertEqual(journal.read_bytes(), before)
+                self.assertEqual(edited.read_text(), "edited after the crash\n")
                 # It hands off no map: the map's own command would fail on the journal.
                 self.assertFalse(marker.exists())
                 # Asked directly, the map keeps serving on its version instead.

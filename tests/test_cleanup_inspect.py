@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import mock_open, patch
 
@@ -55,7 +56,14 @@ class CleanupInspectionTests(unittest.TestCase):
         self.assertEqual(inspect_path(directory, "temp"), before)
         original = data.stat()
         data.write_bytes(b"c" * 8000)
-        os.utime(data, ns=(original.st_atime_ns, original.st_mtime_ns))
+        # tmpfs can give both writes the same ctime. Make the metadata
+        # change observable even after restoring the original mtime.
+        for _ in range(100):
+            os.utime(data, ns=(original.st_atime_ns, original.st_mtime_ns))
+            if data.stat().st_ctime_ns != original.st_ctime_ns:
+                break
+            time.sleep(0.01)
+        self.assertNotEqual(data.stat().st_ctime_ns, original.st_ctime_ns)
         self.assertNotEqual(inspect_path(directory, "temp")["fingerprint"], before["fingerprint"])
         before = inspect_path(directory, "temp")["fingerprint"]
         data.rename(directory / "three")

@@ -48,6 +48,46 @@ Before a rollback, check the connected agents with `richi agents --status`.
 If Cursor or Antigravity is configured, Richi refuses a release that lacks a
 compatible adapter for that agent even with `dev false`. The current release stays active.
 
+<a id="private-python"></a>
+## Private Python
+
+The official online installer uses CPython 3.15.3 from
+[Astral's standalone builds](https://github.com/astral-sh/python-build-standalone/releases/tag/20261211)
+on macOS and glibc Linux for arm64 and x86-64. The launcher pins the asset,
+size, SHA-256 and unpacked contents for each target. The interpreter lives in
+the installation's own `runtimes` directory. Richi leaves the system Python,
+your shell configuration and other virtual environments alone.
+
+Existing installations first accept a compatible wheel on their original Python.
+On the next `update apply` or scheduled installation, Richi prepares both the
+requested release and the rollback release on the private interpreter. This
+can run even when the application version is unchanged. Check-only policies
+never install it. A scheduled check without installation reports `up_to_date`
+when the wheel matches and only the Python switch is pending. Run
+`richi update check` to see that switch.
+Richi switches only dedicated environments created by its
+installer on supported systems. It skips the switch if it detects extra
+packages or commands, modified Richi files or unexpected interpreter links.
+It cannot detect every use of a shared environment. For example, it does
+not inspect edits inside pip, shell activation scripts or external scripts
+that use the same Python. If an old process is
+still using the original environment, the switch can return `busy` and retry
+on the next installation attempt.
+
+Keep the original Python available until `update check` reports a path in
+`installation.managed_python` and no `installation.previous.python_error`.
+That error means the rollback environment no longer uses the recorded Python.
+A newer release can replace a damaged rollback environment while the current
+release is healthy. The new bootstrap checks the selected release before
+starting it. A retained older bootstrap or rollback manager keeps its own
+checks until replaced. The console, agent hooks and scheduler keep
+their existing paths. Offline rollback follows the [schema rules](#schema-support)
+and agent compatibility checks below. Both releases use the same Python, so rollback cannot repair
+damage to the interpreter itself. A failed transfer leaves the prior pair
+selected. A later update or cleanup reconciles interrupted file changes.
+The scheduler can finish confirming a switch only for the exact generation
+recorded before activation.
+
 <a id="установка-и-откат"></a>
 ## Installation and rollback
 
@@ -144,8 +184,10 @@ Activation and rollback refuse to remove supported schemas, including a rollback
 from support for 1/2/3 to 1/2. This conservative check does not open workspace
 databases and applies even when no database has been migrated. A bootstrap
 installed by 1.1.0 or later also checks before handing rollback to the previous
-manager, using recorded metadata even if the current package is damaged;
-installations that started on 1.0.x keep their original bootstrap, which does not.
+manager, using recorded metadata even if the current package is damaged.
+The original 1.0.x bootstrap lacks this check. A switch from another Python
+minor version to 3.15 installs a new bootstrap with the check. Installations
+already on 3.15 keep their original bootstrap.
 Rollback between generations with compatible schema support remains available. A
 refusal reports that package rollback does not roll back databases; select a
 compatible release.
@@ -185,10 +227,17 @@ explicit invocation:
 richi update cleanup
 ```
 
-The result lists removed and deferred versions and cleanup errors. `check` does
-not delete anything. The original environment retains Python and a small
-permanent bootstrap module; once the original version is retired, its full code
-is removed too. This is launch infrastructure, not a third complete Richi version.
+The result lists removed and deferred versions and cleanup errors. `check`
+does not delete anything. The original environment retains Python and a small
+bootstrap module. When this version switches Python or removes the original
+package, it leaves a module that lets checkpoint hooks from Richi 1.5.2 read
+chat bindings through the active release. The trusted profile script stays
+unchanged. If an older manager already removed that package, reminders can
+stop until a successful Python switch. Cleanup cannot restore the module
+once the old manager has dropped the original installation record.
+Richi removes retired seed code only when the installed wheel's `RECORD`
+identifies the remaining files. If that proof is missing or
+a local edit is present, cleanup reports the problem and keeps the files.
 
 State lives under `installations/` in Richi's platform data directory, separately
 for each original Python environment. `update check` shows the paths. Workspace
@@ -338,9 +387,37 @@ The publication procedure is described in [RELEASING.md](RELEASING.md).
 <a id="фоновая-проверка-и-выбор-установки"></a>
 ## Background checks and installation choice
 
-Background checks and automatic installation are initially disabled. To check
-releases on a schedule without installing, register a user task through a macOS
-LaunchAgent or Linux systemd --user:
+The [recommended installer command](SETUP.md) enables automatic installation
+of compatible stable releases every six hours on a new installation. The
+interactive plan for the latest online release includes the same schedule.
+Use `--no-auto-update` to skip it. With `--yes`, enabling the schedule requires
+`--auto-update`. A local wheel, a pinned version or a manual `pip` install
+leaves the schedule off.
+
+Updating Richi or rerunning the installer preserves your update settings.
+A rerun that activates a different release or switches Python counts as a
+manual change. Automatic installation can pause at the next check until you
+confirm the new environment with `richi update auto enable --install`.
+This clears the blocked release and resets the interval to six hours. Add
+`--interval` with your previous value to keep a custom interval.
+If an earlier official installer created your installation and you have never
+chosen an update mode, Richi offers automatic updates once after you upgrade.
+The first workspace command such as `richi project list` in an interactive
+terminal prints a suggestion to standard error. Launcher commands such as
+`richi status`, `richi config show` and `richi workspace list`, help, redirected
+output and agent calls skip it. Run the suggested command to enable updates
+or ignore it to leave your settings unchanged.
+
+The schedule applies to the installation across all workspaces. Check its
+status before making changes.
+
+```sh
+richi update auto status
+```
+
+To check for releases without installing them, register a user task through a
+macOS LaunchAgent or Linux `systemd --user`. This also switches an existing
+schedule to checks only.
 
 ```sh
 richi update auto enable --interval 6h
@@ -356,8 +433,8 @@ network access. Agents using the Richi skill run it at every chat start,
 mention the update once and never install it themselves. System notifications and
 an install button in the map are not implemented yet.
 
-Automatic installation is a separate option, **disabled by default**. Enable it
-only if you want compatible releases installed without confirming each version:
+To install compatible releases without confirming each version, explicitly
+enable automatic installation on this schedule.
 
 ```sh
 richi update auto enable --interval 6h --install
@@ -393,9 +470,17 @@ The schedule starts the original installation's permanent Python with a cleaned
 environment. Background mode does not change SQLite, workspace settings or dev
 sources.
 
-A transient network failure schedules a retry after 15 minutes, then 30 minutes,
+A temporary network failure, a timeout while checking Python, or an I/O
+error while syncing its files schedules a retry after 15 minutes, then 30 minutes,
 doubling up to the chosen interval. No published releases is a normal `no_release`
-result.
+result. If GitHub sends a longer wait in `Retry-After` or a reset time for
+an exhausted API quota, the scheduler waits until that deadline as well.
+A rate limit during rollback wheel retrieval does not block the release.
+
+On Linux, systemd limits each background run to 30 minutes. If a slow Python
+migration exceeds this limit during preparation, Richi may block the interrupted
+release at the next check. Inspect `richi update auto status` before retrying
+with `richi update apply` in a terminal.
 
 <a id="защита-при-включённой-автоустановке"></a>
 ## Safeguards for automatic installation

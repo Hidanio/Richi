@@ -11,13 +11,53 @@ To prepare a release, update both `[project].version` in `pyproject.toml` and
 `__version__` in `src/richi/__init__.py`, review and merge the change, then push
 the matching `vX.Y.Z` tag. Pushing a tag starts `.github/workflows/release.yml`.
 The workflow builds one wheel and tests that artifact on Python 3.9, 3.12,
-3.13 and 3.14 on Linux and Python 3.9 and 3.14 on macOS, including the public
-recall evaluation.
+3.14 and 3.15 on Linux and Python 3.9 and 3.15 on macOS, including the public
+recall evaluation. It also checks the CLI docs and runs the official MCP
+client on Python 3.12. On `v*` tags only the ranking comparison runs separately.
+
 Only after every matrix job passes does it create a GitHub draft with the
 wheel, manifest and installer attached, then publish it. A failed upload leaves
 a draft, which is invisible to the updater; inspect or remove that draft before
 retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
+
+Pull requests run the full suite on Linux with Python 3.9, 3.12 and 3.15.
+They test every upgrade path on Linux 3.9 and Intel macOS 3.15. The Mac job
+also tests the launcher, installer, scheduler, map and agent setup.
+Pushes to `main` and manual runs of Tests add the full suite on Linux 3.14
+and Intel macOS 3.9 and 3.15, plus upgrades on Linux 3.15 and Intel macOS 3.9.
+The separate [macOS latest workflow](../.github/workflows/macos-latest.yml)
+runs the full suite on `macos-latest` with Python 3.15 weekly and on demand.
+Runner shortages there cannot block a pull request or a release.
+
+The newest selected source also runs the candidate's updater a second time
+with the same wheel and a pinned standalone Python archive. This checks both
+release environments and the original launcher, then checks another scheduled
+run and offline rollback where compatible. To repeat with a local copy of the
+matching archive, pass `--python-archive PATH` to `tests/update_matrix_e2e.py`.
+The updater checks its size and digest even for a local copy.
+Both CI workflows pass `--require-runtime` so missing platform support fails
+the job. Local runs on unsupported platforms can still test wheel updates
+without that flag.
+The matrix also installs the candidate from scratch using the same archive,
+changes `XDG_DATA_HOME` and checks that a repeat needs no runtime download.
+For a switch within one release it checks the map's active generation and
+the results of `richi update check` before and after the switch.
+The Ubuntu 3.15 release job also passes `--verify-other-runtimes`. It downloads
+the archives for the other platforms, checks their sizes and hashes, and
+verifies the unpacked files without executing them. For local runs use a
+case-sensitive filesystem. The Linux terminfo files include names that differ
+only in case.
+
+To change Python, verify each upstream asset's GitHub attestation against
+`astral-sh/python-build-standalone`. Update the build ID, version, byte count,
+SHA-256 and unpacked tree digest in `launcher/richi_launcher/managed_runtime.py`.
+Retain the previous full build IDs and unpacked tree digests in
+`_RETIRED_TREES` so explicit update cleanup can remove unused, unmodified builds
+after all retired generations have stopped.
+Rebuild the installer and run the matrix on both architectures before rollout.
+Keep the protocol-1 wheel compatible with the original Python until legacy
+installations have another supported upgrade path.
 
 Do not publish an empty release with GitHub's **New release** button while the
 workflow is running: the updater can see it before the manifest and wheel exist,

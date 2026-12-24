@@ -123,6 +123,35 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.assertEqual(dev.stderr, "exec\n")
         self.assertEqual(dev.stdout, release.stdout)
 
+    def test_entry_reads_and_version_reuse_only_an_isolated_release(self):
+        self.json_command("init")
+        self.json_command("entry", "put", "--json", "-", input_json={
+            "id": "note:fixture", "kind": "note", "title": "Fixture",
+            "summary": "Example", "knowledge_state": "confirmed",
+            "sources": [{"reference": "test://fixture"}]})
+        self.json_command("project", "upsert", "--json", "-", input_json={
+            "id": "demo", "name": "Demo", "repo_path": str(self.installed)})
+        for argv in (("--version",), ("entry", "get", "note:fixture", "--history"),
+                     ("project", "check", str(self.installed), "--id", "demo"),
+                     ("--compact-json", "entry", "read", "note:fixture")):
+            with self.subTest(argv=argv):
+                isolated = self.command(*argv, runner=AUDIT_EXEC + BOOTSTRAP)
+                plain = self.command(*argv, flags=(), runner=AUDIT_EXEC + BOOTSTRAP)
+                self.assertEqual(plain.stderr, "exec\n")
+                self.assertEqual(isolated.stderr, "")
+                self.assertEqual(isolated.stdout, plain.stdout)
+        # A write, including one that fails validation, always takes the normal path.
+        failed = self.command("entry", "put", "--json", "-", input_json={},
+                              ok=False, runner=AUDIT_EXEC + BOOTSTRAP)
+        self.assertTrue(failed.stderr.startswith("exec\n"), failed.stderr)
+        self.enable_development()
+        for argv in (("--version",), ("entry", "get", "note:fixture")):
+            self.assertEqual(self.command(*argv, runner=AUDIT_EXEC + BOOTSTRAP).stderr, "exec\n")
+        # Even with dev enabled an agent sees the installed version without binding.
+        agent = self.command("--chat", "example", "--version", runner=AUDIT_EXEC + BOOTSTRAP)
+        self.assertEqual(agent.stdout.strip(), "Richi release-test")
+        self.assertEqual(agent.stderr, "")
+
     def test_launcher_recall_skips_the_full_command_tree(self):
         self.json_command("init")
         runner = (LAUNCHER + "status = main(sys.argv[2:]); "
@@ -206,6 +235,7 @@ class RuntimeSelectionTests(unittest.TestCase):
         self.json_command("project", "upsert", "--json", "-",
                           input_json={"id": "demo", "name": "Synthetic project"})
         for args in (("search", "demo"), ("context", "--project", "demo"), ("brief", "demo"),
+                     ("rules", "show", "--agent", "codex"),
                      ("query", "count"), ("discover", "demo"), ("fetch", "--ref", "project:demo")):
             with self.subTest(command=args[0]):
                 runner = AUDIT_EXEC + BOOTSTRAP
