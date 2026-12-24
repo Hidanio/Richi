@@ -124,8 +124,8 @@ class ParallelTests(unittest.TestCase):
         homes = {name: mock.Mock(agents=[], schema=8) for name in ("direct", "chain")}
         both_started = threading.Barrier(2, timeout=5)
 
-        def open_home(work, name, source, port, readers):
-            self.assertEqual(readers, 4)
+        def open_home(work, name, source, port, read_lock):
+            homes[name].read_lock = read_lock
             return homes[name]
 
         def scenario(home):
@@ -139,8 +139,25 @@ class ParallelTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "direct"):
             matrix.run_scenarios(None, runs, jobs=2)
         self.assertIn("update failed", log.getvalue())
+        self.assertIs(homes["direct"].read_lock, homes["chain"].read_lock)
         for home in homes.values():
             home.close.assert_called_once_with()
+
+    def test_one_home_still_runs_eight_reads_together(self):
+        home = object.__new__(matrix.Home)
+        home.read_lock = threading.Lock()
+        batch = threading.Barrier(8, timeout=10)
+
+        def read(*args):
+            self.assertTrue(home.read_lock.locked())
+            batch.wait()
+            return types.SimpleNamespace(stdout="{}")
+
+        home.cli = read
+        queries = {str(i): ["project", "list"] for i in range(8)}
+        with mock.patch.object(matrix, "QUERIES", queries):
+            self.assertCountEqual(home.observe(None), queries)
+        self.assertFalse(home.read_lock.locked())
 
     def test_parallel_failures_are_all_visible_and_serial_stops_immediately(self):
         def fail(error):

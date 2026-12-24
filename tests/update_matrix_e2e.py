@@ -283,11 +283,11 @@ def check_recall_format(name, answer, stdout_chars, stemmed, has_freshness=False
 class Home:
     """One synthetic user with a release installed by its own installer."""
 
-    def __init__(self, work, name, release, port, readers):
+    def __init__(self, work, name, release, port, read_lock):
         self.name, self.root = name, work / name
         self.root.mkdir()
         # Every map command addresses this unused port range, never a real map.
-        self.port, self.readers = port, readers
+        self.port, self.read_lock = port, read_lock
         self.env = cli_environment(self.root, SHELL="/bin/zsh", RICHI_PORT=str(self.port))
         for key in [key for key in self.env if key.startswith("CLAUDE") or key in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}]:
             self.env.pop(key)
@@ -364,7 +364,9 @@ class Home:
                 check_recall_format(name, value, len(raw), release.stemmed_recall, release.freshness_recall)
             return name, knowledge(value)
 
-        with ThreadPoolExecutor(max_workers=self.readers) as pool:
+        # Exercise the same store with all eight readers. Join the batch before
+        # another home starts reading, even if one query failed.
+        with self.read_lock, ThreadPoolExecutor(max_workers=8) as pool:
             return dict(pool.map(answer, QUERIES.items()))
 
     def verify(self, release):
@@ -971,8 +973,7 @@ def scenario_ports(count):
 
 
 def run_scenarios(work, runs, jobs):
-    # Share the existing budget of eight concurrent read commands across homes.
-    readers = 8 // jobs
+    read_lock = threading.Lock()
 
     ports = scenario_ports(len(runs))
     lock = threading.Lock()
@@ -982,7 +983,7 @@ def run_scenarios(work, runs, jobs):
         with lock:
             port = next(ports)
         started = time.monotonic()
-        with closing(Home(work, name, first, port, readers)) as home:
+        with closing(Home(work, name, first, port, read_lock)) as home:
             scenario(home)
         print("Passed {} in {:.0f}s (agents: {}; store schema {})".format(
             label, time.monotonic() - started, ", ".join(home.agents), home.schema), flush=True)
