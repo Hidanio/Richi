@@ -310,7 +310,16 @@ class ToolCatalogTests(unittest.TestCase):
         self.assertLess(len(statements), 30, statements)
 
     def test_catalog_api_uses_separate_bounded_worker_and_rejects_bad_queries(self):
-        server = serve.LoopbackHTTPServer(("127.0.0.1", 0), serve.handler_for(self.db))
+        finished = threading.Semaphore(0)
+
+        class TestServer(serve.LoopbackHTTPServer):
+            def finish_request(self, request, client_address):
+                try:
+                    super().finish_request(request, client_address)
+                finally:
+                    finished.release()
+
+        server = TestServer(("127.0.0.1", 0), serve.handler_for(self.db))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -330,6 +339,9 @@ class ToolCatalogTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             response.read()
             self.assertEqual(worker.call_args.kwargs["tool_id"], "tool:tracekit")
+            # Both handlers must finish, without delaying the second request.
+            for _ in range(2):
+                self.assertTrue(finished.acquire(timeout=5))
             for query in ("tool=", "tool=x&tool=y", "include_hypotheses=2", "include_hypotheses=1&include_hypotheses=0"):
                 connection.request("GET", "/api/tools?" + query)
                 response = connection.getresponse()

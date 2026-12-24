@@ -315,6 +315,46 @@ class GitMapAPITests(unittest.TestCase):
                 self.assertEqual((status, error["code"]), (503, "busy"))
                 self.assertEqual(self.request("/api/tools")[0], 200)
 
+    def test_busy_reply_does_not_reserve_an_export_slot(self):
+        for path in ("/api/graph", "/api/tools"):
+            with self.subTest(path=path):
+                self.check_busy_reply(path)
+
+    def check_busy_reply(self, path):
+        started, release = threading.Event(), threading.Event()
+
+        def worker(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(10))
+            return 200, {"tools": []}
+
+        with patch.object(serve, "_run_graph_request", side_effect=worker), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.request, path)
+            try:
+                self.assertTrue(started.wait(5))
+                with self.hold_delivered_reply() as busy:
+                    self.assertEqual(self.request(path)[0], 503)
+                    self.assertTrue(busy.wait(5))
+                    with self.hold_delivered_reply() as done:
+                        release.set()
+                        self.assertEqual(pending.result(timeout=5)[0], 200)
+                        self.assertTrue(done.wait(5))
+                        self.assertEqual(self.request(path)[0], 200)
+            finally:
+                release.set()
+
+    def test_interrupted_exports_return_their_slots(self):
+        handler = self.server.RequestHandlerClass
+        with patch.object(serve, "_run_graph_request", return_value=(200, {})):
+            for path in ("/api/graph", "/api/tools"):
+                with self.subTest(path=path):
+                    with patch.object(handler, "send_data", side_effect=BrokenPipeError) as send:
+                        for _ in range(2):
+                            with self.assertRaises(http.client.RemoteDisconnected):
+                                self.request(path)
+                        self.assertEqual(send.call_count, 2)
+                    self.assertEqual(self.request(path)[0], 200)
+
     def test_index_snapshot_does_not_block_the_next_read(self):
         with patch.object(serve, "_run_report", side_effect=lambda *args: (200, {})), \
                 self.hold_delivered_reply() as delivered:

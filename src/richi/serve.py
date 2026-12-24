@@ -1255,11 +1255,13 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
             catalog = url.path == "/api/tools"
             request_lock, slots = (tools_lock, tools_slots) if catalog else (export_lock, graph_slots)
             busy = {"error": "Export in progress; try Refresh again", "code": "busy"}
+            # Rejections do not buffer an export or reserve a worker.
+            if not request_lock.acquire(blocking=False):
+                return self.send_data(503, busy)
             if not slots.acquire(blocking=False):
+                request_lock.release()
                 return self.send_data(503, busy)
             try:
-                if not request_lock.acquire(blocking=False):
-                    return self.send_data(503, busy)
                 try:
                     if catalog:
                         status, payload = _run_graph_request(database, flags, runtime, config_file, workspace,
