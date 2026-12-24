@@ -1167,11 +1167,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "Git navigation in progress; try again", "code": "busy"})
                 try:
                     status, payload = _run_git_request(database, options, runtime, config_file, workspace, config_required)
-                    return self.send_data(status, payload)
                 except OSError:
-                    return self.send_data(503, {"error": "Git navigation is unavailable", "code": "git_unavailable"})
+                    status, payload = 503, {"error": "Git navigation is unavailable", "code": "git_unavailable"}
                 finally:
                     git_lock.release()
+                # The client can start its next navigation before send_data returns.
+                return self.send_data(status, payload)
             if url.path == "/api/checkpoint-hooks" and not url.query:
                 return hook_settings.handle(self, agents_read_lock)
             if url.path == "/api/writing-skill" and not url.query:

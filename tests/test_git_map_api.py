@@ -147,8 +147,12 @@ class GitMapAPITests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertTrue(result["captured_dirty"])
         self.assertEqual(result["result"]["content"], "saved dirty experiment\n")
-        self.assertEqual(self.api("check", worktree="1")[1]["result"]["status"], "changed")
-        self.assertIn("+later experiment", self.api("diff", worktree="1")[1]["result"]["patch"])
+        status, checked, _ = self.api("check", worktree="1")
+        self.assertEqual(status, 200, checked)
+        self.assertEqual(checked["result"]["status"], "changed")
+        status, diff, _ = self.api("diff", worktree="1")
+        self.assertEqual(status, 200, diff)
+        self.assertIn("+later experiment", diff["result"]["patch"])
         (git_sources._artifacts(self.db) / source["git"]["snapshot"]).unlink()
         self.assertEqual(self.api()[0], 503)
         self.assertEqual(self.api("check")[1]["result"]["status"], "unavailable")
@@ -256,6 +260,29 @@ class GitMapAPITests(unittest.TestCase):
         self.assertEqual(status, 503)
         self.assertIn("Synthetic spawn failure", payload["error"])
         self.assertEqual(self.request("/api/graph")[0], 200)
+
+    def test_next_navigation_can_start_as_soon_as_the_client_has_the_reply(self):
+        handler = self.server.RequestHandlerClass
+        send = handler.send_data
+        delivered, finish = threading.Event(), threading.Event()
+
+        def hold_first_reply(request, *args, **kwargs):
+            send(request, *args, **kwargs)
+            if not delivered.is_set():
+                delivered.set()
+                finish.wait(10)
+
+        # The client can read Content-Length bytes before the handler returns.
+        with patch.object(handler, "send_data", hold_first_reply):
+            try:
+                status, shown, _ = self.api()
+                self.assertEqual(status, 200, shown)
+                self.assertTrue(delivered.wait(5))
+                status, checked, _ = self.api("check", worktree="1")
+                self.assertEqual(status, 200, checked)
+                self.assertEqual(checked["result"]["status"], "unchanged")
+            finally:
+                finish.set()
 
     def test_concurrent_navigation_replies_busy_without_blocking_health(self):
         started, release = threading.Event(), threading.Event()
