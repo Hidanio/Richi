@@ -143,9 +143,11 @@ python3 -m venv "$CARDS_VENV"
 `-p test_card_maintenance.py` у unittest discover. Тестовые subprocess используют
 существующий `cli_environment`: временные home/registry/store, без ambient chat
 IDs. Пользовательский runtime и dev config не переключаются. Для каждого PR
-[CI](../.github/workflows/tests.yml) запускает тесты на Linux (Python 3.9, 3.12
-и 3.15) и macOS (3.15). В `main` и при ручном запуске добавляются Linux 3.14
-и macOS 3.9.
+[CI](../.github/workflows/tests.yml) запускает полный набор тестов на Linux
+с Python 3.9, 3.12 и 3.15. В `main` и при ручном запуске добавляются Linux
+с Python 3.14 и Intel macOS с Python 3.9 и 3.15. Отдельная
+[проверка на Apple Silicon](../.github/workflows/macos-latest.yml) запускает
+весь набор на Python 3.15 раз в неделю и по запросу.
 
 Workflow создаёт детей с create-only CAS, проверяет их, затем рёбра и поиск;
 родитель сокращается последним с исходным `expected_updated_at`. Тесты

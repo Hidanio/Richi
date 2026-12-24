@@ -21,10 +21,14 @@ a draft, which is invisible to the updater; inspect or remove that draft before
 retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
 
-Pull requests run the full suite on Linux 3.9, 3.12 and 3.15 and on
-`macos-latest` with 3.15. They test every upgrade path on Linux 3.9 and
-Intel macOS 3.15. Pushes to `main` and manual test runs add the suite on
-Linux 3.14 and Intel macOS 3.9, plus upgrades on Linux 3.15 and Intel macOS 3.9.
+Pull requests run the full suite on Linux with Python 3.9, 3.12 and 3.15.
+They test every upgrade path on Linux 3.9 and Intel macOS 3.15. The Mac job
+also tests the launcher, installer, scheduler, map and agent setup.
+Pushes to `main` and manual runs of Tests add the full suite on Linux 3.14
+and Intel macOS 3.9 and 3.15, plus upgrades on Linux 3.15 and Intel macOS 3.9.
+The separate [macOS latest workflow](../.github/workflows/macos-latest.yml)
+runs the full suite on `macos-latest` with Python 3.15 weekly and on demand.
+Runner shortages there cannot block a pull request or a release.
 
 The newest selected source also runs the candidate's updater a second time
 with the same wheel and a pinned standalone Python archive. This checks both
