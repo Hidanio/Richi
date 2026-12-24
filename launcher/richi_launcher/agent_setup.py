@@ -1164,6 +1164,9 @@ def setup_parser():
     parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
                         help="Use remind for hints (new connections), once for up to one extra review, "
                              "or off to disable. Omit to keep the current mode.")
+    parser.add_argument("--mcp", choices=("core", "all", "off"),
+                        help="Register richi mcp in this agent's user MCP config: core (compact toolset), "
+                             "all (every command as a tool), or off (default for new connections; omit to keep current).")
     parser.add_argument("--replace-skill", action="store_true", help="Back up an existing skill outside skill discovery before replacing its directory or link")
     parser.add_argument("--no-path", action="store_true", help="Do not add PATH instructions to shell profiles on first setup")
     return document(parser, "Connect this installation to an AI agent.", """
@@ -1173,39 +1176,68 @@ def setup_parser():
         An interactive terminal asks for confirmation unless you pass --yes.
         Setup applies across workspaces. Omit workspace and storage options.
         Name the client with --agent. The default is Codex. New connections
-        use remind. Repeating setup keeps the current mode, including off.
-        Older connections without hooks stay off. Check the installed mode
-        with --status. Review the permission instructions in next_step and
-        open a new chat. In Codex, review and approve commands in /hooks.
-        Custom clients can send their own events with richi checkpoint hook.""",
+        use remind for checkpoint hooks and off for MCP server registration;
+        pass --mcp core or --mcp all to register richi mcp in the client's user
+        MCP config, or --mcp off to remove a managed registration. Repeating setup
+        keeps the current modes, including off. Older connections without hooks or
+        MCP receipts stay off. Check the installed state with --status. Review the
+        permission instructions in next_step and open a new chat. In Codex, review
+        and approve commands in /hooks. Custom clients can send their own events
+        with richi checkpoint hook or start richi mcp directly.""",
                     examples=(("Preview reminders for Claude Code",
                                "richi setup --agent claude --checkpoint-hooks remind --dry-run"),
+                              ("Preview registering the core MCP server for Cursor",
+                               "richi setup --agent cursor --mcp core --dry-run"),
                               ("Check Cursor's current mode", "richi setup --agent cursor --status"),
                               ("Preview a final review for Antigravity",
                                "richi setup --agent antigravity --checkpoint-hooks once --dry-run"),
                               ("Preview disabling Codex checkpoint hooks",
                                "richi setup --agent codex --checkpoint-hooks off --dry-run"),
                               ("Connect Cursor or refresh its current setup", "richi setup --agent cursor")),
-                    see=("agents", "start"), guide="docs/SETUP.md")
+                    see=("agents", "mcp", "start"), guide="docs/SETUP.md")
 
 
 def _setup_plan(ctx, args):
-    from . import checkpoint_setup
+    from . import checkpoint_setup, mcp_setup
     current = _load(ctx, args.agent)
     if args.status:
-        return checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
-                                     requested=args.checkpoint_hooks, status=True)
+        if args.mcp and not args.checkpoint_hooks:
+            return mcp_setup.plan(ctx, args.agent, current, [], files=files, requested=args.mcp, status=True)
+        if args.checkpoint_hooks and not args.mcp:
+            return checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
+                                         requested=args.checkpoint_hooks, status=True)
+        hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, [], files=files,
+                                           requested=args.checkpoint_hooks, status=True)
+        mcp_res, ops = mcp_setup.plan(ctx, args.agent, current, ops, files=files,
+                                      requested=args.mcp, status=True)
+        changes = [op["path"] for op in ops if op["before"] != op["after"]]
+        status_val = "not_configured" if not current else ("repair_required" if changes else "configured")
+        return dict(hooks, **{k: v for k, v in mcp_res.items() if k not in ("status", "changes")},
+                    changes=changes, status=status_val), ops
     try:
         record, ops = plan(ctx, replace_skill=args.replace_skill, no_path=args.no_path, agent=args.agent)
     except ConfigError as exc:
         # Keep removal available when ordinary setup cannot repair a user edit.
-        if not current or args.checkpoint_hooks != "off" or args.replace_skill:
+        disabling_hooks = args.checkpoint_hooks == "off"
+        disabling_mcp = args.mcp == "off"
+        if (not current or args.replace_skill or not (disabling_hooks or disabling_mcp)
+                or args.checkpoint_hooks not in (None, "off") or args.mcp not in (None, "off")):
             raise
-        hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, [], files=files, requested="off")
-        return dict(hooks, agent_setup_problem=str(exc)), ops
+        ops, out = [], {}
+        if disabling_hooks:
+            hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, ops, files=files, requested="off")
+            out.update(hooks)
+        if disabling_mcp:
+            mcp_res, ops = mcp_setup.plan(ctx, args.agent, current, ops, files=files, requested="off")
+            out.update(mcp_res)
+        out["changes"] = [op["path"] for op in ops if op["before"] != op["after"]]
+        return dict(out, agent_setup_problem=str(exc)), ops
     hooks, ops = checkpoint_setup.plan(ctx, args.agent, current, ops, files=files, requested=args.checkpoint_hooks)
+    mcp_res, ops = mcp_setup.plan(ctx, args.agent, current, ops, files=files,
+                                  requested=args.mcp, command=record["command"])
     changed = [op["path"] for op in ops if op["before"] != op["after"]]
-    result = {**hooks, "status": "planned", "agent": args.agent, "scope": "user",
+    result = {**hooks, **{k: v for k, v in mcp_res.items() if k not in ("status", "changes", "backups")},
+              "status": "planned", "agent": args.agent, "scope": "user",
               "changes": changed, "skill": record["skill"], "skill_link": _link_target(record),
               "skill_mode": _mode(record),
               "instructions": record["instructions"],
@@ -1213,6 +1245,8 @@ def _setup_plan(ctx, args):
               "skill_backups": [op["backup"] for op in ops if "backup" in op],
               "next_step": "Open a new " + agent_adapters.get(args.agent).LABEL + " chat and choose its workspace. Open a new terminal for PATH changes.",
               "path_configured": bool(record["profiles"])}
+    if mcp_res.get("mcp") in ("core", "all"):
+        result["next_step"] += " Reload MCP servers if the client is already running."
     if hooks.get("checkpoint_hooks") in ("remind", "once"):
         result["next_step"] = checkpoint_setup.permission_hint(args.agent) + " " + result["next_step"]
     return result, ops
@@ -1224,15 +1258,21 @@ def _status(ctx, agent, record, pending):
     if record is None:
         return {"status": "not_configured"}
     # Replanning also detects shadowed/edited instructions and broken links.
-    from . import checkpoint_setup
+    from . import checkpoint_setup, mcp_setup
     _, operations = plan(ctx, agent=agent, inspect_only=True)
     hooks, operations = checkpoint_setup.plan(ctx, agent, record, operations, files=files, status=True)
+    mcp_res, operations = mcp_setup.plan(ctx, agent, record, operations, files=files,
+                                         status=True, command=record.get("command"))
     drift = [op["path"] for op in operations if op["before"] != op["after"]]
     result = dict(record, status="repair_required" if drift else "configured", changes=drift,
                   pending_recovery=False, skill_mode=_mode(record),
                   skill_link=_link_target(record))
     if hooks:
         result["checkpoint_hooks"] = hooks["checkpoint_hooks"]
+    if mcp_res:
+        result["mcp"] = mcp_res["mcp"]
+        if "mcp_settings" in mcp_res:
+            result["mcp_settings"] = mcp_res["mcp_settings"]
     if record.get("dev_source"):
         try:
             dev_skill(record["dev_source"], Path(record["skill"]).name)
@@ -1243,7 +1283,7 @@ def _status(ctx, agent, record, pending):
 
 def _inspect(ctx, args):
     pending = (Path(ctx["root"]) / files.JOURNAL).exists()
-    if pending or (args.status and not args.checkpoint_hooks):
+    if pending or (args.status and not args.checkpoint_hooks and not args.mcp):
         return _status(ctx, args.agent, _load(ctx, args.agent), pending)
     return _setup_plan(ctx, args)[0]
 
@@ -1405,8 +1445,8 @@ def command(argv, *, from_menu=False):
     with installation._locked(ctx), installation._locked(ctx, state=True):
         files.recover(ctx)
         result, ops = _setup_plan(ctx, args)
-        if confirmed is not None and (confirmed.get("checkpoint_hooks"), confirmed["changes"]) != (
-                result.get("checkpoint_hooks"), result["changes"]):
+        if confirmed is not None and (confirmed.get("checkpoint_hooks"), confirmed.get("mcp"), confirmed["changes"]) != (
+                result.get("checkpoint_hooks"), result.get("mcp"), result["changes"]):
             raise ConfigError("Setup plan changed during confirmation; inspect it again")
         if result["changes"]:
             transaction = files.begin(ctx, ops)
@@ -1439,6 +1479,8 @@ def _agents(ctx):
             item["status"] = state["status"]
             if "checkpoint_hooks" in state:
                 item["checkpoint_hooks"] = state["checkpoint_hooks"]
+            if state.get("mcp") not in (None, "off"):
+                item["mcp"] = state["mcp"]
         except ConfigError as exc:
             item.update(status="conflict", error=str(exc))
         items.append(item)
@@ -1465,8 +1507,10 @@ def agents_command(argv):
             with open("/dev/tty", "r+") as terminal:
                 for index, item in enumerate(items, 1):
                     mode = item.get("checkpoint_hooks")
+                    mcp_mode = item.get("mcp")
                     terminal.write(str(index) + ". " + item["agent"] + ": " + item["status"] +
                                    (" [checkpoints: " + mode + "]" if mode else "") +
+                                   (" [mcp: " + mcp_mode + "]" if mcp_mode else "") +
                                    (" (found)" if item["detected"] else " (not detected)") + "\n")
                 terminal.write(str(len(items) + 1) + ". Check for new agents\n0. Cancel\nChoose: ")
                 terminal.flush()

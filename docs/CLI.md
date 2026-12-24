@@ -11,10 +11,12 @@ client explicitly with `--agent claude`, `--agent codex`, `--agent cursor` or
 Setup applies across workspaces and can run before you select one.
 
 New connections use [checkpoint reminders](SETUP.md#checkpoint-hooks) in
-`remind` mode. Use `--checkpoint-hooks once` to allow a final review that may
-cost another model call, or `--checkpoint-hooks off` to skip or remove the
-checkpoint hooks. Omitting the option preserves the current mode.
-Check permissions in the selected client and start a new chat after changes.
+`remind` mode and keep [MCP server registration](SETUP.md#mcp-server) `off`
+unless you pass `--mcp core` or `--mcp all`. Use `--checkpoint-hooks once` to
+allow a final review that may cost another model call, or `--checkpoint-hooks off`
+to skip or remove the checkpoint hooks. Omitting either option preserves its
+current mode. Check permissions in the selected client and start a new chat
+after changes.
 
 [Check whether a previous decision still applies](CHECKPOINT_HOOKS.md#check).
 
@@ -95,7 +97,7 @@ Agents can add global `--compact-json` before the subcommand:
 `richi --compact-json recall 'local cache'`. Successful stdout JSON omits
 indentation; the default format is preserved. `--max-chars` uses the selected
 format, so more data may fit a tight budget. Errors, help, `--output` files and
-the map are unchanged; combining the flag with `map` is rejected. See the
+the map are unchanged; combining the flag with `map` or `mcp` is rejected. See the
 contract and measurements in [COMPACT_OUTPUT.md](COMPACT_OUTPUT.md).
 
 Select the mode in the current workspace's settings:

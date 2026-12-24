@@ -77,7 +77,7 @@ def handoff_grace():
     return min(max(value, 0.0), 3600.0) if value == value else float(HANDOFF_GRACE)
 
 
-def handoff_problem(schema=None):
+def handoff_problem(schema=None, *, require_mcp=False):
     """Why a map must stay on its version instead of following the current one, or None.
 
     Unlike the per-second check, this validates the state as the stable entry
@@ -104,6 +104,8 @@ def handoff_problem(schema=None):
         site = Path(record["site"])
         if not (site / "richi_launcher" / "cli.py").is_file() or not (site / "richi" / "memory.py").is_file():
             return "release {} is incomplete; repair the installation".format(record.get("version"))
+        if require_mcp and not (site / "richi" / "mcp_server.py").is_file():
+            return "release {} does not include the MCP server".format(record.get("version"))
         if schema is not None and schema not in bootstrap.generation_schemas(record):
             return "release {} cannot read database schema {}".format(record.get("version"), schema)
     except (bootstrap.InstallationError, OSError, KeyError, ValueError, TypeError) as exc:

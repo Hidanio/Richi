@@ -431,6 +431,9 @@ def build_parser(parser_class, *, limit, positive_int, scan_depth, bounded, chec
     map_cmd.add_argument("--port", help="Loopback HTTP port (default: from configuration, usually 8765)")
     map_cmd.add_argument("--no-open", action="store_true", help="Launch or restart without opening a browser")
     map_cmd.add_argument("--open", action="store_true", help="Open the browser (serve and restart)")
+    mcp_cmd = commands.add_parser("mcp", help="Serve the knowledge tools to an MCP client over standard input and output")
+    mcp_cmd.add_argument("--tools", choices=("core", "all"), default="core",
+                         help="Tools to list: the everyday ones with generic tools for the rest, or one per command (default: %(default)s)")
     commands.add_parser("init", help="Create the selected workspace's knowledge store (safe to repeat)")
     for name, action, summary, write in (
             ("project", "upsert", "Register, list and check projects in the workspace", "Create or replace projects from JSON"),

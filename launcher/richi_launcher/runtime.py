@@ -155,6 +155,9 @@ try:
     elif action == "serve":
         from richi.serve import main
         result = main(arguments)
+    elif action == "mcp":
+        from richi.mcp_server import run_cli
+        result = run_cli(arguments)
     else:
         from richi.memory import main
         result = main(arguments)
@@ -170,7 +173,7 @@ sys.exit(result or 0)
 
 
 def runtime_command(runtime, argv, action="cli"):
-    if action not in {"cli", "serve", "git_worker", "preflight", "status_worker"}:
+    if action not in {"cli", "serve", "mcp", "git_worker", "preflight", "status_worker"}:
         raise ValueError("Unknown runtime action")
     command = [sys.executable, "-I", "-B"]
     if runtime.mode == "dev":
