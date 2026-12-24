@@ -7,15 +7,20 @@ If Richi is installed, open `richi agents` in a terminal or go straight to
 [checkpoint settings](#checkpoint-hooks). For a first installation, expand
 your client’s row.
 
-On a new installation, the commands below schedule checks every six hours
+**Installers 1.5.1 and 1.5.2** accept the following command. Replace `claude` with `codex`, `cursor` or `antigravity` for another client.
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+```
+
+**From 1.6.0**, on a new installation, the commands below schedule checks every six hours
 and install compatible stable releases automatically. For manual updates,
 replace `--auto-update` with `--no-auto-update`. Omit `--yes` to review the
 plan before confirming it in a terminal.
 
 To check which agents and options the published installer supports, replace
 `--agent ID --yes --auto-update` with `--help` in your client’s command.
-**Installers 1.5.1 and 1.5.2** accept neither update flag. Omit the flag with either
-version. After installation, you can enable automatic updates with
+On 1.5.1 and 1.5.2, you can enable automatic updates after installation with
 `richi update auto enable --interval 6h --install`.
 
 <details>

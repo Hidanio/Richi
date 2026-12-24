@@ -12,12 +12,19 @@ To prepare a release, update both `[project].version` in `pyproject.toml` and
 the matching `vX.Y.Z` tag. Pushing a tag starts `.github/workflows/release.yml`.
 The workflow builds one wheel and tests that artifact on Python 3.9, 3.12,
 3.14 and 3.15 on Linux and Python 3.9 and 3.15 on macOS, including the public
-recall evaluation.
+recall evaluation. It also checks the CLI docs and runs the official MCP
+client on Python 3.12. On `v*` tags only the ranking comparison runs separately.
+
 Only after every matrix job passes does it create a GitHub draft with the
 wheel, manifest and installer attached, then publish it. A failed upload leaves
 a draft, which is invisible to the updater; inspect or remove that draft before
 retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
+
+Pull requests run the full suite on Linux 3.9, 3.12 and 3.15 and on
+`macos-latest` with 3.15. They test every upgrade path on Linux 3.9 and
+Intel macOS 3.15. Pushes to `main` and manual test runs add the suite on
+Linux 3.14 and Intel macOS 3.9, plus upgrades on Linux 3.15 and Intel macOS 3.9.
 
 The newest selected source also runs the candidate's updater a second time
 with the same wheel and a pinned standalone Python archive. This checks both

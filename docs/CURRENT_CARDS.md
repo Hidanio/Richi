@@ -147,8 +147,9 @@ python3 -m venv "$CARDS_VENV"
 For focused runs, pass `-p test_punisher.py` or `-p test_card_maintenance.py`
 to unittest discover. Test subprocesses use existing `cli_environment`:
 temporary home/registry/store and no ambient chat IDs. User runtime and dev
-config are not switched. The [CI](../.github/workflows/tests.yml) matrix covers
-Linux (Python 3.9, 3.12, 3.14 and 3.15) and macOS (Python 3.9 and 3.15).
+config are not switched. [CI](../.github/workflows/tests.yml) runs the suite on Linux
+(Python 3.9, 3.12 and 3.15) and macOS (3.15) for every pull request.
+On `main` and manual runs it also covers Linux 3.14 and macOS 3.9.
 
 The workflow creates children with create-only CAS and verifies them, then edges
 and search; the parent is shortened last with the original `expected_updated_at`.

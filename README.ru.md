@@ -21,11 +21,19 @@
 >
 > Richi отделяет **сменные LLM** и **исполнение задач** от вашей **накопленной инженерной компетенции**: инженерные решения, структурированные `decision_card` на задачах, отвергнутые тупики, побайтовые якоря в Git (SHA-256), изолированные правила `#rules`, неизменяемые артефакты `/#storage` и проверяемые DAG-сценарии — в одной локальной базе SQLite (`Python 3.9+` stdlib, без облака) для **Claude Code**, **Codex**, **Cursor** и **Antigravity**. Создан для *mind engineering* — осознанного проектирования с ИИ, а не вайбкодинга.
 
+Установщики **1.5.1 и 1.5.2**
+
+```sh
+curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes
+```
+
+Начиная с **1.6.0**, для установки с автообновлением
+
 ```sh
 curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/Hidanio/Richi/releases/latest/download/install.sh | sh -s -- --agent claude --yes --auto-update
 ```
 
-При первой установке эта команда включает проверку каждые шесть часов и автоматическую установку совместимых стабильных релизов. Для ручных обновлений замените `--auto-update` на `--no-auto-update`. **Установщики 1.5.1 и 1.5.2** не поддерживают ни один из этих флагов. В этих версиях опустите флаг и при желании включите автообновление после установки командой `richi update auto enable --interval 6h --install`.
+При первой установке эта команда включает проверку каждые шесть часов и автоматическую установку совместимых стабильных релизов. Для ручных обновлений замените `--auto-update` на `--no-auto-update`. В версиях 1.5.1 и 1.5.2 включите автообновление после установки командой `richi update auto enable --interval 6h --install`.
 
 *Замените `claude` на `codex`, `cursor` или `antigravity` (дополнительных агентов можно подключить в любой момент через `richi agents` или повторным запуском с другим `--agent`). Нужна ручная установка через `pip`? См. [docs/INSTALLATION.ru.md](docs/INSTALLATION.ru.md). Далее: `richi init`, `richi project scan ~/code --apply` и `richi map`.*
 

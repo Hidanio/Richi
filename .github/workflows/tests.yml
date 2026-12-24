@@ -77,25 +77,34 @@ jobs:
           retention-days: 90
 
   tests:
+    # Stable tags run the same checks on the release wheel instead.
+    if: "!startsWith(github.ref, 'refs/tags/v')"
+    name: tests (${{ matrix.os }}, ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
-        # Linux samples the supported Python range; macOS runs the floor and
-        # ceiling on the hosted Intel pool to stay within macOS concurrency limits
-        # and avoid arm64 runner-acquisition timeouts.
+        event: ['${{ github.event_name }}']
         os: [ubuntu-latest, macos-15-intel]
         python: ['3.9', '3.12', '3.14', '3.15']
-        # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest.
         exclude:
+          # setup-python has no 3.9 for ubuntu-latest.
           - os: ubuntu-latest
             python: '3.9'
           - os: macos-15-intel
             python: '3.12'
           - os: macos-15-intel
             python: '3.14'
+          - os: macos-15-intel
+            python: '3.15'
+          - event: pull_request
+            os: macos-15-intel
+          - event: pull_request
+            python: '3.14'
         include:
           - os: ubuntu-24.04
             python: '3.9'
+          - os: macos-latest
+            python: '3.15'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -116,17 +125,22 @@ jobs:
       - run: python evals/evaluate_recall.py
 
   legacy-update:
-    # Installed updaters are frozen; every published release must update to this
-    # branch in place, directly and through each intermediate release. The oldest
-    # and newest supported Python run on Linux and macOS.
+    # Keep every source release and the full upgrade chain on both platforms.
+    # PRs exercise the Python floor on Linux and the ceiling on Intel macOS.
+    if: "!startsWith(github.ref, 'refs/tags/v')"
+    name: legacy-update (${{ matrix.os }}, ${{ matrix.python }})
     strategy:
       fail-fast: false
       matrix:
+        event: ['${{ github.event_name }}']
         os: [ubuntu-latest, macos-15-intel]
         python: ['3.9', '3.15']
-        # setup-python has no Python 3.9 for the Ubuntu 26.04 image behind ubuntu-latest.
         exclude:
           - os: ubuntu-latest
+            python: '3.9'
+          - event: pull_request
+            os: ubuntu-latest
+          - event: pull_request
             python: '3.9'
         include:
           - os: ubuntu-24.04

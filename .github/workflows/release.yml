@@ -98,7 +98,13 @@ jobs:
           shutil.copyfile(Path(richi_bootstrap.__file__), Path('launcher/richi_bootstrap.py'))
           PY
       - run: python -m pip install -r tests/requirements.txt
+      - name: Install official MCP SDK for reference client tests
+        if: matrix.python == '3.12'
+        run: python -m pip install 'mcp>=2.4,<3'
       - run: python -m unittest discover -s tests -v
+        env:
+          RICHI_REQUIRE_MCP_SDK: ${{ matrix.python == '3.12' && '1' || '' }}
+      - run: python scripts/check_cli_docs.py
       - run: python evals/evaluate_recall.py
       - run: python -I -m richi --version
       - name: Test the exact installer artifact offline
