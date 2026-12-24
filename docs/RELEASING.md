@@ -30,6 +30,11 @@ The separate [macOS latest workflow](../.github/workflows/macos-latest.yml)
 runs the full suite on `macos-latest` with Python 3.15 weekly and on demand.
 Runner shortages there cannot block a pull request or a release.
 
+CI passes `--jobs 4` to `tests/update_matrix_e2e.py` to build tags and
+run independent test installations in parallel. Each installation keeps its
+own port range. The chain still visits each release in order. Omit the option
+to reproduce the same scenarios sequentially.
+
 The newest selected source also runs the candidate's updater a second time
 with the same wheel and a pinned standalone Python archive. This checks both
 release environments and the original launcher, then checks another scheduled

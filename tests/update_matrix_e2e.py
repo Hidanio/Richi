@@ -25,7 +25,9 @@ cannot hand maps off, so the candidate must: its maps follow by themselves, and 
 person's next terminal command replaces older ones, while commands of agents and
 scripts leave them alone.
 
-Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--list]
+Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--jobs N] [--list]
+--jobs runs up to four independent builds or homes at once (default one).
+All transitions inside each home stay sequential, including the full chain.
 DIST holds the candidate's wheel and its richi-release.json; install that wheel in
 the running Python first. The newest selected source also runs a second automatic
 update with the pinned Python archive (downloaded once or supplied locally by
@@ -33,7 +35,7 @@ update with the pinned Python archive (downloaded once or supplied locally by
 package; building a tag fetches its build backend.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from functools import partial
 import io
@@ -52,7 +54,8 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
 from cli_environment import cli_environment, synthetic_port  # noqa: E402
 import test_update_e2e  # noqa: E402
 from richi_launcher import managed_runtime, maps  # noqa: E402
@@ -275,11 +278,11 @@ def check_recall_format(name, answer, stdout_chars, stemmed, has_freshness=False
 class Home:
     """One synthetic user with a release installed by its own installer."""
 
-    def __init__(self, work, name, release):
+    def __init__(self, work, name, release, port, readers):
         self.name, self.root = name, work / name
         self.root.mkdir()
         # Every map command addresses this unused port range, never a real map.
-        self.port = int(synthetic_port())
+        self.port, self.readers = port, readers
         self.env = cli_environment(self.root, SHELL="/bin/zsh", RICHI_PORT=str(self.port))
         for key in [key for key in self.env if key.startswith("CLAUDE") or key in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}]:
             self.env.pop(key)
@@ -356,7 +359,7 @@ class Home:
                 check_recall_format(name, value, len(raw), release.stemmed_recall, release.freshness_recall)
             return name, knowledge(value)
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=self.readers) as pool:
             return dict(pool.map(answer, QUERIES.items()))
 
     def verify(self, release):
@@ -895,11 +898,61 @@ def chain(sources, candidate, home):
     home.stop_map()
 
 
+def build_sources(work, selected, jobs):
+    def timed_build(tag):
+        started = time.monotonic()
+        source = build(tag, work)
+        return source, time.monotonic() - started
+
+    sources = {}
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for source, seconds in pool.map(timed_build, selected):
+            sources[source.tag] = source
+            print("Built {} in {:.0f}s".format(source.tag, seconds), flush=True)
+    return sources
+
+
+def scenario_ports(count):
+    """Keep handoff scans disjoint even before the maps start listening."""
+    reserved = set()
+    for _ in range(count):
+        for attempt in range(100):
+            port = int(synthetic_port())
+            span = range(port, port + maps.PORT_RANGE)
+            if reserved.isdisjoint(span):
+                reserved.update(span)
+                yield port
+                break
+        else:
+            raise RuntimeError("Could not find non-overlapping map port ranges")
+
+
+def run_scenarios(work, runs, jobs):
+    # Share the existing budget of eight concurrent read commands across homes.
+    readers = 8 // jobs
+
+    def execute(case, port):
+        label, name, first, scenario = case
+        started = time.monotonic()
+        with closing(Home(work, name, first, port, readers)) as home:
+            scenario(home)
+        return "Passed {} in {:.0f}s (agents: {}; store schema {})".format(
+            label, time.monotonic() - started, ", ".join(home.agents), home.schema)
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(execute, case, port)
+                   for case, port in zip(runs, scenario_ports(len(runs)))]
+        for future in as_completed(futures):
+            print(future.result(), flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dist", type=Path, help="Directory with the candidate's wheel and richi-release.json")
     parser.add_argument("--from", dest="only", action="append", metavar="TAG",
                         help="Run only this source release (repeatable); skips the chained path")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1,
+                        help="Concurrent tag builds or independent test homes (default 1)")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
     parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
     parser.add_argument("--require-runtime", action="store_true",
@@ -921,11 +974,7 @@ def main(argv=None):
             parser.error("Not a source for {}: {} (sources: {})".format(candidate.version, " ".join(unknown), " ".join(tags)))
         (work / "offline.py").write_text(matrix_runner())
         selected = [tag for tag in tags if not args.only or tag in args.only]
-        sources = {}
-        for tag in selected:
-            started = time.monotonic()
-            sources[tag] = build(tag, work)
-            print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
+        sources = build_sources(work, selected, args.jobs)
         runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
                 for tag in selected]
         if args.verify_other_runtimes:
@@ -951,15 +1000,10 @@ def main(argv=None):
         if not args.only and len(tags) > 1:
             runs.append(("chain " + " -> ".join(tags + ["v" + candidate.version]), "chain", sources[tags[0]],
                          partial(chain, [sources[tag] for tag in tags], candidate)))
-        for label, name, first, scenario in runs:
-            started = time.monotonic()
-            home = Home(work, name, first)
-            try:
-                scenario(home)
-            finally:
-                home.close()
-            print("Passed {} in {:.0f}s (agents: {}; store schema {})".format(
-                label, time.monotonic() - started, ", ".join(home.agents), home.schema), flush=True)
+        if args.jobs > 1:
+            # Start the longest paths early. Keep source order within each group.
+            runs.sort(key=lambda case: case[1] not in ("chain", "auto-" + latest))
+        run_scenarios(work, runs, args.jobs)
     print("Update matrix passed for Richi {} from {}".format(candidate.version, ", ".join(selected)))
     return 0
 

@@ -45,6 +45,18 @@ def _bindable(port):
             return False
 
 
+_PORT_BAND = None
+
+
+def partition_ports(slot, jobs):
+    """Give each test process a disjoint range for map startup and handoff."""
+    global _PORT_BAND
+    width = (min(_ephemeral_start(), 32768) - 20000) // jobs
+    if not 0 <= slot < jobs or width < maps.PORT_RANGE:
+        raise ValueError("Invalid port partition")
+    _PORT_BAND = (20000 + slot * width, 20000 + (slot + 1) * width)
+
+
 def free_port(span=maps.PORT_RANGE):
     """An unused loopback port followed by span - 1 unused ones, below the ephemeral range.
 
@@ -53,13 +65,15 @@ def free_port(span=maps.PORT_RANGE):
     free port there can be given that very port and connect to itself; a map
     starting on it meanwhile cannot listen.
     """
-    ceiling = min(_ephemeral_start(), 32768) - span
+    floor, end = _PORT_BAND or (20000, min(_ephemeral_start(), 32768))
     for _attempt in range(200):
-        if ceiling <= 20000:
+        if end - floor < span:
             break
-        first = random.randrange(20000, ceiling)
+        first = random.randrange(floor, end - span + 1)
         if all(_bindable(port) for port in range(first, first + span)):
             return first
+    if _PORT_BAND:
+        raise RuntimeError("No free ports in this test worker's range")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         return reservation.getsockname()[1]

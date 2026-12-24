@@ -111,7 +111,7 @@ jobs:
       - name: Install official MCP SDK for reference client tests
         if: matrix.python == '3.12'
         run: python -m pip install 'mcp>=2.4,<3'
-      - run: python -m unittest discover -s tests -v
+      - run: python tests/run_parallel.py --jobs 4
         env:
           RICHI_REQUIRE_MCP_SDK: ${{ matrix.python == '3.12' && '1' || '' }}
       - name: Every CLI command is documented
@@ -177,9 +177,8 @@ jobs:
         if: github.event_name == 'pull_request' && runner.os == 'macOS'
         run: |
           python -m pip install -r tests/requirements.txt
-          cd tests
-          python -m unittest -v \
+          python tests/run_parallel.py --jobs 4 \
             test_installer test_installer_e2e test_seed_switch test_managed_runtime \
             test_update_installation test_auto_update test_update_scheduler test_update_processes \
             test_runtime_selection test_checkpoint_setup test_mcp_setup test_launcher test_map_control
-      - run: python tests/update_matrix_e2e.py dist --require-runtime
+      - run: python tests/update_matrix_e2e.py dist --jobs 4 --require-runtime

@@ -28,6 +28,12 @@ python -m unittest discover -s tests -v
 python evals/evaluate_recall.py
 ```
 
+CI runs `python tests/run_parallel.py --jobs 4` from the repository root.
+It keeps each module in one process, checks the executed test IDs against
+unittest discovery, and prints the slowest modules. To time a smaller set,
+append module names such as `test_cli_help test_map_control`. The serial
+command above remains useful for reproducing failures.
+
 `scripts/check_cli_docs.py` reads the real parsers, so a new command, subcommand
 or option is checked without registering it. CI fails until the command has:
 
