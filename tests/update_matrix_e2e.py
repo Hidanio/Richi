@@ -61,7 +61,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
-from cli_environment import cli_environment, synthetic_port  # noqa: E402
+from cli_environment import cli_environment, free_port  # noqa: E402
 import test_update_e2e  # noqa: E402
 from richi_launcher import managed_runtime, maps  # noqa: E402
 
@@ -706,7 +706,7 @@ def fresh_runtime(work, candidate, archive):
     """Run the actual online installer against the pinned archive and candidate feed."""
     root = work / "fresh"
     root.mkdir()
-    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(synthetic_port()))
+    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(free_port(allow_ephemeral=False)))
     installer = candidate.installer
     if not installer.exists():
         installer = root / "richi-installer.pyz"
@@ -960,7 +960,7 @@ def scenario_ports(count):
     reserved = set()
     for _ in range(count):
         for attempt in range(100):
-            port = int(synthetic_port())
+            port = free_port(allow_ephemeral=False)
             span = range(port, port + maps.PORT_RANGE)
             if reserved.isdisjoint(span):
                 reserved.update(span)

@@ -22,8 +22,15 @@ def cases(suite):
 
 def plan(modules):
     loader = unittest.TestLoader()
-    suite = (loader.loadTestsFromNames(modules) if modules
-             else loader.discover(str(Path(__file__).resolve().parent)))
+    if modules:
+        suite = unittest.TestSuite()
+        for name in modules:
+            selected = loader.loadTestsFromName(name)
+            if not selected.countTestCases() and not loader.errors:
+                raise ValueError(f"No tests discovered in {name}")
+            suite.addTest(selected)
+    else:
+        suite = loader.discover(str(Path(__file__).resolve().parent))
     if loader.errors:
         raise RuntimeError("\n".join(loader.errors))
     groups = {}

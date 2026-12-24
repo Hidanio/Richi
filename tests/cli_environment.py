@@ -49,10 +49,13 @@ _PORT_BAND = None
 
 
 def _port_range():
-    # Move the usual 20000..32767 band down on machines that allocate
-    # ephemeral ports earlier. Leave the default map port (8765) outside.
+    # Prefer the wider unprivileged interval on either side of the default
+    # map's scan. Keep the usual 20000..32767 band on standard hosts.
     end = min(_ephemeral_start(), 32768)
-    return max(10000, end - (32768 - 20000)), end
+    above = maps.DEFAULT_PORT + maps.PORT_RANGE
+    if end - above < maps.DEFAULT_PORT - 1024:
+        return 1024, min(end, maps.DEFAULT_PORT)
+    return max(above, end - (32768 - 20000)), end
 
 
 def partition_ports(slot, jobs):
@@ -65,7 +68,7 @@ def partition_ports(slot, jobs):
     _PORT_BAND = (floor + slot * width, floor + (slot + 1) * width)
 
 
-def free_port(span=maps.PORT_RANGE):
+def free_port(span=maps.PORT_RANGE, *, allow_ephemeral=True):
     """An unused loopback port followed by span - 1 unused ones, below the ephemeral range.
 
     Map lookups then never reach a developer's real map. Inside the ephemeral
@@ -80,8 +83,8 @@ def free_port(span=maps.PORT_RANGE):
         first = random.randrange(floor, end - span + 1)
         if all(_bindable(port) for port in range(first, first + span)):
             return first
-    if _PORT_BAND:
-        raise RuntimeError("No free ports in this test worker's range")
+    if _PORT_BAND or not allow_ephemeral:
+        raise RuntimeError("No free test port range below the ephemeral ports")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         return reservation.getsockname()[1]

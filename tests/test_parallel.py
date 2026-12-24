@@ -62,6 +62,12 @@ class ParallelTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "discovery exited"):
                 run()
 
+    def test_explicit_empty_module_cannot_disappear_from_a_selection(self):
+        empty = types.ModuleType("empty_suite")
+        with mock.patch.dict(sys.modules, {empty.__name__: empty}), \
+                self.assertRaisesRegex(ValueError, "empty_suite"):
+            runner.plan([__name__, empty.__name__])
+
     def test_invalid_worker_counts_fail_before_running(self):
         for command, args, limit in ((runner, [], 8), (matrix, ["dist"], 4)):
             for jobs in (0, limit + 1):
@@ -89,19 +95,28 @@ class ParallelTests(unittest.TestCase):
                 env.free_port()
 
     def test_low_ephemeral_start_still_leaves_room_for_all_update_homes(self):
-        with mock.patch.object(env, "_PORT_BAND", None), \
-                mock.patch.object(env, "_ephemeral_start", return_value=20200), \
-                mock.patch.object(env, "_bindable", return_value=True):
-            ports = sorted(matrix.scenario_ports(23))
-            self.assertGreater(ports[0], env.maps.DEFAULT_PORT)
-            self.assertLessEqual(ports[-1] + env.maps.PORT_RANGE, 20200)
-            self.assertTrue(all(b - a >= env.maps.PORT_RANGE for a, b in zip(ports, ports[1:])))
+        span = env.maps.PORT_RANGE
+        for start in (10000, 10200, 20200, 32768):
+            with self.subTest(start=start), mock.patch.object(env, "_PORT_BAND", None), \
+                    mock.patch.object(env, "_ephemeral_start", return_value=start), \
+                    mock.patch.object(env, "_bindable", return_value=True):
+                floor, end = env._port_range()
+                self.assertGreaterEqual(floor, 1024)
+                self.assertLessEqual(end, start)
+                self.assertTrue(end <= env.maps.DEFAULT_PORT or floor >= env.maps.DEFAULT_PORT + span)
+                self.assertGreaterEqual(end - floor, 23 * span)
+                ports = sorted(matrix.scenario_ports(23))
+                self.assertTrue(all(floor <= port <= end - span for port in ports))
+                self.assertTrue(all(b - a >= span for a, b in zip(ports, ports[1:])))
+        with mock.patch.object(env, "_PORT_BAND", None), mock.patch.object(env, "_bindable", return_value=False), \
+                self.assertRaises(RuntimeError):
+            list(matrix.scenario_ports(1))
 
     def test_matrix_retries_overlapping_scans_and_refuses_exhaustion(self):
         last = 20000 + matrix.maps.PORT_RANGE - 1
-        with mock.patch.object(matrix, "synthetic_port", side_effect=[20000, last, last + 1]):
+        with mock.patch.object(matrix, "free_port", side_effect=[20000, last, last + 1]):
             self.assertEqual(list(matrix.scenario_ports(2)), [20000, last + 1])
-        with mock.patch.object(matrix, "synthetic_port", return_value=20000):
+        with mock.patch.object(matrix, "free_port", return_value=20000):
             with self.assertRaises(RuntimeError):
                 list(matrix.scenario_ports(2))
 
@@ -120,7 +135,7 @@ class ParallelTests(unittest.TestCase):
 
         runs = [(name, name, None, scenario) for name in homes]
         with mock.patch.object(matrix, "Home", open_home), redirect_stdout(io.StringIO()) as log, \
-                mock.patch.object(matrix, "synthetic_port", side_effect=[20000, 21000]), \
+                mock.patch.object(matrix, "free_port", side_effect=[20000, 21000]), \
                 self.assertRaisesRegex(RuntimeError, "direct"):
             matrix.run_scenarios(None, runs, jobs=2)
         self.assertIn("update failed", log.getvalue())
