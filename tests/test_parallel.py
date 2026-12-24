@@ -163,24 +163,42 @@ class ParallelTests(unittest.TestCase):
                                                skill=b"\nname: project-memory\n") for tag in tags}
         releases[tags[-1]].skill = b"\nname: richi\n"
         candidate = types.SimpleNamespace(version="1.5.3", schemas=[1, 2], skill=b"\nname: richi\n")
+        def plan(jobs, only, *options):
+            with mock.patch.object(matrix, "Release", return_value=candidate), \
+                    mock.patch.object(matrix, "discover", return_value=tags), \
+                    mock.patch.object(matrix, "build", side_effect=lambda tag, work: releases[tag]), \
+                    mock.patch.object(matrix, "runtime_archive", return_value="archive") as archive, \
+                    mock.patch.object(matrix, "fresh_runtime") as fresh, \
+                    mock.patch.object(matrix, "run_scenarios") as run, redirect_stdout(io.StringIO()):
+                matrix.main(["dist", "--jobs", str(jobs), *only, *options])
+            if "direct" in options:
+                archive.assert_not_called()
+                fresh.assert_not_called()
+            else:
+                fresh.assert_called_once_with(mock.ANY, candidate, "archive")
+            _, cases, workers = run.call_args.args
+            self.assertEqual(workers, jobs)
+            for _, name, source, action in cases:
+                if name == "chain":
+                    self.assertEqual(action.args[0], list(releases.values()))
+                elif name.startswith("auto-"):
+                    latest = tags[0] if only else tags[-1]
+                    self.assertEqual(action.keywords["archive"], "archive" if source.tag == latest else None)
+            return [case[1] for case in cases]
+
         for jobs in (1, 4):
             for only in ([], ["--from", tags[0]]):
-                with mock.patch.object(matrix, "Release", return_value=candidate), \
-                        mock.patch.object(matrix, "discover", return_value=tags), \
-                        mock.patch.object(matrix, "build", side_effect=lambda tag, work: releases[tag]), \
-                        mock.patch.object(matrix, "runtime_archive", return_value="archive"), \
-                        mock.patch.object(matrix, "fresh_runtime") as fresh, \
-                        mock.patch.object(matrix, "run_scenarios") as run, redirect_stdout(io.StringIO()):
-                    matrix.main(["dist", "--jobs", str(jobs), *only])
-                fresh.assert_called_once()
-                _, cases, workers = run.call_args.args
-                self.assertEqual(workers, jobs)
                 selected = tags[:1] if only else tags
-                expected = [mode + tag for tag in selected for mode in ("direct-", "auto-")]
-                expected += ["skill-collision-" + tag for tag in selected[:2]]
-                self.assertCountEqual([case[1] for case in cases], expected if only else expected + ["chain"])
-                for _, name, source, action in cases:
-                    if name == "chain":
-                        self.assertEqual(action.args[0], list(releases.values()))
-                    elif name.startswith("auto-"):
-                        self.assertEqual(action.keywords["archive"], "archive" if source.tag == selected[-1] else None)
+                full = plan(jobs, only)
+                direct = plan(jobs, only, "--part", "direct")
+                automatic = plan(jobs, only, "--part", "automatic", "--require-runtime")
+                self.assertCountEqual(direct, ["direct-" + tag for tag in selected] +
+                                      ["skill-collision-" + tag for tag in selected[:2]])
+                self.assertCountEqual(automatic, ["auto-" + tag for tag in selected] + ([] if only else ["chain"]))
+                self.assertCountEqual(direct + automatic, full)
+
+    def test_direct_part_rejects_runtime_requirements(self):
+        for option in (["--require-runtime"], ["--verify-other-runtimes"], ["--python-archive", "archive"]):
+            with self.subTest(option=option), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                matrix.main(["dist", "--part", "direct", *option])
+            self.assertEqual(error.exception.code, 2)

@@ -26,6 +26,8 @@ person's next terminal command replaces older ones, while commands of agents and
 scripts leave them alone.
 
 Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--jobs N] [--list]
+--part direct runs manual updates and skill collisions. --part automatic runs
+automatic updates, runtime installation and the chain. The default runs both.
 --jobs runs up to four independent builds or homes at once (default one).
 All transitions inside each home stay sequential, including the full chain.
 DIST holds the candidate's wheel and its richi-release.json; install that wheel in
@@ -995,6 +997,8 @@ def main(argv=None):
                         help="Run only this source release (repeatable); skips the chained path")
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1,
                         help="Concurrent tag builds or independent test homes (default 1)")
+    parser.add_argument("--part", choices=("all", "direct", "automatic"), default="all",
+                        help="Direct updates and skill collisions, or automatic updates, runtime and chain")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
     parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
     parser.add_argument("--require-runtime", action="store_true",
@@ -1002,6 +1006,8 @@ def main(argv=None):
     parser.add_argument("--verify-other-runtimes", action="store_true",
                         help="Also download, unpack and hash each non-native Python archive (case-sensitive disk)")
     args = parser.parse_args(argv)
+    if args.part == "direct" and (args.require_runtime or args.python_archive or args.verify_other_runtimes):
+        parser.error("Runtime checks require --part automatic or --part all")
     with tempfile.TemporaryDirectory(prefix="richi-update-matrix-") as directory:
         work = Path(directory).resolve()
         candidate = Release(args.dist.resolve(), work)
@@ -1017,29 +1023,33 @@ def main(argv=None):
         (work / "offline.py").write_text(matrix_runner())
         selected = [tag for tag in tags if not args.only or tag in args.only]
         sources = build_sources(work, selected, args.jobs)
-        runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
-                for tag in selected]
-        if args.verify_other_runtimes:
-            verify_other_runtimes(work)
-        archive = runtime_archive(work, args.python_archive)
-        if args.require_runtime and not archive:
-            parser.error("This job requires a pinned Python runtime for the current platform")
-        if archive:
-            fresh_runtime(work, candidate, archive)
-            print("Passed fresh private Python installation", flush=True)
         latest = max(selected, key=version_key)
-        for tag in selected:
-            fixture = archive if tag == latest else None
-            label = "automatic " + tag + (" with private Python" if fixture else "")
-            runs.append((label, "auto-" + tag, sources[tag],
-                         partial(automatic, sources[tag], candidate, archive=fixture)))
-        legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
-        if b"\nname: richi\n" in candidate.skill:
-            # Keep the latest published source for each actual rollback outcome.
-            for source in {rollback_allowed(release, candidate): release for release in legacy}.values():
-                runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
-                             partial(legacy_skill_collision, source, candidate)))
-        if not args.only and len(tags) > 1:
+        runs = []
+        if args.part != "automatic":
+            runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
+                    for tag in selected]
+        if args.part != "direct":
+            if args.verify_other_runtimes:
+                verify_other_runtimes(work)
+            archive = runtime_archive(work, args.python_archive)
+            if args.require_runtime and not archive:
+                parser.error("This job requires a pinned Python runtime for the current platform")
+            if archive:
+                fresh_runtime(work, candidate, archive)
+                print("Passed fresh private Python installation", flush=True)
+            for tag in selected:
+                fixture = archive if tag == latest else None
+                label = "automatic " + tag + (" with private Python" if fixture else "")
+                runs.append((label, "auto-" + tag, sources[tag],
+                             partial(automatic, sources[tag], candidate, archive=fixture)))
+        if args.part != "automatic":
+            legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
+            if b"\nname: richi\n" in candidate.skill:
+                # Keep the latest published source for each actual rollback outcome.
+                for source in {rollback_allowed(release, candidate): release for release in legacy}.values():
+                    runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
+                                 partial(legacy_skill_collision, source, candidate)))
+        if args.part != "direct" and not args.only and len(tags) > 1:
             runs.append(("chain " + " -> ".join(tags + ["v" + candidate.version]), "chain", sources[tags[0]],
                          partial(chain, [sources[tag] for tag in tags], candidate)))
         if args.jobs > 1:
