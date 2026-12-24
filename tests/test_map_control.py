@@ -283,9 +283,12 @@ class MapControlTests(unittest.TestCase):
         # PID and runtime, and serve it from a port of their own.
         started = self.map("--no-open")
         real = self.health()
-        forged_port = free_port()
-        while abs(forged_port - self.port) < maps.PORT_RANGE:
+        for _ in range(100):
             forged_port = free_port()
+            if abs(forged_port - self.port) >= maps.PORT_RANGE:
+                break
+        else:
+            self.fail("No second disjoint map port range")
         self.serve_forged(forged_port, real)
         verified, _reason = maps.inspect(real, self.port)
         self.assertIsNotNone(verified)
@@ -930,10 +933,10 @@ class ListenerHandoffTests(unittest.TestCase):
         read, write = os.pipe()
         self.addCleanup(os.close, read)
         self.addCleanup(os.close, write)
-        other = free_port()
-        # A connection that happens to use this port as its local address.
-        server = self.listening(other)
+        # Bind the client before choosing a distinct server port.
         client = self.listening(listen=False)
+        other = free_port(span=1)
+        server = self.listening(other)
         client.connect(("127.0.0.1", other))
         # Freed last, so no descriptor opened above reuses its number.
         closed = os.dup(write)

@@ -50,7 +50,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import traceback
+from urllib.parse import urlsplit
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -428,7 +431,10 @@ class Home:
 
     def start_map(self, release):
         started = self.json("map", "--no-open")
-        assert started["url"] == maps.url(self.port), started
+        expected = maps.url(self.port)
+        # If the launcher fell back to the next port, clean up there on failure.
+        self.port = urlsplit(started["url"]).port
+        assert started["url"] == expected, started
         self.map = self.wait_for_map(release.version)
         assert self.map["pid"] == started["pid"], (started, self.map)
 
@@ -463,7 +469,15 @@ class Home:
             assert self.json("map", "--no-open")["status"] == "existing"
         self.map = after
 
+    def owns_map(self, health):
+        # Maps serve the default workspace. self.store belongs to alpha.
+        database = health.get("database")
+        return (isinstance(database, str) and Path(database).resolve().is_relative_to(self.root)
+                and database in (maps.process_arguments(health["pid"]) or ()))
+
     def stop_map(self):
+        current = self.health()
+        assert maps.is_map(current) and current["pid"] == self.map["pid"] and self.owns_map(current), current
         stopped = self.json("map", "stop")
         assert (stopped["status"], stopped["pid"], stopped["exited"]) == ("stopped", self.map["pid"], True), stopped
         assert maps.port_free(self.port) and self.json("map", "stop")["status"] == "not_running"
@@ -478,6 +492,8 @@ class Home:
         while time.monotonic() < deadline:
             current = self.health()
             if maps.is_map(current):
+                if not self.owns_map(current):
+                    return
                 try:
                     maps.stop(self.port, current)
                 except maps.Refused as exc:
@@ -898,17 +914,37 @@ def chain(sources, candidate, home):
     home.stop_map()
 
 
+def run_tasks(tasks, execute, jobs):
+    # Preserve serial fail-fast behavior. Report every failure in parallel.
+    if jobs == 1:
+        for label, item in tasks:
+            try:
+                execute(item)
+            except SystemExit as exc:
+                raise RuntimeError(f"{label} exited early") from exc
+        return
+    failed = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(execute, item): label for label, item in tasks}
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except (Exception, SystemExit):
+                failed.append(futures[future])
+                print(f"Failed {futures[future]}\n{traceback.format_exc()}", flush=True)
+    if failed:
+        raise RuntimeError("Failed tasks: " + ", ".join(failed))
+
+
 def build_sources(work, selected, jobs):
     def timed_build(tag):
         started = time.monotonic()
         source = build(tag, work)
-        return source, time.monotonic() - started
+        sources[tag] = source
+        print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
 
     sources = {}
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for source, seconds in pool.map(timed_build, selected):
-            sources[source.tag] = source
-            print("Built {} in {:.0f}s".format(source.tag, seconds), flush=True)
+    run_tasks(((tag, tag) for tag in selected), timed_build, jobs)
     return sources
 
 
@@ -931,19 +967,20 @@ def run_scenarios(work, runs, jobs):
     # Share the existing budget of eight concurrent read commands across homes.
     readers = 8 // jobs
 
-    def execute(case, port):
+    ports = scenario_ports(len(runs))
+    lock = threading.Lock()
+
+    def execute(case):
         label, name, first, scenario = case
+        with lock:
+            port = next(ports)
         started = time.monotonic()
         with closing(Home(work, name, first, port, readers)) as home:
             scenario(home)
-        return "Passed {} in {:.0f}s (agents: {}; store schema {})".format(
-            label, time.monotonic() - started, ", ".join(home.agents), home.schema)
+        print("Passed {} in {:.0f}s (agents: {}; store schema {})".format(
+            label, time.monotonic() - started, ", ".join(home.agents), home.schema), flush=True)
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(execute, case, port)
-                   for case, port in zip(runs, scenario_ports(len(runs)))]
-        for future in as_completed(futures):
-            print(future.result(), flush=True)
+    run_tasks(((case[0], case) for case in runs), execute, jobs)
 
 
 def main(argv=None):

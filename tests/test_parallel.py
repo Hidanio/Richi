@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import io
+from pathlib import Path
 import sys
 import threading
 import types
@@ -53,6 +54,13 @@ class ParallelTests(unittest.TestCase):
             code, log = run()
             self.assertEqual(code, 1, log)
             self.assertIn("Discovery mismatch", log)
+            module.setUpModule = mock.Mock(side_effect=SystemExit(0))
+            code, log = run()
+            self.assertEqual(code, 1, log)
+            self.assertIn(module.__name__, log)
+            module.load_tests = mock.Mock(side_effect=SystemExit(0))
+            with self.assertRaisesRegex(RuntimeError, "discovery exited"):
+                run()
 
     def test_invalid_worker_counts_fail_before_running(self):
         for command, args, limit in ((runner, [], 8), (matrix, ["dist"], 4)):
@@ -102,9 +110,74 @@ class ParallelTests(unittest.TestCase):
                 raise RuntimeError("update failed")
 
         runs = [(name, name, None, scenario) for name in homes]
-        with mock.patch.object(matrix, "Home", open_home), redirect_stdout(io.StringIO()), \
+        with mock.patch.object(matrix, "Home", open_home), redirect_stdout(io.StringIO()) as log, \
                 mock.patch.object(matrix, "synthetic_port", side_effect=[20000, 21000]), \
-                self.assertRaisesRegex(RuntimeError, "update failed"):
+                self.assertRaisesRegex(RuntimeError, "direct"):
             matrix.run_scenarios(None, runs, jobs=2)
+        self.assertIn("update failed", log.getvalue())
         for home in homes.values():
             home.close.assert_called_once_with()
+
+    def test_parallel_failures_are_all_visible_and_serial_stops_immediately(self):
+        def fail(error):
+            raise error
+
+        for jobs in (1, 2):
+            tasks = [("one", SystemExit(0)), ("two", ValueError("broken"))]
+            execute = mock.Mock(side_effect=fail)
+            with redirect_stdout(io.StringIO()) as log, self.assertRaisesRegex(RuntimeError, "one"):
+                matrix.run_tasks(tasks, execute, jobs)
+            self.assertEqual(execute.call_count, jobs)
+            if jobs == 2:
+                self.assertIn("Failed two", log.getvalue())
+                self.assertIn("broken", log.getvalue())
+
+    def test_failed_start_cleans_up_the_actual_port_only_for_its_own_map(self):
+        home = object.__new__(matrix.Home)
+        home.root, home.port = Path("/synthetic").resolve(), 20000
+        home.json = mock.Mock(return_value={"url": matrix.maps.url(20001)})
+        with self.assertRaises(AssertionError):
+            home.start_map(None)
+        self.assertEqual(home.port, 20001)
+        database = str(home.root / "default.sqlite3")
+        for reported, actual in (("/foreign", "/foreign"), (database, "/foreign"), (database, database)):
+            health = {"database": reported, "pid": 42}
+            home.health = mock.Mock(side_effect=[health, None])
+            with mock.patch.object(matrix.maps, "is_map", side_effect=bool), \
+                    mock.patch.object(matrix.maps, "process_arguments", return_value=["--db", actual]), \
+                    mock.patch.object(matrix.maps, "stop") as stop, \
+                    mock.patch.object(matrix.maps, "port_free", return_value=True), \
+                    mock.patch.object(matrix.time, "sleep"):
+                home.close()
+                if actual == database:
+                    stop.assert_called_once_with(20001, health)
+                else:
+                    stop.assert_not_called()
+
+    def test_matrix_preserves_all_upgrade_paths_and_limits_filtered_runs(self):
+        tags = ["v1.0.1", "v1.2.0", "v1.5.2"]
+        releases = {tag: types.SimpleNamespace(tag=tag, key=matrix.version_key(tag), schemas=[1],
+                                               skill=b"\nname: project-memory\n") for tag in tags}
+        releases[tags[-1]].skill = b"\nname: richi\n"
+        candidate = types.SimpleNamespace(version="1.5.3", schemas=[1, 2], skill=b"\nname: richi\n")
+        for jobs in (1, 4):
+            for only in ([], ["--from", tags[0]]):
+                with mock.patch.object(matrix, "Release", return_value=candidate), \
+                        mock.patch.object(matrix, "discover", return_value=tags), \
+                        mock.patch.object(matrix, "build", side_effect=lambda tag, work: releases[tag]), \
+                        mock.patch.object(matrix, "runtime_archive", return_value="archive"), \
+                        mock.patch.object(matrix, "fresh_runtime") as fresh, \
+                        mock.patch.object(matrix, "run_scenarios") as run, redirect_stdout(io.StringIO()):
+                    matrix.main(["dist", "--jobs", str(jobs), *only])
+                fresh.assert_called_once()
+                _, cases, workers = run.call_args.args
+                self.assertEqual(workers, jobs)
+                selected = tags[:1] if only else tags
+                expected = [mode + tag for tag in selected for mode in ("direct-", "auto-")]
+                expected += ["skill-collision-" + tag for tag in selected[:2]]
+                self.assertCountEqual([case[1] for case in cases], expected if only else expected + ["chain"])
+                for _, name, source, action in cases:
+                    if name == "chain":
+                        self.assertEqual(action.args[0], list(releases.values()))
+                    elif name.startswith("auto-"):
+                        self.assertEqual(action.keywords["archive"], "archive" if source.tag == selected[-1] else None)

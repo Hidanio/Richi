@@ -67,7 +67,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if any(not name.isidentifier() for name in args.modules):
         parser.error("Specify module names without paths or test method names")
-    groups = plan(args.modules)
+    try:
+        groups = plan(args.modules)
+    except SystemExit as exc:
+        raise RuntimeError("Test discovery exited early") from exc
     # Start the slow end-to-end and documentation suites early so they do
     # not leave the other workers idle at the end of a run.
     slow = ("test_update_e2e", "test_cli_docs", "test_card_maintenance", "test_memory_growth_eval",
@@ -84,7 +87,12 @@ def main(argv=None):
         futures = {pool.submit(run_module, name): name for name in order}
         for future in as_completed(futures):
             name = futures[future]
-            seconds, success, ids, skips, log = future.result()
+            try:
+                seconds, success, ids, skips, log = future.result()
+            except SystemExit as exc:
+                print(f"{name} exited before reporting results ({exc.code})", flush=True)
+                failed.append(name)
+                continue
             if Counter(ids) != Counter(groups[name]):
                 print("Discovery mismatch in", name, "missing", Counter(groups[name]) - Counter(ids),
                       "extra", Counter(ids) - Counter(groups[name]))
