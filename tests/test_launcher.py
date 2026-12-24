@@ -151,6 +151,25 @@ class ReadHealthTests(unittest.TestCase):
                 self.assertIsNone(reader(9))
                 self.assertTrue(body.closed)
 
+    def test_probe_health_retries_with_longer_timeout_when_port_is_busy(self):
+        from richi import launch_map
+        calls = []
+
+        def slow_reader(port, timeout=0.5):
+            calls.append((port, timeout))
+            return {"application": "project-memory-map"} if timeout > 1.0 else None
+
+        with mock.patch.object(launch_map, "read_health", side_effect=slow_reader), \
+                mock.patch.object(launch_map, "available", return_value=False):
+            self.assertEqual(launch_map._probe_health(8765), {"application": "project-memory-map"})
+        self.assertEqual(calls, [(8765, 0.5), (8765, 2.5)])
+        # Free ports never trigger the longer timeout retry.
+        calls.clear()
+        with mock.patch.object(launch_map, "read_health", side_effect=slow_reader), \
+                mock.patch.object(launch_map, "available", return_value=True):
+            self.assertIsNone(launch_map._probe_health(8765))
+        self.assertEqual(calls, [(8765, 0.5)])
+
 
 if __name__ == "__main__":
     unittest.main()

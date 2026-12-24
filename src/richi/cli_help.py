@@ -27,7 +27,7 @@ if getattr(style, "API", None) != API or not all(hasattr(style, name) for name i
 # How `richi help` presents commands. A command missing here is still listed,
 # under "other commands", so the overview can never hide one.
 GROUPS = (
-    ("getting started", ("setup", "agents", "init", "status")),
+    ("getting started", ("setup", "agents", "mcp", "init", "status")),
     ("find knowledge", ("recall", "brief", "discover", "fetch", "search", "context")),
     ("read and write records", ("entry", "entity", "edge", "relation", "checkpoint", "tracker")),
     ("explore and analyze", ("map", "graph", "tools", "query", "punisher", "notifications")),
@@ -247,6 +247,35 @@ CHANGE_RECORD = """
 # Longer pages for runtime commands, keyed by command path. The one-line
 # summary is the `help=` of the declaration and heads every page.
 DETAILS = {
+    "mcp": dict(
+        about="""
+        Serve Richi's session, guide and workspace commands as Model Context
+        Protocol (MCP) tools over standard input and output.
+
+        The server opens no database of its own and accepts no global storage,
+        --chat, --project-path or --compact-json options. Every tool call passes
+        chat (and project_path for repository work) and runs through the
+        launcher with that chat's workspace binding. An idle server started from
+        a managed installation re-executes automatically on the new release
+        after richi update apply (or rollback to a release with richi mcp), and
+        keeps serving its open connection if rolled back to an earlier release.
+
+        Profile choices (--tools):
+          core   compact everyday toolset (20 tools) plus describe_command,
+                 run_read_command and run_write_command for all other commands
+          all    one direct MCP tool per cataloged command
+
+        To register richi mcp in Codex, Claude Code, Cursor or Antigravity, use
+        richi setup --agent NAME --mcp core (or --mcp all).""",
+        examples=(
+            ("Start the stdio MCP server with the compact core profile", "richi mcp"),
+            ("Expose every cataloged command as its own MCP tool", "richi mcp --tools all"),
+            ("Preview registering the core MCP server for Cursor",
+             "richi setup --agent cursor --mcp core --dry-run"),
+        ),
+        see=("setup", "agents", "capabilities", "chat"),
+        guide="docs/SETUP.md",
+    ),
     "sanitizer": dict(about="""
         Monitor free disk space and experiment leftovers for this workspace.
         The local scheduler can run checks even when the map is closed.

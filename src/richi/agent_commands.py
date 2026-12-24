@@ -54,6 +54,9 @@ def _argument_id(value):
     return value
 
 
+_argument_id.pattern = "^[a-z][a-z0-9-]{0,31}$"
+
+
 def add_commands(commands, api):
     parser = commands.add_parser("skill-sources", help="List the AI agents Richi knows and where each finds skills; add your own")
     actions = parser.add_subparsers(dest="action", required=True)

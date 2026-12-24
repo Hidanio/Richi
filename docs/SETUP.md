@@ -292,9 +292,9 @@ and installation generations intact for recovery. If files changed after a
 crash, back up both versions and reconcile the reported path before retrying;
 automatic recovery refuses to overwrite those edits.
 
-To remove this Richi installation manually, first disable automatic updates
-and [turn off checkpoint hooks](#checkpoint-hooks) for each agent that uses
-them. For Antigravity, remove the dedicated rule file
+To remove this Richi installation manually, first disable automatic updates,
+[turn off checkpoint hooks](#checkpoint-hooks) and [disable managed MCP entries](#mcp-server)
+for each agent that uses them. For Antigravity, remove the dedicated rule file
 `~/.gemini/config/rules/richi.md` (or legacy `richi-project-memory.md` on
 unmigrated 1.2–1.4 profiles). For Cursor, remove the Richi `sessionStart`
 entry from `~/.cursor/hooks.json` and the dedicated
@@ -566,6 +566,85 @@ Check the event support in your version of [Codex](https://learn.chatgpt.com/doc
 [Cursor](https://cursor.com/docs/agent/hooks) or [Antigravity](https://antigravity.google/docs/hooks/).
 See [checkpoint events and limits](../skills/richi/references/CHECKPOINTS.md#ordinary-chat-events)
 for custom clients, privacy and handling missed events.
+
+<a id="mcp-server"></a>
+## MCP server (`richi mcp`)
+
+`richi mcp` serves Richi's session, guide and workspace commands over standard
+input and output using the Model Context Protocol (`2026-07-28` per-request
+metadata and earlier `initialize` revisions `2024-11-05` through `2025-11-25`).
+
+- **MCP-only hosts without shell access** need `richi mcp` to read and write
+  Richi workspaces.
+- **CLI-capable agents** (Codex, Claude Code, Cursor, Antigravity) default to
+  `--mcp off` so chats that already run the `richi` CLI through the skill pay
+  no per-turn MCP tool schema tokens. Enable `--mcp core` or `--mcp all` when
+  you want typed MCP tool calls or run chats with terminal tools disabled.
+
+| Profile / mode | Behaviour |
+| --- | --- |
+| `core` | Exposes 20 compact tools (session binding, `read_guide`, `init`, `project_check`, 11 everyday commands, plus `describe_command`, `run_read_command` and `run_write_command` reaching every remaining command). |
+| `all` | Exposes one direct MCP tool per cataloged command (`richi mcp --tools all`). Use only in clients that filter or lazy-load large tool catalogs. |
+| `off` | Default for new connections. Skips MCP registration or removes Richi's managed `richi` entry while preserving other MCP servers and comments. |
+
+### Register or remove via `richi setup`
+
+Preview or apply user-scoped MCP registration for any supported client
+(omitting `--mcp` on later runs keeps the current mode):
+
+```sh
+richi setup --agent codex --mcp core --dry-run
+richi setup --agent codex --mcp core --yes
+richi setup --agent claude --mcp core --yes
+richi setup --agent cursor --mcp all --yes
+richi setup --agent antigravity --mcp core --yes
+richi setup --agent cursor --mcp off --yes
+```
+
+Setup updates the client's user MCP configuration in the same recoverable
+file journal as skills and hooks:
+
+- **Codex:** `${CODEX_HOME:-$HOME/.codex}/config.toml` (`# richi:mcp:start` … `# richi:mcp:end` block for `[mcp_servers.richi]`)
+- **Claude Code:** `~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json` when `CLAUDE_CONFIG_DIR` is set (`mcpServers.richi`)
+- **Cursor:** `~/.cursor/mcp.json` (`mcpServers.richi`)
+- **Antigravity:** `~/.gemini/config/mcp_config.json` (`mcpServers.richi`)
+
+If a manual `richi` server already exists without a setup receipt, `richi setup --status`
+reports `"mcp": "unmanaged"` and `--mcp` refuses to overwrite or delete it. Before
+uninstalling Richi or rolling back to a release without `richi mcp` (`v1.5.2` or
+earlier), disable managed MCP registrations for each connected agent with
+`richi setup --agent <agent> --mcp off --yes`.
+
+### Manual configuration for other MCP clients
+
+Point any stdio MCP client at the installed `richi` binary without global
+workspace, `--chat` or `--project-path` flags:
+
+```sh
+richi mcp
+richi mcp --tools all
+```
+
+```json
+{
+  "mcpServers": {
+    "richi": {
+      "command": "/Users/you/.local/bin/richi",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The server opens no database itself. In a new conversation the agent calls
+`chat_open` (when it has no conversation ID of its own), checks `chat_status`,
+asks once which workspace to bind with `chat_bind`, loads standing rules via
+`with_rules` or `rules_show`, and passes `chat` (plus `project_path` for
+repository work) on each tool call. After `richi update apply` (or `rollback`
+between releases that include `richi mcp`), an idle server started from a
+managed installation re-executes automatically on the active release without
+dropping the client stream; if the installation rolls back to an earlier release
+without `richi mcp`, a running server keeps serving its open connection.
 
 ## Adding another agent to Richi
 

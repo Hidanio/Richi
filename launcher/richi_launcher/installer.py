@@ -10,7 +10,7 @@ import tempfile
 import uuid
 
 from .config import ConfigError
-from . import releases, setup_files, agent_adapters, checkpoint_setup, managed_runtime
+from . import releases, setup_files, agent_adapters, checkpoint_setup, managed_runtime, mcp_setup
 from .installation_files import MARKER, generation_owner, installer_owner as _owner
 
 
@@ -146,7 +146,7 @@ def _schedule(python):
         return {"status": "unconfirmed", "warning": warning, "error": str(exc)}
 
 
-def _connect(console, args, agent, hooks):
+def _connect(console, args, agent, hooks, mcp=None):
     setup = [console, "setup", "--yes"]
     if agent != "codex":
         setup += ["--agent", agent]
@@ -154,17 +154,35 @@ def _connect(console, args, agent, hooks):
         setup.append("--replace-skill")
     if args.no_path:
         setup.append("--no-path")
+    help_text = None
     if hooks:
         # A pinned wheel or a previous installation can use an older launcher.
-        if "--checkpoint-hooks" not in _run([console, "setup", "--help"]):
+        help_text = _run([console, "setup", "--help"])
+        if "--checkpoint-hooks" not in help_text:
             raise ConfigError("The selected release does not support --checkpoint-hooks. "
                               "Choose a release that lists this option in richi setup --help.")
         setup += ["--checkpoint-hooks", hooks]
+    if mcp:
+        if help_text is None:
+            help_text = _run([console, "setup", "--help"])
+        if "--mcp" not in help_text:
+            raise ConfigError("The selected release does not support --mcp. "
+                              "Choose a release that lists this option in richi setup --help.")
+        setup += ["--mcp", mcp]
     result = json.loads(_run(setup))
     if result.get("agent_setup_problem"):
-        raise ConfigError("Checkpoint hooks disabled. Agent setup needs repair: " + result["agent_setup_problem"])
+        if mcp == "off" and hooks == "off":
+            label = "Checkpoint hooks and MCP server disabled."
+        elif mcp == "off" and hooks not in ("remind", "once"):
+            label = "MCP server disabled."
+        else:
+            label = "Checkpoint hooks disabled."
+        raise ConfigError(label + " Agent setup needs repair: " + result["agent_setup_problem"])
     if hooks and result.get("checkpoint_hooks") != hooks:
         raise ConfigError("Setup did not confirm --checkpoint-hooks " + hooks +
+                          ". Check richi setup --agent " + agent + " --status.")
+    if mcp and result.get("mcp") != mcp:
+        raise ConfigError("Setup did not confirm --mcp " + mcp +
                           ". Check richi setup --agent " + agent + " --status.")
     return result
 
@@ -234,6 +252,7 @@ def install(args):
     adapter = agent_adapters.get(agent)
     profile, instructions, skill = adapter.paths()
     hooks = getattr(args, "checkpoint_hooks", None)
+    mcp = getattr(args, "mcp", None)
     setup_plan = {"prefix": str(prefix), "agent": agent, "scope": "user",
                   "runtime": "Fixed release; existing development settings are preserved",
                   "skills_directory": str(skill.parent),
@@ -264,6 +283,16 @@ def install(args):
             setup_plan["private_python"] = (
                 "The installed updater may download a private Python, switch the original launcher "
                 "and rebuild both releases, even when the Richi version is unchanged")
+    if mcp is not None:
+        if agent not in mcp_setup.AGENTS:
+            raise ConfigError("MCP setup is unavailable for " + agent)
+        mcp_detail = {
+            "core": "Register richi mcp (compact core tool profile) in this agent's user MCP config.",
+            "all": "Register richi mcp --tools all (every cataloged command as a tool) in this agent's user MCP config.",
+            "off": "Skip MCP server registration or remove this agent's managed richi MCP entry.",
+        }
+        setup_plan.update(mcp=mcp, mcp_policy=mcp_detail[mcp],
+                          mcp_settings=str(mcp_setup.settings_path(profile, agent, files=setup_files)))
     if agent in checkpoint_setup.EVENTS:
         # Preview must not fetch a release or invoke an existing installation.
         detail = {
@@ -323,7 +352,7 @@ def install(args):
                 releases.verify_wheel(Path(args.wheel), manifest)
                 if owner.get("wheel_sha256") != manifest["wheel"]["sha256"]:
                     raise ConfigError("This prefix already holds a different wheel; use richi update apply or a new prefix")
-            result = _connect(console, args, agent, hooks)
+            result = _connect(console, args, agent, hooks, mcp)
             _write(prefix / MARKER, dict(owner, phase="configured"))
             return dict(result, prefix=str(prefix), status="configured", auto_update=schedule)
         with tempfile.TemporaryDirectory(prefix="richi-install-") as temporary:
@@ -354,7 +383,7 @@ def install(args):
                   manifest["version"]])
             owner = dict(owner, phase="installed")
             _write(prefix / MARKER, owner)
-            result = _connect(prefix / "bin/richi", args, agent, hooks)
+            result = _connect(prefix / "bin/richi", args, agent, hooks, mcp)
             _write(prefix / MARKER, dict(owner, phase="configured"))
             schedule = _schedule(python) if policy == "enable" else {"status": "off"}
             return dict(result, prefix=str(prefix), version=manifest["version"], status="configured",
@@ -379,6 +408,9 @@ def main(argv=None):
     parser.add_argument("--checkpoint-hooks", choices=("remind", "once", "off"),
                         help="Set checkpoint reminders for this agent. On supported releases, new connections "
                              "default to remind. Existing connections keep their mode. Once can add a model call.")
+    parser.add_argument("--mcp", choices=("core", "all", "off"),
+                        help="Register richi mcp in this agent's user MCP config (core, all, or off). "
+                             "Defaults to off for new connections and keeps existing settings when omitted.")
     parser.add_argument("--replace-skill", action="store_true")
     parser.add_argument("--no-path", action="store_true")
     parser.add_argument("--wheel", type=Path, help="Offline wheel; requires its release manifest")

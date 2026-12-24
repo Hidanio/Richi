@@ -1089,6 +1089,16 @@ def global_option_rules(path, apply=False):
         rules["--compact-json"] = "--compact-json is for JSON commands, not map."
         rules["--project-path"] = ("--project-path is not supported by map; use project check before opening "
                                    "the workspace map.")
+    elif command == "mcp":
+        store_msg = "The MCP server opens no store; each tool call selects its chat's workspace."
+        rules["--config"] = store_msg
+        rules["--db"] = store_msg
+        rules["--workspace"] = store_msg
+        rules["-w"] = store_msg
+        rules["--chat"] = "--chat belongs to a tool call, not to the server; pass chat with the call."
+        rules["--compact-json"] = "--compact-json is for JSON commands, not mcp."
+        rules["--project-path"] = ("--project-path belongs to a tool call, not to the server; "
+                                   "pass project_path with the call.")
     elif command in {"init", "migrate", "backup"} or (command == "project" and action in {"add", "scan"}):
         rules["--project-path"] = ("--project-path is for existing project operations; omit it for "
                                    "initialization, registration or a workspace backup.")
@@ -1116,7 +1126,16 @@ def check_global_options(args):
     # map's positional action is a mode, not a subcommand.
     action = getattr(args, "action", None) if args.command != "map" else None
     path = [args.command] + ([action] if action else [])
-    given = {"--compact-json": args.compact_json, "--project-path": getattr(args, "project_path", None) is not None}
+    has_workspace = getattr(args, "workspace", None) is not None
+    given = {
+        "--compact-json": bool(getattr(args, "compact_json", False)),
+        "--project-path": getattr(args, "project_path", None) is not None,
+        "--config": getattr(args, "config", None) is not None,
+        "--db": getattr(args, "db", None) is not None,
+        "--workspace": has_workspace,
+        "-w": has_workspace,
+        "--chat": getattr(args, "chat", None) is not None,
+    }
     for option, message in global_option_rules(path, apply=getattr(args, "apply", False)).items():
         if given[option]:
             raise usage(message, "richi help " + " ".join(path))
@@ -1143,6 +1162,8 @@ def run(args, cli=None):
     if args.command in LAUNCHER_COMMANDS:
         raise MemoryError("Use the installed richi " + args.command + " command")
     check_global_options(args)
+    if args.command == "mcp":
+        raise MemoryError("Use the installed richi mcp command")
     if args.command == "sanitizer" and args.action == "configure":
         if all(value is None for value in (args.enabled, args.interval_hours, args.min_free_bytes,
                                            args.leftover_bytes, args.growth_bytes)):

@@ -29,6 +29,12 @@ _INSTALLATION_WIDE = {
     "setup": "Setup connects this installation to the local agent; omit workspace and storage selectors.",
     "update": "Updates affect this installation, not a workspace; omit --workspace, --config, --db and --project-path.",
 }
+_MCP_SCRUBBED_ENV = (
+    ACTIVE_RUNTIME, "RICHI_CONFIG", "RICHI_DB", "RICHI_DATA_DIR", "RICHI_WORKSPACE",
+    "RICHI_ACTIVE_CONFIG", "RICHI_ACTIVE_WORKSPACE", "RICHI_CHAT_ID", "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_AGENT",
+    "CLAUDECODE", "CURSOR_AGENT",
+)
 
 
 def launcher_parser(name):
@@ -244,6 +250,13 @@ def _rejections(command, tail):
     tail is what follows COMMAND."""
     if command in _INSTALLATION_WIDE:
         return dict.fromkeys(_STORAGE + ("project_path",), _INSTALLATION_WIDE[command])
+    if command == "mcp":
+        return dict(
+            dict.fromkeys(_STORAGE, "The MCP server opens no store; each tool call selects its chat's workspace."),
+            project_path="--project-path belongs to a tool call, not to the server; pass project_path with the call.",
+            chat_id="--chat belongs to a tool call, not to the server; pass chat with the call.",
+            compact_json="--compact-json is for JSON commands, not mcp.",
+        )
     rules = {}
     if command in {"chat", "config", "workspace", "use", "map"}:
         rules["project_path"] = "--project-path applies to knowledge commands, not " + command + "."
@@ -277,7 +290,7 @@ def check_selectors(command, tail, selectors):
                 # The rule depends on the subcommand, so a mistyped or
                 # missing one is reported instead of a misplaced option.
                 launcher_parser(command).parse_args(tail)
-            raise usage(message, "richi help " + command if command in LAUNCHER_COMMANDS | {"map"} else "richi help")
+            raise usage(message, "richi help " + command if command in LAUNCHER_COMMANDS | {"map", "mcp"} else "richi help")
 
 
 def _check_values(command, selectors, placeholder=None):
@@ -335,7 +348,7 @@ def global_option_error(argv, placeholder=None):
             return _GLOBAL_USE + "; use chat bind NAME to choose this chat's workspace."
         check_selectors(command, tail, selectors)
         _check_values(command, selectors, placeholder)
-        if command in _INSTALLATION_WIDE:
+        if command in _INSTALLATION_WIDE or command == "mcp":
             return None  # These finish before the chat is read.
         if given(chat):
             detect_chat(chat)
@@ -426,6 +439,60 @@ def _typo(command):
         raise usage("'%s' is not a richi command.%s" % (command, help_format.did_you_mean(close)), "richi help")
 
 
+def _mcp_runtime():
+    """Select the runtime that serves `richi mcp`, independent of chat or workspace env."""
+    from pathlib import Path
+    from .config import _load
+    from .runtime import describe_runtime, development_package
+    from .workspaces import _read_registry
+    candidates = []
+    registry = None
+    active_dev_sources = set()
+    try:
+        registry = _read_registry()
+        workspaces = registry["workspaces"]
+        cfg = Path(workspaces[registry["current"]]["config_file"])
+        raw = _load(cfg, required=False)
+        if raw.get("dev") is True and isinstance(raw.get("development"), dict):
+            candidates.append(raw["development"].get("source"))
+        for info in workspaces.values():
+            try:
+                ws_cfg = _load(Path(info["config_file"]), required=False)
+                if ws_cfg.get("dev") is True and isinstance(ws_cfg.get("development"), dict):
+                    src = ws_cfg["development"].get("source")
+                    if src is not None:
+                        active_dev_sources.add(Path(src).resolve())
+            except (ConfigError, OSError, KeyError, TypeError):
+                continue
+    except (ConfigError, KeyError, TypeError):
+        pass
+    root = os.environ.get("RICHI_INSTALLATION_ROOT")
+    if root and not candidates:
+        try:
+            with open(os.path.join(root, "agent-setup.json"), encoding="utf-8") as handle:
+                manifest = json.load(handle)
+            if isinstance(manifest, dict):
+                records = manifest["agents"].values() if isinstance(manifest.get("agents"), dict) else [manifest]
+                sources = {rec.get("dev_source") for rec in records
+                           if isinstance(rec, dict) and rec.get("dev_source")}
+                if len(sources) == 1:
+                    candidate = next(iter(sources))
+                    if registry is None or Path(candidate).expanduser().resolve() in active_dev_sources:
+                        candidates.append(candidate)
+        except (OSError, ValueError, TypeError):
+            pass
+    for source in candidates:
+        if not isinstance(source, (str, os.PathLike)) or not str(source):
+            continue
+        try:
+            package = development_package(source)
+            if (package / "mcp_server.py").is_file():
+                return describe_runtime(package, "dev", source)
+        except (ConfigError, OSError):
+            continue
+    return installed_runtime()
+
+
 def _emit(result, *, compact_json=False):
     print(json.dumps(result, ensure_ascii=False, indent=None if compact_json else 2,
                      separators=(",", ":") if compact_json else None))
@@ -446,7 +513,11 @@ def main(argv=None):
         if _launcher_help(command, tail):
             return 0
         asking = asks_for_help(command, tail)
-        readonly_setup = asking or (command == "setup" and ("--status" in tail or "--dry-run" in tail)) or (command == "agents" and "--status" in tail)
+        readonly_setup = (
+            asking
+            or (command == "setup" and ("--status" in tail or "--dry-run" in tail))
+            or (command == "agents" and "--status" in tail)
+        )
         # Update mutations recover under the installation lock. Status and
         # check-only ticks must not change the seed, and a journal conflict
         # must never prevent revoking automatic installation consent.
@@ -458,7 +529,7 @@ def main(argv=None):
                 chat_id = detect_chat(selectors.get("chat_id"))
                 if chat_id is not None:
                     _refuse_global_use(chat_id)
-            check_selectors(command, tail, selectors)
+            check_selectors(command, tail, dict(selectors, **({"compact_json": True} if compact_json else {})))
             _check_values(command, selectors)
         if command in {"agents", "setup"}:
             from . import agent_setup, checkpoint_setup
@@ -471,6 +542,11 @@ def main(argv=None):
             # runs afterwards through the public CLI with the same chat identity.
             from .update import command as update_command
             return _emit(update_command(tail, chat_id=selectors.get("chat_id")), compact_json=compact_json)
+        if command == "mcp" and not asking:
+            execution = runtime_command(_mcp_runtime(), ["mcp", *tail], action="mcp")
+            environment = {key: value for key, value in os.environ.items() if key not in _MCP_SCRUBBED_ENV}
+            os.execve(execution[0], execution, environment)
+            return 0
         try:
             chat_id = detect_chat(selectors.pop("chat_id", None))
         except ChatError:

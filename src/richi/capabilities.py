@@ -193,6 +193,7 @@ UNCATALOGED = {
     'init': 'Creates a store once per workspace, after the selection procedure.',
     'migrate': 'Explicit schema upgrade that backs up the store first; never automatic.',
     'map': 'Interactive browser view for people.',
+    'mcp': 'MCP stdio server that MCP clients spawn; it serves the cataloged commands as tools.',
     'help': 'Plain-text pages for people; agents read capabilities describe.',
     'capabilities': 'The catalog itself.',
     'context': 'Older full-output project view; recall is the preferred entry point.',

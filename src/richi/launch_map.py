@@ -85,9 +85,19 @@ def _known_ports(ports, database):
     return ports
 
 
+def _probe_health(port):
+    health = read_health(port)
+    if health is None and not available(port):
+        try:
+            health = read_health(port, timeout=2.5)
+        except TypeError:
+            pass
+    return health
+
+
 def healthy(port, database, runtime=None, config_file=None):
     """This storage's map on this runtime answers on the port, and it is this user's map serving it."""
-    health = read_health(port)
+    health = _probe_health(port)
     return compatible_health(health, database, runtime, config_file) and foreign_answer(port, health) is None
 
 
@@ -412,7 +422,7 @@ def _launch_locked(database, first_port, config_file, runtime_selection, config_
     restarting, _ = _store_restarts(known, served)
     transitioning, stale, foreign = [], None, None
     for port in known:
-        health = read_health(port)
+        health = _probe_health(port)
         if not restart and compatible_health(health, served, runtime_selection, config_file):
             reason = foreign_answer(port, health)
             if reason is None:
@@ -485,7 +495,7 @@ def _stop_locked(database, first_port, config_file):
     # Otherwise a map re-executing right now would be reported as not running.
     restarting, _ = _store_restarts(ports, served)
     for port in ports:
-        health = read_health(port)
+        health = _probe_health(port)
         if managed_health(health, served, config_file):
             return maps.stop(port, health).as_dict()
     if restarting:
@@ -587,7 +597,7 @@ def _pause_matching_maps(database, resolved_database, target_guards, first_port,
     for port in ports:
         if port in paused_ports:
             continue
-        health = read_health(port)
+        health = _probe_health(port)
         if not maps.is_map(health) or not _valid_health_database(health.get("database")):
             continue
         verified, reason = maps.verify(port, health)
