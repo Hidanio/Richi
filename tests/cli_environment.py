@@ -48,13 +48,21 @@ def _bindable(port):
 _PORT_BAND = None
 
 
+def _port_range():
+    # Move the usual 20000..32767 band down on machines that allocate
+    # ephemeral ports earlier. Leave the default map port (8765) outside.
+    end = min(_ephemeral_start(), 32768)
+    return max(10000, end - (32768 - 20000)), end
+
+
 def partition_ports(slot, jobs):
     """Give each test process a disjoint range for map startup and handoff."""
     global _PORT_BAND
-    width = (min(_ephemeral_start(), 32768) - 20000) // jobs
+    floor, end = _port_range()
+    width = (end - floor) // jobs
     if not 0 <= slot < jobs or width < maps.PORT_RANGE:
         raise ValueError("Invalid port partition")
-    _PORT_BAND = (20000 + slot * width, 20000 + (slot + 1) * width)
+    _PORT_BAND = (floor + slot * width, floor + (slot + 1) * width)
 
 
 def free_port(span=maps.PORT_RANGE):
@@ -65,7 +73,7 @@ def free_port(span=maps.PORT_RANGE):
     free port there can be given that very port and connect to itself; a map
     starting on it meanwhile cannot listen.
     """
-    floor, end = _PORT_BAND or (20000, min(_ephemeral_start(), 32768))
+    floor, end = _PORT_BAND or _port_range()
     for _attempt in range(200):
         if end - floor < span:
             break

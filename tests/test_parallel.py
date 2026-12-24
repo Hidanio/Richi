@@ -73,7 +73,7 @@ class ParallelTests(unittest.TestCase):
     def test_workers_keep_the_whole_map_scan_inside_their_band(self):
         span = env.maps.PORT_RANGE
         with mock.patch.object(env, "_PORT_BAND", None), \
-                mock.patch.object(env, "_ephemeral_start", return_value=20000 + 2 * span), \
+                mock.patch.object(env, "_port_range", return_value=(20000, 20000 + 2 * span)), \
                 mock.patch.object(env, "_bindable", return_value=True) as probe:
             for slot in range(2):
                 env.partition_ports(slot, 2)
@@ -87,6 +87,15 @@ class ParallelTests(unittest.TestCase):
             probe.return_value = False
             with self.assertRaises(RuntimeError):
                 env.free_port()
+
+    def test_low_ephemeral_start_still_leaves_room_for_all_update_homes(self):
+        with mock.patch.object(env, "_PORT_BAND", None), \
+                mock.patch.object(env, "_ephemeral_start", return_value=20200), \
+                mock.patch.object(env, "_bindable", return_value=True):
+            ports = sorted(matrix.scenario_ports(23))
+            self.assertGreater(ports[0], env.maps.DEFAULT_PORT)
+            self.assertLessEqual(ports[-1] + env.maps.PORT_RANGE, 20200)
+            self.assertTrue(all(b - a >= env.maps.PORT_RANGE for a, b in zip(ports, ports[1:])))
 
     def test_matrix_retries_overlapping_scans_and_refuses_exhaustion(self):
         last = 20000 + matrix.maps.PORT_RANGE - 1
@@ -135,6 +144,10 @@ class ParallelTests(unittest.TestCase):
     def test_failed_start_cleans_up_the_actual_port_only_for_its_own_map(self):
         home = object.__new__(matrix.Home)
         home.root, home.port = Path("/synthetic").resolve(), 20000
+        home.json = mock.Mock(return_value={"url": "http://127.0.0.1/"})
+        with self.assertRaises(AssertionError):
+            home.start_map(None)
+        self.assertEqual(home.port, 20000)
         home.json = mock.Mock(return_value={"url": matrix.maps.url(20001)})
         with self.assertRaises(AssertionError):
             home.start_map(None)
@@ -158,11 +171,12 @@ class ParallelTests(unittest.TestCase):
                     stop.assert_not_called()
 
     def test_matrix_preserves_all_upgrade_paths_and_limits_filtered_runs(self):
-        tags = ["v1.0.1", "v1.2.0", "v1.5.2"]
+        tags = ["v1.0.1", "v1.1.0", "v1.2.0", "v1.5.2"]
         releases = {tag: types.SimpleNamespace(tag=tag, key=matrix.version_key(tag), schemas=[1],
                                                skill=b"\nname: project-memory\n") for tag in tags}
         releases[tags[-1]].skill = b"\nname: richi\n"
         candidate = types.SimpleNamespace(version="1.5.3", schemas=[1, 2], skill=b"\nname: richi\n")
+
         def plan(jobs, only, *options):
             with mock.patch.object(matrix, "Release", return_value=candidate), \
                     mock.patch.object(matrix, "discover", return_value=tags), \
@@ -179,6 +193,9 @@ class ParallelTests(unittest.TestCase):
             _, cases, workers = run.call_args.args
             self.assertEqual(workers, jobs)
             for _, name, source, action in cases:
+                expected = {"direct": matrix.direct, "auto": matrix.automatic,
+                            "skill": matrix.legacy_skill_collision, "chain": matrix.chain}
+                self.assertIs(action.func, expected[name.split("-")[0]])
                 if name == "chain":
                     self.assertEqual(action.args[0], list(releases.values()))
                 elif name.startswith("auto-"):
@@ -192,10 +209,27 @@ class ParallelTests(unittest.TestCase):
                 full = plan(jobs, only)
                 direct = plan(jobs, only, "--part", "direct")
                 automatic = plan(jobs, only, "--part", "automatic", "--require-runtime")
+                # v1.2.0 replaces v1.1.0 as the latest release that refuses rollback.
+                collisions = ["v1.0.1"] if only else ["v1.0.1", "v1.2.0"]
                 self.assertCountEqual(direct, ["direct-" + tag for tag in selected] +
-                                      ["skill-collision-" + tag for tag in selected[:2]])
+                                      ["skill-collision-" + tag for tag in collisions])
                 self.assertCountEqual(automatic, ["auto-" + tag for tag in selected] + ([] if only else ["chain"]))
                 self.assertCountEqual(direct + automatic, full)
+
+    def test_runtime_checks_cannot_silently_skip_a_required_archive(self):
+        with mock.patch.object(matrix, "Release"), \
+                mock.patch.object(matrix, "discover", return_value=["v1.0.1"]), \
+                mock.patch.object(matrix, "build_sources"), \
+                mock.patch.object(matrix, "verify_other_runtimes") as verify, \
+                mock.patch.object(matrix, "runtime_archive", return_value=None), \
+                mock.patch.object(matrix, "run_scenarios") as run:
+            for part in ("automatic", "all"):
+                with self.subTest(part=part), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    matrix.main(["dist", "--part", part, "--require-runtime", "--verify-other-runtimes"])
+                self.assertEqual(error.exception.code, 2)
+                verify.assert_called_once()
+                verify.reset_mock()
+            run.assert_not_called()
 
     def test_direct_part_rejects_runtime_requirements(self):
         for option in (["--require-runtime"], ["--verify-other-runtimes"], ["--python-archive", "archive"]):

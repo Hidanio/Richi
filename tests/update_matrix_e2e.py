@@ -435,7 +435,7 @@ class Home:
         started = self.json("map", "--no-open")
         expected = maps.url(self.port)
         # If the launcher fell back to the next port, clean up there on failure.
-        self.port = urlsplit(started["url"]).port
+        self.port = urlsplit(started["url"]).port or self.port
         assert started["url"] == expected, started
         self.map = self.wait_for_map(release.version)
         assert self.map["pid"] == started["pid"], (started, self.map)
