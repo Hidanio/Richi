@@ -1,5 +1,6 @@
 """Read-only map Git navigation uses temporary repositories and attached evidence only."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import http.client
 import json
 from pathlib import Path
@@ -261,7 +262,8 @@ class GitMapAPITests(unittest.TestCase):
         self.assertIn("Synthetic spawn failure", payload["error"])
         self.assertEqual(self.request("/api/graph")[0], 200)
 
-    def test_next_navigation_can_start_as_soon_as_the_client_has_the_reply(self):
+    @contextmanager
+    def hold_delivered_reply(self):
         handler = self.server.RequestHandlerClass
         send = handler.send_data
         delivered, finish = threading.Event(), threading.Event()
@@ -275,14 +277,50 @@ class GitMapAPITests(unittest.TestCase):
         # The client can read Content-Length bytes before the handler returns.
         with patch.object(handler, "send_data", hold_first_reply):
             try:
-                status, shown, _ = self.api()
-                self.assertEqual(status, 200, shown)
-                self.assertTrue(delivered.wait(5))
-                status, checked, _ = self.api("check", worktree="1")
-                self.assertEqual(status, 200, checked)
-                self.assertEqual(checked["result"]["status"], "unchanged")
+                yield delivered
             finally:
                 finish.set()
+
+    def test_next_navigation_can_start_as_soon_as_the_client_has_the_reply(self):
+        with self.hold_delivered_reply() as delivered:
+            status, shown, _ = self.api()
+            self.assertEqual(status, 200, shown)
+            self.assertTrue(delivered.wait(5))
+            status, checked, _ = self.api("check", worktree="1")
+            self.assertEqual(status, 200, checked)
+            self.assertEqual(checked["result"]["status"], "unchanged")
+
+    def test_worker_start_failure_does_not_block_the_next_read(self):
+        for path in ("/api/graph", "/api/tools", "/api/git?" + urlencode(self.options())):
+            with self.subTest(path=path), self.hold_delivered_reply() as delivered:
+                with patch.object(serve.subprocess, "Popen", side_effect=OSError("Synthetic spawn failure")):
+                    status, error, _ = self.request(path)
+                self.assertEqual(status, 503, error)
+                if path.startswith("/api/git"):
+                    self.assertEqual(error["code"], "git_unavailable")
+                self.assertTrue(delivered.wait(5))
+                status, body, headers = self.request(path)
+                self.assertEqual(status, 200, body)
+                self.assertEqual("X-Richi-Store-Id" in headers, path == "/api/graph")
+
+    def test_graph_responses_are_bounded_separately_from_tools(self):
+        with patch.object(serve, "_run_graph_request", return_value=(200, {})), \
+                self.hold_delivered_reply() as first:
+            self.assertEqual(self.request("/api/graph")[0], 200)
+            self.assertTrue(first.wait(5))
+            with self.hold_delivered_reply() as second:
+                self.assertEqual(self.request("/api/graph")[0], 200)
+                self.assertTrue(second.wait(5))
+                status, error, _ = self.request("/api/graph")
+                self.assertEqual((status, error["code"]), (503, "busy"))
+                self.assertEqual(self.request("/api/tools")[0], 200)
+
+    def test_index_snapshot_does_not_block_the_next_read(self):
+        with patch.object(serve, "_run_report", side_effect=lambda *args: (200, {})), \
+                self.hold_delivered_reply() as delivered:
+            self.assertEqual(self.request("/api/search-indexes")[0], 200)
+            self.assertTrue(delivered.wait(5))
+            self.assertEqual(self.request("/api/search-indexes")[0], 200)
 
     def test_concurrent_navigation_replies_busy_without_blocking_health(self):
         started, release = threading.Event(), threading.Event()
