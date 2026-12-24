@@ -472,8 +472,11 @@ class Home:
     def owns_map(self, health):
         # Maps serve the default workspace. self.store belongs to alpha.
         database = health.get("database")
-        return (isinstance(database, str) and Path(database).resolve().is_relative_to(self.root)
-                and database in (maps.process_arguments(health["pid"]) or ()))
+        if not isinstance(database, str) or not Path(database).resolve().is_relative_to(self.root):
+            return False
+        # During handoff the PID in the health response may already be gone.
+        arguments = maps.process_arguments(health["pid"])
+        return None if not arguments else database in arguments
 
     def stop_map(self):
         current = self.health()
@@ -492,13 +495,15 @@ class Home:
         while time.monotonic() < deadline:
             current = self.health()
             if maps.is_map(current):
-                if not self.owns_map(current):
+                owned = self.owns_map(current)
+                if owned is False:
                     return
-                try:
-                    maps.stop(self.port, current)
-                except maps.Refused as exc:
-                    if not exc.retryable:
-                        return
+                if owned:
+                    try:
+                        maps.stop(self.port, current)
+                    except maps.Refused as exc:
+                        if not exc.retryable:
+                            return
             elif maps.port_free(self.port):
                 return
             time.sleep(0.2)

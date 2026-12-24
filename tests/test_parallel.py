@@ -142,9 +142,12 @@ class ParallelTests(unittest.TestCase):
         database = str(home.root / "default.sqlite3")
         for reported, actual in (("/foreign", "/foreign"), (database, "/foreign"), (database, database)):
             health = {"database": reported, "pid": 42}
-            home.health = mock.Mock(side_effect=[health, None])
+            # The original PID vanished after replying. Only its replacement
+            # can be inspected, and only for the expected synthetic store.
+            stale = {"database": database, "pid": 41}
+            home.health = mock.Mock(side_effect=[stale, health, None])
             with mock.patch.object(matrix.maps, "is_map", side_effect=bool), \
-                    mock.patch.object(matrix.maps, "process_arguments", return_value=["--db", actual]), \
+                    mock.patch.object(matrix.maps, "process_arguments", side_effect=[None, ["--db", actual]]), \
                     mock.patch.object(matrix.maps, "stop") as stop, \
                     mock.patch.object(matrix.maps, "port_free", return_value=True), \
                     mock.patch.object(matrix.time, "sleep"):
