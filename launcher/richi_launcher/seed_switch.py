@@ -220,8 +220,11 @@ def _read_inputs(ctx, state):
         # Homebrew records the bin directory containing the versioned symlink
         # and the actual executable inside Python.framework.
         alias = home / name
+        # A link through the seed would change its target during activation.
+        _check(alias.is_symlink(), "interpreter differs from pyvenv.cfg")
+        target = home / alias.readlink()
         _check("executable" in cfg and not home.resolve(strict=True).is_relative_to(prefix)
-               and alias.is_symlink() and alias.resolve(strict=True) == base,
+               and target.parent.resolve(strict=True) / target.name == base,
                "interpreter differs from pyvenv.cfg")
     links = {}
     for alias in ("python", "python3", name):
