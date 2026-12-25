@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 from richi import git_evidence, git_sources, memory, serve
 import richi_launcher
 
-from cli_environment import SCRUBBED_AGENT_VARS, free_port, stop_test_map
+from cli_environment import SCRUBBED_AGENT_VARS, free_port, map_get, stop_test_map
 
 
 @unittest.skipIf(sys.platform == "win32", "Map launch/reload targets macOS and Linux")
@@ -75,21 +75,11 @@ class WorkspaceMapTests(unittest.TestCase):
         self.processes.append((process, log_path))
         return process
 
-    @staticmethod
-    def request(port, path):
-        client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        try:
-            client.request("GET", path)
-            response = client.getresponse()
-            return response.status, response.getheader("Server"), response.read()
-        finally:
-            client.close()
-
     def health(self, port, mode="release", server_version="ProjectMemoryMap/4"):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             try:
-                status, server, payload = self.request(port, "/api/health")
+                status, server, payload = map_get(port, "/api/health", health_timeout=10)
                 health = json.loads(payload)
                 if status == 200 and health["runtime"]["mode"] == mode and server.startswith(server_version):
                     return health
@@ -119,14 +109,14 @@ class WorkspaceMapTests(unittest.TestCase):
             return memory.entry_record(connection, "task:same")
 
     def assert_knowledge(self, port, name, record):
-        status, _server, payload = self.request(port, "/api/graph")
+        status, _server, payload = map_get(port, "/api/graph")
         graph = json.loads(payload)
         self.assertEqual(status, 200, graph)
         projects = [node for node in graph["nodes"] if node["id"] == "project:shared"]
         self.assertEqual(projects[0]["title"], name + " project")
         query = urlencode({"action": "show", "ref": "entry:task:same", "source": "1",
                            "expected_updated_at": record["updated_at"]})
-        status, _server, payload = self.request(port, "/api/git?" + query)
+        status, _server, payload = map_get(port, "/api/git?" + query)
         shown = json.loads(payload)
         self.assertEqual(status, 200, shown)
         self.assertEqual(shown["result"]["content"], name + " captured worktree\n")
@@ -199,7 +189,7 @@ class WorkspaceMapTests(unittest.TestCase):
         self.create_workspace("beta")
         self.cli("workspace", "use", "beta")
         self.assertEqual(self.health(port), initial)
-        status, _server, payload = self.request(port, "/api/graph")
+        status, _server, payload = map_get(port, "/api/graph")
         graph = json.loads(payload)
         self.assertEqual(status, 200, graph)
         self.assertEqual([node["id"] for node in graph["nodes"]], ["project:default-only"])
