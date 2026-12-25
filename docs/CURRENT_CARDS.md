@@ -148,10 +148,10 @@ For focused runs, pass `-p test_punisher.py` or `-p test_card_maintenance.py`
 to unittest discover. Test subprocesses use existing `cli_environment`:
 temporary home/registry/store and no ambient chat IDs. User runtime and dev
 config are not switched. [CI](../.github/workflows/tests.yml) runs the full suite on Linux
-(Python 3.9, 3.12 and 3.15) for every pull request. On `main` and manual runs
-it adds Linux 3.14 and Intel macOS 3.9 and 3.15. The separate
-[Apple Silicon workflow](../.github/workflows/macos-latest.yml) runs the suite
-with Python 3.15 on every push to `main`, weekly and on demand.
+(Python 3.9, 3.12 and 3.15) for every pull request. On `main` it adds Linux 3.14 and Apple Silicon 3.9. The separate
+[macOS latest workflow](../.github/workflows/macos-latest.yml) runs the suite
+on Apple Silicon with Python 3.15 on every push to `main`, weekly and on demand.
+Manual runs of Tests cover both Mac versions of Python.
 
 The workflow creates children with create-only CAS and verifies them, then edges
 and search; the parent is shortened last with the original `expected_updated_at`.

@@ -22,17 +22,19 @@ retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
 
 Pull requests run the full suite on Linux with Python 3.9, 3.12 and 3.15.
-They test every upgrade path on Linux 3.9 and Intel macOS 3.15. On Intel macOS,
+They test every upgrade path on Linux 3.9 and Apple Silicon 3.15. On the Mac,
 one job runs manual upgrades and skill conflicts (`--part direct`). The other
 runs automatic upgrades, a fresh install and the full chain (`--part automatic`).
 It also tests the launcher, installer, scheduler, map and agent setup.
 Omit `--part` to run both groups together.
-Pushes to `main` and manual runs of Tests add the full suite on Linux 3.14
-and Intel macOS 3.9 and 3.15, plus upgrades on Linux 3.15 and Intel macOS 3.9.
-The separate [macOS latest workflow](../.github/workflows/macos-latest.yml)
-runs the full suite on `macos-latest` with Python 3.15 on every push to `main`,
-weekly and on demand.
-Runner shortages there cannot block a pull request or a release.
+
+On a push to `main`, Tests adds the full suite on Linux 3.14 and macOS 3.9,
+plus upgrades on Linux 3.15 and macOS 3.9. The separate
+[macOS latest workflow](../.github/workflows/macos-latest.yml) runs the
+macOS 3.15 suite once per push to `main`, weekly and on demand. It does not
+gate a pull request or a release. Manual runs of Tests include both Mac
+versions of Python. Tests and Stable release use `macos-26` on Apple Silicon
+by default.
 
 CI passes `--jobs 4` to `tests/update_matrix_e2e.py` to build tags and
 run independent test installations in parallel. Each installation keeps its
@@ -65,6 +67,10 @@ Retain the previous full build IDs and unpacked tree digests in
 `_RETIRED_TREES` so explicit update cleanup can remove unused, unmodified builds
 after all retired generations have stopped.
 Rebuild the installer and run the matrix on both architectures before rollout.
+For changes to the managed Python or launcher, run Tests twice on the same
+branch in GitHub Actions. Leave `intel` unchecked for Apple Silicon, then check
+it to run the Mac tests and upgrades on `macos-15-intel`. Both runs use the
+same Linux jobs. Neither publishes a release.
 Keep the protocol-1 wheel compatible with the original Python until legacy
 installations have another supported upgrade path.
 

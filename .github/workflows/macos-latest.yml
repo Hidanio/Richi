@@ -1,6 +1,6 @@
 name: macOS latest
-# Keep Apple Silicon coverage independent of the PR and release queues.
-# GitHub can cancel hosted ARM64 jobs before a runner accepts them.
+# This is the macOS 3.15 suite for pushes to main. Keep it independent
+# of PR and release checks when GitHub rotates the latest image.
 on:
   push:
     branches: [main]
@@ -23,5 +23,7 @@ jobs:
           python-version: '3.15'
       - run: python -m pip install . -r tests/requirements.txt
       - run: python tests/run_parallel.py --jobs 4
-      - run: python scripts/check_cli_docs.py
+      - name: Every CLI command is documented
+        if: ${{ !cancelled() }}
+        run: python scripts/check_cli_docs.py
       - run: python evals/evaluate_recall.py

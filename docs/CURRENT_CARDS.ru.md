@@ -144,11 +144,11 @@ python3 -m venv "$CARDS_VENV"
 существующий `cli_environment`: временные home/registry/store, без ambient chat
 IDs. Пользовательский runtime и dev config не переключаются. Для каждого PR
 [CI](../.github/workflows/tests.yml) запускает полный набор тестов на Linux
-с Python 3.9, 3.12 и 3.15. В `main` и при ручном запуске добавляются Linux
-с Python 3.14 и Intel macOS с Python 3.9 и 3.15. Отдельная
-[проверка на Apple Silicon](../.github/workflows/macos-latest.yml) запускает
-весь набор на Python 3.15 при каждом push в `main`, раз в неделю
-и по запросу.
+с Python 3.9, 3.12 и 3.15. В `main` добавляются Linux с Python 3.14
+и Apple Silicon с Python 3.9. Отдельная
+[проверка macOS latest](../.github/workflows/macos-latest.yml) запускает
+весь набор на Apple Silicon с Python 3.15 при каждом push в `main`, раз
+в неделю и по запросу. При ручном запуске Tests проверяет на Mac обе версии Python.
 
 Workflow создаёт детей с create-only CAS, проверяет их, затем рёбра и поиск;
 родитель сокращается последним с исходным `expected_updated_at`. Тесты
