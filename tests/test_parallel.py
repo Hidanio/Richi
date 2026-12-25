@@ -264,6 +264,10 @@ class ParallelTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 verify.assert_called_once()
                 verify.reset_mock()
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                matrix.main(["dist", "--jobs", "4", "--require-runtime"])
+            self.assertEqual(error.exception.code, 2)
+            verify.assert_not_called()
             run.assert_not_called()
 
     def test_direct_part_rejects_runtime_requirements(self):
