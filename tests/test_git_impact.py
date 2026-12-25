@@ -47,7 +47,9 @@ class GitImpactTests(unittest.TestCase):
 
     def commit(self, message):
         self.git("add", "-A")
-        self.git("commit", "-qm", message)
+        # Background maintenance can remove its lock between the file snapshots
+        # in the impact and task brief tests.
+        self.git("-c", "maintenance.auto=false", "commit", "-qm", message)
 
     def anchor(self, path="code.txt", project="repo", repo=None):
         return git_evidence.capture(str(repo or self.repo), project, path,
