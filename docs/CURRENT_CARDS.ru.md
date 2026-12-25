@@ -148,7 +148,8 @@ IDs. Пользовательский runtime и dev config не переклю�
 и Apple Silicon с Python 3.9. Отдельная
 [проверка macOS latest](../.github/workflows/macos-latest.yml) запускает
 весь набор на Apple Silicon с Python 3.15 при каждом push в `main`, раз
-в неделю и по запросу. При ручном запуске Tests проверяет на Mac обе версии Python.
+в неделю и по запросу. При ручном запуске с ветки Tests проверяет на Mac
+обе версии Python.
 
 Workflow создаёт детей с create-only CAS, проверяет их, затем рёбра и поиск;
 родитель сокращается последним с исходным `expected_updated_at`. Тесты

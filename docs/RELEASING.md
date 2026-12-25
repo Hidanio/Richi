@@ -22,19 +22,21 @@ retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
 
 Pull requests run the full suite on Linux with Python 3.9, 3.12 and 3.15.
-They test every upgrade path on Linux 3.9 and Apple Silicon 3.15. On the Mac,
-one job runs manual upgrades and skill conflicts (`--part direct`). The other
-runs automatic upgrades, a fresh install and the full chain (`--part automatic`).
-It also tests the launcher, installer, scheduler, map and agent setup.
-Omit `--part` to run both groups together.
+They test every upgrade path on Linux with Python 3.9 and on Apple Silicon
+with Python 3.15. One Mac job tests the launcher, installer, scheduler, map
+and agent setup. It builds each release tag once for all upgrade scenarios.
+For a focused local run, use `--part direct` for manual upgrades and skill
+conflicts. Use `--part automatic` for automatic upgrades, a fresh install and
+the full chain. CI runs both groups together.
 
 On a push to `main`, Tests adds the full suite on Linux 3.14 and macOS 3.9,
 plus upgrades on Linux 3.15 and macOS 3.9. The separate
 [macOS latest workflow](../.github/workflows/macos-latest.yml) runs the
 macOS 3.15 suite once per push to `main`, weekly and on demand. It does not
-gate a pull request or a release. Manual runs of Tests include both Mac
-versions of Python. Tests and Stable release use `macos-26` on Apple Silicon
-by default.
+gate a pull request or a release. When run manually on a branch,
+Tests covers Python 3.9 and 3.15 on the Mac. On a `v*` tag a manual run
+compares rankings only. Tests and Stable release use `macos-26` on Apple
+Silicon by default.
 
 CI passes `--jobs 4` to `tests/update_matrix_e2e.py` to build tags and
 run independent test installations in parallel. Each installation keeps its
