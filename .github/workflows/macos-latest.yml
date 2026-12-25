@@ -2,6 +2,8 @@ name: macOS latest
 # Keep Apple Silicon coverage independent of the PR and release queues.
 # GitHub can cancel hosted ARM64 jobs before a runner accepts them.
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: '17 5 * * 2'
   workflow_dispatch:

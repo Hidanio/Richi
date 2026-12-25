@@ -151,7 +151,7 @@ config are not switched. [CI](../.github/workflows/tests.yml) runs the full suit
 (Python 3.9, 3.12 and 3.15) for every pull request. On `main` and manual runs
 it adds Linux 3.14 and Intel macOS 3.9 and 3.15. The separate
 [Apple Silicon workflow](../.github/workflows/macos-latest.yml) runs the suite
-on Python 3.15 weekly and on demand.
+with Python 3.15 on every push to `main`, weekly and on demand.
 
 The workflow creates children with create-only CAS and verifies them, then edges
 and search; the parent is shortened last with the original `expected_updated_at`.
