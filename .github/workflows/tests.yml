@@ -185,7 +185,8 @@ jobs:
               print(f"Testing v{version} to local {candidate}")
       - run: python -m build --wheel --outdir dist
       - run: python -m pip install --no-deps dist/*.whl
-      - run: python scripts/release_manifest.py dist/*.whl
+      - id: manifest
+        run: python scripts/release_manifest.py dist/*.whl
       - name: Test the macOS launcher, scheduler and agent setup on the candidate wheel
         if: github.event_name == 'pull_request' && runner.os == 'macOS'
         run: |
@@ -196,3 +197,10 @@ jobs:
             test_runtime_selection test_checkpoint_setup test_mcp_setup test_launcher test_map_control
       # Build each tag once for both direct and automatic upgrades.
       - run: python tests/update_matrix_e2e.py dist --jobs 4 --require-runtime
+      # The direct checks are independent of the launcher suite and private Python.
+      # Keep their diagnostics on a failed PR without clearing the original failure.
+      - name: Diagnose direct upgrades after a Mac PR failure
+        if: >-
+          failure() && !cancelled() && steps.manifest.outcome == 'success' &&
+          github.event_name == 'pull_request' && runner.os == 'macOS'
+        run: python tests/update_matrix_e2e.py dist --jobs 4 --part direct

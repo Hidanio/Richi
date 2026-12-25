@@ -27,7 +27,9 @@ with Python 3.15. One Mac job tests the launcher, installer, scheduler, map
 and agent setup. It builds each release tag once for all upgrade scenarios.
 For a focused local run, use `--part direct` for manual upgrades and skill
 conflicts. Use `--part automatic` for automatic upgrades, a fresh install and
-the full chain. CI runs both groups together.
+the full chain. CI runs both groups together. On a Mac PR failure after the
+manifest is ready, CI runs the direct checks separately for diagnostics.
+The original failure still fails the job.
 
 On a push to `main`, Tests adds the full suite on Linux 3.14 and macOS 3.9,
 plus upgrades on Linux 3.15 and macOS 3.9. The separate
