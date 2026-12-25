@@ -147,7 +147,8 @@ IDs. Пользовательский runtime и dev config не переклю�
 с Python 3.9, 3.12 и 3.15. В `main` и при ручном запуске добавляются Linux
 с Python 3.14 и Intel macOS с Python 3.9 и 3.15. Отдельная
 [проверка на Apple Silicon](../.github/workflows/macos-latest.yml) запускает
-весь набор на Python 3.15 раз в неделю и по запросу.
+весь набор на Python 3.15 при каждом push в `main`, раз в неделю
+и по запросу.
 
 Workflow создаёт детей с create-only CAS, проверяет их, затем рёбра и поиск;
 родитель сокращается последним с исходным `expected_updated_at`. Тесты
