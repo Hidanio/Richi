@@ -45,7 +45,30 @@ def _bindable(port):
             return False
 
 
-def free_port(span=maps.PORT_RANGE):
+_PORT_BAND = None
+
+
+def _port_range():
+    # Prefer the wider unprivileged interval on either side of the default
+    # map's scan. Keep the usual 20000..32767 band on standard hosts.
+    end = min(_ephemeral_start(), 32768)
+    above = maps.DEFAULT_PORT + maps.PORT_RANGE
+    if end - above < maps.DEFAULT_PORT - 1024:
+        return 1024, min(end, maps.DEFAULT_PORT)
+    return max(above, end - (32768 - 20000)), end
+
+
+def partition_ports(slot, jobs):
+    """Give each test process a disjoint range for map startup and handoff."""
+    global _PORT_BAND
+    floor, end = _port_range()
+    width = (end - floor) // jobs
+    if not 0 <= slot < jobs or width < maps.PORT_RANGE:
+        raise ValueError("Invalid port partition")
+    _PORT_BAND = (floor + slot * width, floor + (slot + 1) * width)
+
+
+def free_port(span=maps.PORT_RANGE, *, allow_ephemeral=True):
     """An unused loopback port followed by span - 1 unused ones, below the ephemeral range.
 
     Map lookups then never reach a developer's real map. Inside the ephemeral
@@ -53,13 +76,15 @@ def free_port(span=maps.PORT_RANGE):
     free port there can be given that very port and connect to itself; a map
     starting on it meanwhile cannot listen.
     """
-    ceiling = min(_ephemeral_start(), 32768) - span
+    floor, end = _PORT_BAND or _port_range()
     for _attempt in range(200):
-        if ceiling <= 20000:
+        if end - floor < span:
             break
-        first = random.randrange(20000, ceiling)
+        first = random.randrange(floor, end - span + 1)
         if all(_bindable(port) for port in range(first, first + span)):
             return first
+    if _PORT_BAND or not allow_ephemeral:
+        raise RuntimeError("No free test port range below the ephemeral ports")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         return reservation.getsockname()[1]

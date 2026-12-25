@@ -763,6 +763,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
     capabilities = list(CAPABILITIES) if capabilities is None else capabilities
     export_lock, sanitizer_lock, punisher_lock = threading.Lock(), threading.Lock(), threading.Lock()
     tools_lock, index_lock, build_lock, git_lock, freshness_lock = (threading.Lock() for _ in range(5))
+    # Keep at most two large exports per endpoint in memory, including any
+    # response still draining when the next worker starts.
+    graph_slots, tools_slots = threading.BoundedSemaphore(2), threading.BoundedSemaphore(2)
     scan_progress, freshness_progress = ScanProgress(), ScanProgress()
     store_identity = json.dumps([workspace, str(database)], ensure_ascii=True, separators=(",", ":"))
     punisher_store_key = hashlib.sha256(store_identity.encode("ascii")).hexdigest()
@@ -1138,9 +1141,9 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     if status == 200:
                         with build_lock:
                             payload.update(editing=editing, build=build.copy() if editing else None)
-                    return self.send_data(status, payload)
                 finally:
                     index_lock.release()
+                return self.send_data(status, payload)
             if url.path == "/api/search-indexes/build" and not url.query:
                 if self.require_edit_key():
                     with build_lock:
@@ -1167,11 +1170,12 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                     return self.send_data(503, {"error": "Git navigation in progress; try again", "code": "busy"})
                 try:
                     status, payload = _run_git_request(database, options, runtime, config_file, workspace, config_required)
-                    return self.send_data(status, payload)
                 except OSError:
-                    return self.send_data(503, {"error": "Git navigation is unavailable", "code": "git_unavailable"})
+                    status, payload = 503, {"error": "Git navigation is unavailable", "code": "git_unavailable"}
                 finally:
                     git_lock.release()
+                # The client can start its next navigation before send_data returns.
+                return self.send_data(status, payload)
             if url.path == "/api/checkpoint-hooks" and not url.query:
                 return hook_settings.handle(self, agents_read_lock)
             if url.path == "/api/writing-skill" and not url.query:
@@ -1248,19 +1252,29 @@ def handler_for(database, config_file=None, runtime=None, config_required=False,
                         or len(tool_id) > 200 or any(ord(char) < 32 or ord(char) == 127 for char in tool_id)))):
                 return self.send_data(400, {"error": "Flags must be 0 or 1"})
             flags = ["--" + key.replace("_", "-") for key, value in params.items() if key != "tool" and value == ["1"]]
-            request_lock = tools_lock if url.path == "/api/tools" else export_lock
+            catalog = url.path == "/api/tools"
+            request_lock, slots = (tools_lock, tools_slots) if catalog else (export_lock, graph_slots)
+            busy = {"error": "Export in progress; try Refresh again", "code": "busy"}
+            # Rejections do not buffer an export or reserve a worker.
             if not request_lock.acquire(blocking=False):
-                return self.send_data(503, {"error": "Export in progress; try Refresh again", "code": "busy"})
-            try:
-                if url.path == "/api/tools":
-                    status, payload = _run_graph_request(database, flags, runtime, config_file, workspace,
-                                                        config_required, catalog=True, tool_id=tool_id)
-                else:
-                    status, payload = _run_graph_request(database, flags, runtime, config_file, workspace, config_required)
-                    return self.send_data(status, payload, extra_headers=(("X-Richi-Store-Id", map_access.store_id(database)),))
-                return self.send_data(status, payload)
-            finally:
+                return self.send_data(503, busy)
+            if not slots.acquire(blocking=False):
                 request_lock.release()
+                return self.send_data(503, busy)
+            try:
+                try:
+                    if catalog:
+                        status, payload = _run_graph_request(database, flags, runtime, config_file, workspace,
+                                                            config_required, catalog=True, tool_id=tool_id)
+                        headers = ()
+                    else:
+                        status, payload = _run_graph_request(database, flags, runtime, config_file, workspace, config_required)
+                        headers = (("X-Richi-Store-Id", map_access.store_id(database)),)
+                finally:
+                    request_lock.release()
+                return self.send_data(status, payload, extra_headers=headers)
+            finally:
+                slots.release()
 
         def do_HEAD(self):
             return self.answer(self.get)

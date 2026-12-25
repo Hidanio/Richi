@@ -20,6 +20,10 @@ import time
 import unittest
 from unittest import mock
 
+try:
+    from cli_environment import free_port
+except ModuleNotFoundError:
+    from tests.cli_environment import free_port
 from richi import agent_commands, agents, map_access, memory, private_files, rules, serve, skill_catalog
 from richi_launcher import config, workspaces
 
@@ -723,9 +727,7 @@ class MapKeyLifetimeTests(unittest.TestCase):
             conn.close()
 
     def serve(self, command=None, **environment):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+        port = free_port()
         command = ([*command, str(port)] if command is not None
                    else [sys.executable, "-m", "richi.serve", "--db", str(self.database), "--port", str(port)])
         process = subprocess.Popen(command, env=dict(os.environ, **environment), stdout=subprocess.PIPE,

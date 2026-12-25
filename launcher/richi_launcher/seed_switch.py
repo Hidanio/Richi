@@ -212,10 +212,20 @@ def _read_inputs(ctx, state):
     version = releases.version_tuple(cfg["version"])
     name = "python%d.%d" % version[:2]
     base = (prefix / "bin/python").resolve(strict=True)
-    _check(base.is_file() and not base.is_relative_to(prefix)
-           and Path(cfg["home"]).is_absolute() and Path(cfg["home"]).resolve(strict=True) == base.parent
+    home = Path(cfg["home"])
+    _check(base.is_file() and not base.is_relative_to(prefix) and home.is_absolute()
            and ("executable" not in cfg or Path(cfg["executable"]).resolve(strict=True) == base),
            "interpreter differs from pyvenv.cfg")
+    if home.resolve(strict=True) != base.parent:
+        # Homebrew records the bin directory containing the versioned symlink
+        # and the actual executable inside Python.framework.
+        alias = home / name
+        # A link through the seed would change its target during activation.
+        _check(alias.is_symlink(), "interpreter differs from pyvenv.cfg")
+        target = home / alias.readlink()
+        _check("executable" in cfg and not home.resolve(strict=True).is_relative_to(prefix)
+               and target.parent.resolve(strict=True) / target.name == base,
+               "interpreter differs from pyvenv.cfg")
     links = {}
     for alias in ("python", "python3", name):
         path = prefix / "bin" / alias

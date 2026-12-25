@@ -25,7 +25,11 @@ cannot hand maps off, so the candidate must: its maps follow by themselves, and 
 person's next terminal command replaces older ones, while commands of agents and
 scripts leave them alone.
 
-Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--list]
+Usage: python tests/update_matrix_e2e.py DIST [--from vX.Y.Z]... [--jobs N] [--list]
+--part direct runs manual updates and skill collisions. --part automatic runs
+automatic updates, runtime installation and the chain. The default runs both.
+--jobs runs up to four independent builds or homes at once (default one).
+All transitions inside each home stay sequential, including the full chain.
 DIST holds the candidate's wheel and its richi-release.json; install that wheel in
 the running Python first. The newest selected source also runs a second automatic
 update with the pinned Python archive (downloaded once or supplied locally by
@@ -33,7 +37,7 @@ update with the pinned Python archive (downloaded once or supplied locally by
 package; building a tag fetches its build backend.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from functools import partial
 import io
@@ -48,12 +52,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
+import traceback
+from urllib.parse import urlsplit
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
-from cli_environment import cli_environment, synthetic_port  # noqa: E402
+if str(ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tests"))
+from cli_environment import cli_environment, free_port  # noqa: E402
 import test_update_e2e  # noqa: E402
 from richi_launcher import managed_runtime, maps  # noqa: E402
 
@@ -275,11 +283,11 @@ def check_recall_format(name, answer, stdout_chars, stemmed, has_freshness=False
 class Home:
     """One synthetic user with a release installed by its own installer."""
 
-    def __init__(self, work, name, release):
+    def __init__(self, work, name, release, port, read_lock):
         self.name, self.root = name, work / name
         self.root.mkdir()
         # Every map command addresses this unused port range, never a real map.
-        self.port = int(synthetic_port())
+        self.port, self.read_lock = port, read_lock
         self.env = cli_environment(self.root, SHELL="/bin/zsh", RICHI_PORT=str(self.port))
         for key in [key for key in self.env if key.startswith("CLAUDE") or key in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}]:
             self.env.pop(key)
@@ -356,7 +364,9 @@ class Home:
                 check_recall_format(name, value, len(raw), release.stemmed_recall, release.freshness_recall)
             return name, knowledge(value)
 
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        # Exercise the same store with all eight readers. Join the batch before
+        # another home starts reading, even if one query failed.
+        with self.read_lock, ThreadPoolExecutor(max_workers=8) as pool:
             return dict(pool.map(answer, QUERIES.items()))
 
     def verify(self, release):
@@ -425,7 +435,10 @@ class Home:
 
     def start_map(self, release):
         started = self.json("map", "--no-open")
-        assert started["url"] == maps.url(self.port), started
+        expected = maps.url(self.port)
+        # If the launcher fell back to the next port, clean up there on failure.
+        self.port = urlsplit(started["url"]).port or self.port
+        assert started["url"] == expected, started
         self.map = self.wait_for_map(release.version)
         assert self.map["pid"] == started["pid"], (started, self.map)
 
@@ -460,7 +473,18 @@ class Home:
             assert self.json("map", "--no-open")["status"] == "existing"
         self.map = after
 
+    def owns_map(self, health):
+        # Maps serve the default workspace. self.store belongs to alpha.
+        database = health.get("database")
+        if not isinstance(database, str) or not Path(database).resolve().is_relative_to(self.root):
+            return False
+        # During handoff the PID in the health response may already be gone.
+        arguments = maps.process_arguments(health["pid"])
+        return None if not arguments else database in arguments
+
     def stop_map(self):
+        current = self.health()
+        assert maps.is_map(current) and current["pid"] == self.map["pid"] and self.owns_map(current), current
         stopped = self.json("map", "stop")
         assert (stopped["status"], stopped["pid"], stopped["exited"]) == ("stopped", self.map["pid"], True), stopped
         assert maps.port_free(self.port) and self.json("map", "stop")["status"] == "not_running"
@@ -475,11 +499,15 @@ class Home:
         while time.monotonic() < deadline:
             current = self.health()
             if maps.is_map(current):
-                try:
-                    maps.stop(self.port, current)
-                except maps.Refused as exc:
-                    if not exc.retryable:
-                        return
+                owned = self.owns_map(current)
+                if owned is False:
+                    return
+                if owned:
+                    try:
+                        maps.stop(self.port, current)
+                    except maps.Refused as exc:
+                        if not exc.retryable:
+                            return
             elif maps.port_free(self.port):
                 return
             time.sleep(0.2)
@@ -680,7 +708,7 @@ def fresh_runtime(work, candidate, archive):
     """Run the actual online installer against the pinned archive and candidate feed."""
     root = work / "fresh"
     root.mkdir()
-    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(synthetic_port()))
+    env = cli_environment(root, SHELL="/bin/sh", RICHI_PORT=str(free_port(allow_ephemeral=False)))
     installer = candidate.installer
     if not installer.exists():
         installer = root / "richi-installer.pyz"
@@ -895,11 +923,83 @@ def chain(sources, candidate, home):
     home.stop_map()
 
 
+def run_tasks(tasks, execute, jobs):
+    # Preserve serial fail-fast behavior. Report every failure in parallel.
+    if jobs == 1:
+        for label, item in tasks:
+            try:
+                execute(item)
+            except SystemExit as exc:
+                raise RuntimeError(f"{label} exited early") from exc
+        return
+    failed = []
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = {pool.submit(execute, item): label for label, item in tasks}
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except (Exception, SystemExit):
+                failed.append(futures[future])
+                print(f"Failed {futures[future]}\n{traceback.format_exc()}", flush=True)
+    if failed:
+        raise RuntimeError("Failed tasks: " + ", ".join(failed))
+
+
+def build_sources(work, selected, jobs):
+    def timed_build(tag):
+        started = time.monotonic()
+        source = build(tag, work)
+        sources[tag] = source
+        print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
+
+    sources = {}
+    run_tasks(((tag, tag) for tag in selected), timed_build, jobs)
+    return sources
+
+
+def scenario_ports(count):
+    """Keep handoff scans disjoint even before the maps start listening."""
+    reserved = set()
+    for _ in range(count):
+        for attempt in range(100):
+            port = free_port(allow_ephemeral=False)
+            span = range(port, port + maps.PORT_RANGE)
+            if reserved.isdisjoint(span):
+                reserved.update(span)
+                yield port
+                break
+        else:
+            raise RuntimeError("Could not find non-overlapping map port ranges")
+
+
+def run_scenarios(work, runs, jobs):
+    read_lock = threading.Lock()
+
+    ports = scenario_ports(len(runs))
+    lock = threading.Lock()
+
+    def execute(case):
+        label, name, first, scenario = case
+        with lock:
+            port = next(ports)
+        started = time.monotonic()
+        with closing(Home(work, name, first, port, read_lock)) as home:
+            scenario(home)
+        print("Passed {} in {:.0f}s (agents: {}; store schema {})".format(
+            label, time.monotonic() - started, ", ".join(home.agents), home.schema), flush=True)
+
+    run_tasks(((case[0], case) for case in runs), execute, jobs)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("dist", type=Path, help="Directory with the candidate's wheel and richi-release.json")
     parser.add_argument("--from", dest="only", action="append", metavar="TAG",
                         help="Run only this source release (repeatable); skips the chained path")
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=1,
+                        help="Concurrent tag builds or independent test homes (default 1)")
+    parser.add_argument("--part", choices=("all", "direct", "automatic"), default="all",
+                        help="Direct updates and skill collisions, or automatic updates, runtime and chain")
     parser.add_argument("--list", action="store_true", help="Print the source releases and exit")
     parser.add_argument("--python-archive", type=Path, help="Local copy of this platform's pinned Python archive")
     parser.add_argument("--require-runtime", action="store_true",
@@ -907,6 +1007,8 @@ def main(argv=None):
     parser.add_argument("--verify-other-runtimes", action="store_true",
                         help="Also download, unpack and hash each non-native Python archive (case-sensitive disk)")
     args = parser.parse_args(argv)
+    if args.part == "direct" and (args.require_runtime or args.python_archive or args.verify_other_runtimes):
+        parser.error("Runtime checks require --part automatic or --part all")
     with tempfile.TemporaryDirectory(prefix="richi-update-matrix-") as directory:
         work = Path(directory).resolve()
         candidate = Release(args.dist.resolve(), work)
@@ -921,45 +1023,40 @@ def main(argv=None):
             parser.error("Not a source for {}: {} (sources: {})".format(candidate.version, " ".join(unknown), " ".join(tags)))
         (work / "offline.py").write_text(matrix_runner())
         selected = [tag for tag in tags if not args.only or tag in args.only]
-        sources = {}
-        for tag in selected:
-            started = time.monotonic()
-            sources[tag] = build(tag, work)
-            print("Built {} in {:.0f}s".format(tag, time.monotonic() - started), flush=True)
-        runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
-                for tag in selected]
-        if args.verify_other_runtimes:
-            verify_other_runtimes(work)
-        archive = runtime_archive(work, args.python_archive)
-        if args.require_runtime and not archive:
-            parser.error("This job requires a pinned Python runtime for the current platform")
-        if archive:
-            fresh_runtime(work, candidate, archive)
-            print("Passed fresh private Python installation", flush=True)
+        sources = build_sources(work, selected, args.jobs)
         latest = max(selected, key=version_key)
-        for tag in selected:
-            fixture = archive if tag == latest else None
-            label = "automatic " + tag + (" with private Python" if fixture else "")
-            runs.append((label, "auto-" + tag, sources[tag],
-                         partial(automatic, sources[tag], candidate, archive=fixture)))
-        legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
-        if b"\nname: richi\n" in candidate.skill:
-            # Keep the latest published source for each actual rollback outcome.
-            for source in {rollback_allowed(release, candidate): release for release in legacy}.values():
-                runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
-                             partial(legacy_skill_collision, source, candidate)))
-        if not args.only and len(tags) > 1:
+        runs = []
+        if args.part != "automatic":
+            runs = [("direct " + tag, "direct-" + tag, sources[tag], partial(direct, sources[tag], candidate))
+                    for tag in selected]
+        if args.part != "direct":
+            if args.verify_other_runtimes:
+                verify_other_runtimes(work)
+            archive = runtime_archive(work, args.python_archive)
+            if args.require_runtime and not archive:
+                parser.error("This job requires a pinned Python runtime for the current platform")
+            if archive:
+                fresh_runtime(work, candidate, archive)
+                print("Passed fresh private Python installation", flush=True)
+            for tag in selected:
+                fixture = archive if tag == latest else None
+                label = "automatic " + tag + (" with private Python" if fixture else "")
+                runs.append((label, "auto-" + tag, sources[tag],
+                             partial(automatic, sources[tag], candidate, archive=fixture)))
+        if args.part != "automatic":
+            legacy = [sources[tag] for tag in selected if b"\nname: project-memory\n" in sources[tag].skill]
+            if b"\nname: richi\n" in candidate.skill:
+                # Keep the latest published source for each actual rollback outcome.
+                for source in {rollback_allowed(release, candidate): release for release in legacy}.values():
+                    runs.append(("user skill collision from " + source.tag, "skill-collision-" + source.tag, source,
+                                 partial(legacy_skill_collision, source, candidate)))
+        if args.part != "direct" and not args.only and len(tags) > 1:
             runs.append(("chain " + " -> ".join(tags + ["v" + candidate.version]), "chain", sources[tags[0]],
                          partial(chain, [sources[tag] for tag in tags], candidate)))
-        for label, name, first, scenario in runs:
-            started = time.monotonic()
-            home = Home(work, name, first)
-            try:
-                scenario(home)
-            finally:
-                home.close()
-            print("Passed {} in {:.0f}s (agents: {}; store schema {})".format(
-                label, time.monotonic() - started, ", ".join(home.agents), home.schema), flush=True)
+        if args.jobs > 1:
+            # Start the longest paths early. Keep source order within each group.
+            runs.sort(key=lambda case: case[1] not in ("chain", "auto-" + latest))
+        run_scenarios(work, runs, args.jobs)
     print("Update matrix passed for Richi {} from {}".format(candidate.version, ", ".join(selected)))
     return 0
 

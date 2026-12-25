@@ -90,6 +90,37 @@ class SeedSwitchTests(unittest.TestCase):
         self.assertEqual(settings["home"], str(self.target.parent))
         self.assertEqual(settings["executable"], str(self.target))
 
+    def test_versioned_home_link_must_agree_with_the_seed_and_recorded_executable(self):
+        self.seed("3.15.2")
+        home = self.prefix.parent / "opt/bin"
+        home.mkdir(parents=True)
+        alias = home / self.base.name
+        alias.symlink_to(self.base)
+        cfg = self.cfg.read_text().replace(str(self.base.parent), str(home))
+        self.cfg.write_text(cfg)
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        other = home / "other"
+        other.write_bytes(b"other")
+        self.cfg.write_text(cfg + f"executable = {other}\n")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        self.cfg.write_text(cfg + f"executable = {self.base}\n")
+        alias.unlink()
+        alias.symlink_to(other)
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        alias.unlink()
+        alias.symlink_to(self.bin / "python")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        with self.assertRaises(ConfigError):
+            self.plan()
+        alias.unlink()
+        alias.symlink_to(Path("../../old/bin") / self.base.name)
+        self.cfg.write_text(cfg.replace(str(home), str(self.bin)) + f"executable = {self.base}\n")
+        self.assertFalse(seed_switch.eligible(self.ctx, self.state))
+        self.cfg.write_text(cfg + f"executable = {self.base}\n")
+        self.commit()
+        self.assertEqual(alias.resolve(strict=True), self.base)
+        self.assertEqual(self.base.read_bytes(), b"external")
+
     def test_pending_requires_the_observed_generation(self):
         from richi_launcher import managed_runtime, runtime_transition
         self.seed()

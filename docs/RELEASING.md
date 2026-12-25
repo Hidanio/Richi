@@ -22,13 +22,21 @@ retrying publication.
 Published versions must not be replaced: corrections get a new version and tag.
 
 Pull requests run the full suite on Linux with Python 3.9, 3.12 and 3.15.
-They test every upgrade path on Linux 3.9 and Intel macOS 3.15. The Mac job
-also tests the launcher, installer, scheduler, map and agent setup.
+They test every upgrade path on Linux 3.9 and Intel macOS 3.15. On Intel macOS,
+one job runs manual upgrades and skill conflicts (`--part direct`). The other
+runs automatic upgrades, a fresh install and the full chain (`--part automatic`).
+It also tests the launcher, installer, scheduler, map and agent setup.
+Omit `--part` to run both groups together.
 Pushes to `main` and manual runs of Tests add the full suite on Linux 3.14
 and Intel macOS 3.9 and 3.15, plus upgrades on Linux 3.15 and Intel macOS 3.9.
 The separate [macOS latest workflow](../.github/workflows/macos-latest.yml)
 runs the full suite on `macos-latest` with Python 3.15 weekly and on demand.
 Runner shortages there cannot block a pull request or a release.
+
+CI passes `--jobs 4` to `tests/update_matrix_e2e.py` to build tags and
+run independent test installations in parallel. Each installation keeps its
+own port range. The chain still visits each release in order. Omit the option
+to reproduce the same scenarios sequentially.
 
 The newest selected source also runs the candidate's updater a second time
 with the same wheel and a pinned standalone Python archive. This checks both
@@ -36,8 +44,8 @@ release environments and the original launcher, then checks another scheduled
 run and offline rollback where compatible. To repeat with a local copy of the
 matching archive, pass `--python-archive PATH` to `tests/update_matrix_e2e.py`.
 The updater checks its size and digest even for a local copy.
-Both CI workflows pass `--require-runtime` so missing platform support fails
-the job. Local runs on unsupported platforms can still test wheel updates
+CI jobs that install private Python pass `--require-runtime` so missing
+platform support fails the job. Local runs on unsupported platforms can still test wheel updates
 without that flag.
 The matrix also installs the candidate from scratch using the same archive,
 changes `XDG_DATA_HOME` and checks that a repeat needs no runtime download.
