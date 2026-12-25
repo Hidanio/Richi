@@ -19,7 +19,7 @@ import richi_launcher
 from richi_launcher.config import ConfigError
 from richi_launcher.runtime import current_runtime, describe_runtime
 
-from cli_environment import cli_environment, free_port, isolate_cli
+from cli_environment import cli_environment, free_port, isolate_cli, map_get
 
 
 class MapDevelopmentTests(unittest.TestCase):
@@ -110,15 +110,12 @@ class MapDevelopmentTests(unittest.TestCase):
                 serve.handler_for(database, config, runtime, config_required=True))
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
-            client = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
             try:
-                client.request("GET", "/api/graph")
-                response = client.getresponse()
-                payload = json.loads(response.read())
-                self.assertEqual(response.status, 200, payload)
+                status, _server, body = map_get(server.server_address[1], "/api/graph")
+                payload = json.loads(body)
+                self.assertEqual(status, 200, payload)
                 self.assertTrue(payload["dev_fixture"])
             finally:
-                client.close()
                 server.shutdown()
                 server.server_close()
                 worker.join(timeout=5)
@@ -141,17 +138,13 @@ class MapDevelopmentTests(unittest.TestCase):
                 def wait_for(mode):
                     deadline = time.monotonic() + 20
                     while time.monotonic() < deadline and process.poll() is None:
-                        client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
                         try:
-                            client.request("GET", "/api/health")
-                            response = client.getresponse()
-                            health = json.loads(response.read())
-                            if response.status == 200 and health["runtime"]["mode"] == mode:
+                            status, _server, payload = map_get(port, "/api/health")
+                            health = json.loads(payload)
+                            if status == 200 and health["runtime"]["mode"] == mode:
                                 return health
                         except (OSError, ValueError, http.client.HTTPException):
                             pass
-                        finally:
-                            client.close()
                         time.sleep(0.1)
                     self.fail("Default-config transition failed: " + log_path.read_text())
                 try:
@@ -197,20 +190,12 @@ class MapDevelopmentTests(unittest.TestCase):
             with log_path.open("w+") as log:
                 process = subprocess.Popen(command + ["map", "serve", "--port", str(port)],
                                            cwd=root, env=environment, stdout=log, stderr=log)
-                def request(path):
-                    client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-                    try:
-                        client.request("GET", path)
-                        response = client.getresponse()
-                        return response.status, response.getheader("Server"), response.read()
-                    finally:
-                        client.close()
 
                 def wait_for_runtime(mode, server_version="ProjectMemoryMap/4"):
                     deadline = time.monotonic() + 20
                     while time.monotonic() < deadline and process.poll() is None:
                         try:
-                            status, server, payload = request("/api/health")
+                            status, server, payload = map_get(port, "/api/health")
                             health = json.loads(payload)
                             if status == 200 and server.startswith(server_version) and health["runtime"]["mode"] == mode:
                                 return health
@@ -253,7 +238,7 @@ class MapDevelopmentTests(unittest.TestCase):
                     reloaded = wait_for_runtime("dev", "ProjectMemoryMap/5")
                     self.assertEqual(reloaded, initial)
                     self.assertIsNone(process.poll())
-                    status, _server, payload = request("/api/graph")
+                    status, _server, payload = map_get(port, "/api/graph")
                     self.assertEqual(status, 200, payload)
                     self.assertIn("nodes", json.loads(payload))
                     # Syntactically valid but broken imports must fail preflight
@@ -265,13 +250,13 @@ class MapDevelopmentTests(unittest.TestCase):
                         self.assertIsNone(process.poll())
                         self.assertLess(time.monotonic(), deadline, "Broken runtime was not rejected")
                         time.sleep(0.1)
-                    self.assertEqual(request("/api/health")[0], 200)
+                    self.assertEqual(map_get(port, "/api/health")[0], 200)
                     change_mode("false")
                     shutil.rmtree(checkout)
                     assert_reused()
                     restored = wait_for_runtime("release")
                     self.assertEqual(restored, fixed)
-                    status, _server, payload = request("/api/graph")
+                    status, _server, payload = map_get(port, "/api/graph")
                     self.assertEqual(status, 200, payload)
                 finally:
                     if process.poll() is None:

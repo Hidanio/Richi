@@ -95,6 +95,26 @@ def synthetic_port():
     return str(free_port())
 
 
+def map_get(port, path, *, health_timeout=2):
+    """Read one response from a loopback map, including the runtime version header."""
+    from contextlib import closing
+    import http.client
+    from richi import serve
+
+    # Workers finish before the server sends headers. Allow time to receive
+    # the server's timeout response, including a 503, without retrying the GET.
+    timeouts = {
+        "/api/health": health_timeout,
+        "/api/graph": serve.GRAPH_WORKER_TIMEOUT + 5,
+        "/api/git": serve.GIT_WORKER_TIMEOUT + 5,
+    }
+    timeout = timeouts[urlsplit(path).path]
+    with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)) as client:
+        client.request("GET", path)
+        response = client.getresponse()
+        return response.status, response.getheader("Server"), response.read()
+
+
 def stop_test_map(started, database):
     """Wait for a detached map to finish writing its disposable store before removing the directory."""
     pid = started["pid"]
