@@ -212,11 +212,13 @@ class ParallelTests(unittest.TestCase):
         def plan(jobs, only, *options):
             with mock.patch.object(matrix, "Release", return_value=candidate), \
                     mock.patch.object(matrix, "discover", return_value=tags), \
-                    mock.patch.object(matrix, "build", side_effect=lambda tag, work: releases[tag]), \
+                    mock.patch.object(matrix, "build", side_effect=lambda tag, work: releases[tag]) as builds, \
                     mock.patch.object(matrix, "runtime_archive", return_value="archive") as archive, \
                     mock.patch.object(matrix, "fresh_runtime") as fresh, \
                     mock.patch.object(matrix, "run_scenarios") as run, redirect_stdout(io.StringIO()):
                 matrix.main(["dist", "--jobs", str(jobs), *only, *options])
+            expected_tags = tags[:1] if only else tags
+            self.assertCountEqual([call.args[0] for call in builds.call_args_list], expected_tags)
             if "direct" in options:
                 archive.assert_not_called()
                 fresh.assert_not_called()
@@ -239,6 +241,7 @@ class ParallelTests(unittest.TestCase):
             for only in ([], ["--from", tags[0]]):
                 selected = tags[:1] if only else tags
                 full = plan(jobs, only)
+                self.assertCountEqual(plan(jobs, only, "--require-runtime"), full)
                 direct = plan(jobs, only, "--part", "direct")
                 automatic = plan(jobs, only, "--part", "automatic", "--require-runtime")
                 # v1.2.0 replaces v1.1.0 as the latest release that refuses rollback.
@@ -261,6 +264,10 @@ class ParallelTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 verify.assert_called_once()
                 verify.reset_mock()
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                matrix.main(["dist", "--jobs", "4", "--require-runtime"])
+            self.assertEqual(error.exception.code, 2)
+            verify.assert_not_called()
             run.assert_not_called()
 
     def test_direct_part_rejects_runtime_requirements(self):

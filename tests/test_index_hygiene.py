@@ -50,7 +50,11 @@ class IndexHygieneAndCheckTests(unittest.TestCase):
                     if install_legacy_trigger:
                         conn.execute("DROP TRIGGER entries_fts_update")
                         conn.execute(OLD_FTS_UPDATE)
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                # A checkpoint can recycle WAL frames during the 100 commits.
+                # Start with an empty log and keep every frame until we measure it.
+                conn.execute("PRAGMA wal_autocheckpoint=0")
+                checkpoint = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                self.assertEqual(tuple(checkpoint), (0, 0, 0))
                 fts_before = [
                     (row[0], bytes(row[1]))
                     for row in conn.execute("SELECT id, block FROM entries_fts_data ORDER BY id")
