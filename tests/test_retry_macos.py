@@ -3,9 +3,10 @@
 import json
 import os
 import runpy
+import subprocess
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "retry_macos.py"
@@ -47,19 +48,26 @@ class RetryMacTests(unittest.TestCase):
             REPO + "/check-runs/7/annotations?per_page=100": self.annotations,
         }
 
-    def check_retry(self, expected):
+    def run_script(self, post, read_error=None):
         reads = []
 
         def read(args):
             command, action, path = args
             self.assertEqual((command, action), ("gh", "api"))
             reads.append(path)
+            if read_error:
+                raise read_error
             return json.dumps(self.api[path]).encode()
 
         with patch.dict(os.environ, GITHUB_REPOSITORY="owner/project", RUN_ID="42"), \
-                patch("subprocess.check_output", read), patch("subprocess.run") as post, \
+                patch("subprocess.check_output", read), patch("subprocess.run", post), \
                 patch("builtins.print"):
             runpy.run_path(str(SCRIPT), run_name="__main__")
+        return reads
+
+    def check_retry(self, expected):
+        post = Mock()
+        reads = self.run_script(post)
         if expected:
             if self.first["event"] == "pull_request":
                 self.assertEqual(reads[-2:], [RUN, REPO + "/pulls/11"])
@@ -71,20 +79,25 @@ class RetryMacTests(unittest.TestCase):
         else:
             post.assert_not_called()
 
-    def test_api_error_propagates(self):
-        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/project", RUN_ID="42"), \
-                patch("subprocess.check_output", side_effect=OSError("gh failed")), \
-                patch("subprocess.run") as post, self.assertRaisesRegex(OSError, "gh failed"):
-            runpy.run_path(str(SCRIPT), run_name="__main__")
+    def test_api_errors_propagate(self):
+        post = Mock(side_effect=subprocess.CalledProcessError(1, "gh"))
+        with self.assertRaisesRegex(OSError, "gh failed"):
+            self.run_script(post, read_error=OSError("gh failed"))
         post.assert_not_called()
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_script(post)
+        post.assert_called_once()
 
     def test_multiple_missed_jobs_share_one_retry(self):
-        self.first["event"] = "workflow_dispatch"
         self.page["jobs"][0] = unassigned(8)
         key = REPO + "/check-runs/8/annotations?per_page=100"
         self.api[key] = self.annotations
         self.check_retry(True)
+        self.first["event"] = "workflow_dispatch"
+        self.check_retry(True)
         self.api[key] = []
+        self.check_retry(False)
+        self.page["jobs"].reverse()
         self.check_retry(False)
 
     def test_latest_uses_its_own_label(self):
@@ -93,6 +106,8 @@ class RetryMacTests(unittest.TestCase):
         self.page.update(total_count=1, jobs=[unassigned(7, "macos-latest")])
         self.check_retry(True)
         self.first["event"] = "push"
+        self.check_retry(True)
+        self.first["event"] = "workflow_dispatch"
         self.check_retry(True)
 
     def test_only_an_unassigned_mac_qualifies(self):
@@ -112,8 +127,9 @@ class RetryMacTests(unittest.TestCase):
             [], [failure], [notice],
             [dict(failure, annotation_level="notice"), notice],
             [failure, dict(notice, annotation_level="warning")],
-            [dict(failure, message="Cancelled"), notice],
-            [failure, dict(notice, message="Unrelated notice")],
+            [dict(failure, message=failure["message"] + " "), notice],
+            [failure, dict(notice, message=notice["message"] + " ")],
+            [dict(failure, message="Cancelled"), dict(notice, message="Other notice")],
         ):
             with self.subTest(notes=notes):
                 self.api[REPO + "/check-runs/7/annotations?per_page=100"] = notes
@@ -125,7 +141,10 @@ class RetryMacTests(unittest.TestCase):
         self.page["total_count"] = 2
         for outcome in ("failure", "skipped", "timed_out", None):
             with self.subTest(outcome=outcome):
-                self.page["jobs"][0] = {"conclusion": outcome, "status": "completed"}
+                other = {"conclusion": outcome, "status": "completed"}
+                self.page["jobs"] = [other, unassigned(7)]
+                self.check_retry(False)
+                self.page["jobs"].reverse()
                 self.check_retry(False)
 
     def test_cancelled_run_and_unrelated_workflow(self):
