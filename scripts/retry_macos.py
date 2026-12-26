@@ -3,7 +3,6 @@
 import json
 import os
 import subprocess
-from urllib.parse import urlencode
 
 
 WORKFLOWS = {
@@ -32,27 +31,25 @@ def missed_mac(repo, job, label):
 
 
 def current_pr(repo, run):
-    # GitHub can omit the PR link, particularly for forks. Match the live head.
-    source = run["head_repository"]
-    if not source:
+    # A branch and commit can belong to several PRs, even after one closes.
+    links = run["pull_requests"]
+    if len(links) != 1 or not run["head_repository"]:
         return False
-    head = source["owner"]["login"] + ":" + run["head_branch"]
-    pulls = get(f"{repo}/pulls?" + urlencode({"state": "open", "head": head, "per_page": 2}))
-    if len(pulls) != 1:
-        return False
-    pr = pulls[0]
-    linked = {item["number"] for item in run["pull_requests"]}
+    link = links[0]
+    number = int(link["number"])
+    pr = get(f"{repo}/pulls/{number}")
+    head = pr["head"]
     return (
-        (not linked or linked == {pr["number"]})
-        and pr["state"] == "open" and pr["head"]["sha"] == run["head_sha"]
-        and pr["head"]["ref"] == run["head_branch"]
-        and pr["head"]["repo"] is not None and pr["head"]["repo"]["id"] == source["id"]
+        pr["number"] == number and pr["state"] == "open"
+        and pr["base"]["ref"] == link["base"]["ref"]
+        and head["sha"] == run["head_sha"] and head["ref"] == run["head_branch"]
+        and head["repo"] is not None and head["repo"]["id"] == run["head_repository"]["id"]
     )
 
 
 def retry(repo, run_id):
     path = f"{repo}/actions/runs/{run_id}"
-    # Check the immutable first attempt, then re-read the live run just before POST.
+    # Inspect only the first attempt. Recheck the run and PR before requesting a retry.
     first = get(f"{path}/attempts/1")
     label = WORKFLOWS.get(first["path"])
     if not label or first["conclusion"] != "failure":
@@ -65,11 +62,11 @@ def retry(repo, run_id):
         missed_mac(repo, job, label) for job in failed
     ):
         return "No retry. Every unsuccessful job must have missed a Mac due to capacity."
-    if first["event"] == "pull_request" and not current_pr(repo, first):
-        return "No retry. The PR is no longer current or cannot be identified."
     live = get(path)
     if live["run_attempt"] != 1 or live["status"] != "completed" or live["conclusion"] != "failure":
         return "No retry. Run state changed."
+    if first["event"] == "pull_request" and not current_pr(repo, first):
+        return "No retry. The PR is no longer current or cannot be identified."
     subprocess.run(["gh", "api", "--method", "POST", f"{path}/rerun-failed-jobs"], check=True)
     return f"Requested one retry of run {run_id} for {len(failed)} unassigned Mac job(s)."
 

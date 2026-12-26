@@ -1,21 +1,17 @@
 """Exercise the retry policy without a GitHub token or network access."""
 
-import importlib.util
 import json
+import os
+import runpy
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "retry_macos.py"
-SPEC = importlib.util.spec_from_file_location("retry_macos", SCRIPT)
-retry_macos = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(retry_macos)
-
 REPO = "repos/owner/project"
 RUN = REPO + "/actions/runs/42"
 FIRST = RUN + "/attempts/1"
-PULLS = REPO + "/pulls?state=open&head=owner%3Afix%2Fmac&per_page=2"
 
 
 def unassigned(check, label="macos-26"):
@@ -30,41 +26,60 @@ class RetryMacTests(unittest.TestCase):
     def setUp(self):
         self.first = {
             "path": ".github/workflows/tests.yml", "event": "push", "conclusion": "failure",
-            "head_sha": "abc", "head_branch": "fix/mac", "pull_requests": [],
-            "head_repository": {"id": 10, "owner": {"login": "owner"}},
+            "head_sha": "abc", "head_branch": "fix/mac",
+            "pull_requests": [{"number": 11, "base": {"ref": "main"}}],
+            "head_repository": {"id": 10},
         }
         self.live = {"run_attempt": 1, "status": "completed", "conclusion": "failure"}
         self.page = {"total_count": 2, "jobs": [{"conclusion": "success"}, unassigned(7)]}
+        # Literal messages from GitHub Actions run 51889853223, attempt 1.
         self.annotations = [
-            {"annotation_level": "failure", "message": retry_macos.NO_RUNNER},
-            {"annotation_level": "notice", "message": retry_macos.CAPACITY},
+            {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+            {"annotation_level": "notice", "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."},
         ]
         self.pr = {
-            "number": 11, "state": "open",
+            "number": 11, "state": "open", "base": {"ref": "main"},
             "head": {"sha": "abc", "ref": "fix/mac", "repo": {"id": 10}},
         }
         self.api = {
-            FIRST: self.first, RUN: self.live, PULLS: [self.pr],
+            FIRST: self.first, RUN: self.live, REPO + "/pulls/11": self.pr,
             FIRST + "/jobs?per_page=100": self.page,
             REPO + "/check-runs/7/annotations?per_page=100": self.annotations,
         }
 
     def check_retry(self, expected):
-        def read(args):
-            self.assertEqual(args[:2], ["gh", "api"])
-            return json.dumps(self.api[args[2]]).encode()
+        reads = []
 
-        with patch.object(retry_macos.subprocess, "check_output", read), \
-                patch.object(retry_macos.subprocess, "run") as post:
-            retry_macos.retry(REPO, 42)
+        def read(args):
+            command, action, path = args
+            self.assertEqual((command, action), ("gh", "api"))
+            reads.append(path)
+            return json.dumps(self.api[path]).encode()
+
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/project", RUN_ID="42"), \
+                patch("subprocess.check_output", read), patch("subprocess.run") as post, \
+                patch("builtins.print"):
+            runpy.run_path(str(SCRIPT), run_name="__main__")
         if expected:
+            if self.first["event"] == "pull_request":
+                self.assertEqual(reads[-2:], [RUN, REPO + "/pulls/11"])
+            else:
+                self.assertEqual(reads[-1], RUN)
             post.assert_called_once_with(
                 ["gh", "api", "--method", "POST", RUN + "/rerun-failed-jobs"], check=True
             )
         else:
             post.assert_not_called()
 
+    def test_api_error_propagates(self):
+        with patch.dict(os.environ, GITHUB_REPOSITORY="owner/project", RUN_ID="42"), \
+                patch("subprocess.check_output", side_effect=OSError("gh failed")), \
+                patch("subprocess.run") as post, self.assertRaisesRegex(OSError, "gh failed"):
+            runpy.run_path(str(SCRIPT), run_name="__main__")
+        post.assert_not_called()
+
     def test_multiple_missed_jobs_share_one_retry(self):
+        self.first["event"] = "workflow_dispatch"
         self.page["jobs"][0] = unassigned(8)
         key = REPO + "/check-runs/8/annotations?per_page=100"
         self.api[key] = self.annotations
@@ -77,10 +92,13 @@ class RetryMacTests(unittest.TestCase):
         self.check_retry(False)
         self.page.update(total_count=1, jobs=[unassigned(7, "macos-latest")])
         self.check_retry(True)
+        self.first["event"] = "push"
+        self.check_retry(True)
 
     def test_only_an_unassigned_mac_qualifies(self):
         for change in (
             {"labels": ["macos-15-intel"]}, {"labels": ["ubuntu-latest"]},
+            {"labels": ["macos-26", "self-hosted"]},
             {"runner_id": 1}, {"runner_name": "mac"}, {"steps": [{"name": "checkout"}]},
             {"status": "queued"}, {"conclusion": "failure"}, {"conclusion": "success"},
         ):
@@ -89,8 +107,14 @@ class RetryMacTests(unittest.TestCase):
                 self.check_retry(False)
 
     def test_both_github_annotations_are_required(self):
-        for notes in ([], self.annotations[:1], self.annotations[1:],
-                      [self.annotations[0], dict(self.annotations[1], annotation_level="warning")]):
+        failure, notice = self.annotations
+        for notes in (
+            [], [failure], [notice],
+            [dict(failure, annotation_level="notice"), notice],
+            [failure, dict(notice, annotation_level="warning")],
+            [dict(failure, message="Cancelled"), notice],
+            [failure, dict(notice, message="Unrelated notice")],
+        ):
             with self.subTest(notes=notes):
                 self.api[REPO + "/check-runs/7/annotations?per_page=100"] = notes
                 self.check_retry(False)
@@ -116,23 +140,28 @@ class RetryMacTests(unittest.TestCase):
                 self.api[RUN] = {**self.live, **change}
                 self.check_retry(False)
 
-    def test_current_pr_with_or_without_github_link(self):
+    def test_only_the_linked_pr_can_retry(self):
         self.first["event"] = "pull_request"
         self.check_retry(True)
-        self.first["pull_requests"] = [{"number": 11}]
-        self.check_retry(True)
-        self.first["pull_requests"] = [{"number": 12}]
-        self.check_retry(False)
-
-    def test_stale_or_ambiguous_pr(self):
-        self.first["event"] = "pull_request"
-        for pulls in ([], [self.pr, self.pr], [dict(self.pr, state="closed")]):
-            self.api[PULLS] = pulls
+        link = self.first["pull_requests"][0]
+        for links in ([], [link, dict(link, number=12)]):
+            self.first["pull_requests"] = links
             self.check_retry(False)
+
+    def test_closed_replaced_or_retargeted_pr(self):
+        self.first["event"] = "pull_request"
+        for change in ({"state": "closed"}, {"number": 12}, {"base": {"ref": "release"}}):
+            with self.subTest(change=change):
+                self.api[REPO + "/pulls/11"] = {**self.pr, **change}
+                self.check_retry(False)
+
+    def test_changed_pr_head(self):
+        self.first["event"] = "pull_request"
+        original = self.pr["head"]
         for change in ({"sha": "def"}, {"ref": "other"}, {"repo": {"id": 20}}, {"repo": None}):
             with self.subTest(change=change):
-                self.api[PULLS] = [dict(self.pr, head={**self.pr["head"], **change})]
+                self.pr["head"] = {**original, **change}
                 self.check_retry(False)
+        self.pr["head"] = original
         self.first["head_repository"] = None
-        self.api[PULLS] = [self.pr]
         self.check_retry(False)
