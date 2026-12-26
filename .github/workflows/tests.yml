@@ -11,10 +11,10 @@ on:
         type: boolean
         default: false
 
-# A newer revision supersedes only runs for the same pull request.
+# Isolate reruns so a late retry cannot cancel checks for a newer PR revision.
 concurrency:
-  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: tests-${{ github.event_name }}-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 
 permissions:
   contents: read
