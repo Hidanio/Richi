@@ -40,6 +40,15 @@ Tests covers Python 3.9 and 3.15 on the Mac. On a `v*` tag a manual run
 compares rankings only. Tests and Stable release use `macos-26` on Apple
 Silicon by default.
 
+If GitHub cannot assign an Apple Silicon runner, [Retry macOS capacity](../.github/workflows/retry-macos.yml)
+requests one rerun of the affected jobs in Tests or macOS latest. Every
+unsuccessful job must have both GitHub messages about capacity and runner
+assignment, with no runner or steps. For a pull request, GitHub must link
+the run to one open PR with the same head commit and target branch.
+A failed test, a cancelled run or a Stable release gets no automatic retry.
+Check the original workflow for the result. If the second attempt also runs
+out of capacity, use **Re-run failed jobs** when runners are available.
+
 CI passes `--jobs 4` to `tests/update_matrix_e2e.py` to build tags and
 run independent test installations in parallel. Each installation keeps its
 own port range. The chain still visits each release in order. Omit the option
