@@ -1195,7 +1195,7 @@ def inspect_references(definition, resolve_scenario):
 # Brief fields escape brackets and line breaks. A copied log preview
 # can stop inside a quote, before the next line of a human report.
 _MEMORY_QUOTE = re.compile(
-    r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)([^\[\]\r\n]*)\]?"
+    r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 # Match the locations written by the memory steps, not identifiers in the evidence.
@@ -1214,7 +1214,7 @@ def _summary_parts(text, owned):
         yield before, None
         quote = match.group()
         start = match.end()
-        closed = quote.endswith("]")
+        closed = match.group(1) is not None
         linked = any(m.group().rsplit(".", 1)[1] not in owned for m in _MEMORY_LOCATION.finditer(quote))
         planning = quote.startswith("[untrusted planning leads")
         # A final bracket can close a surrounding note instead of the quote.
@@ -1222,15 +1222,17 @@ def _summary_parts(text, owned):
         excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
         pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
         if excerpt or (linked and match.start() and not planning):
-            body = _MEMORY_LOCATION.sub("<link>", match.group(1))
+            # A bracket in a copied fragment can be part of a negated
+            # verdict. Only the end of the line separates other text.
+            body = match.group(1) if closed else match.group(2)
+            body = _MEMORY_LOCATION.sub("<link>", body)
+            body = body.replace("[", r"\u005b").replace("]", r"\u005d")
             quote = _MEMORY_EXCERPT + body + "]"
-        elif linked or (planning and not owned and match.start() and text.startswith("[untrusted memory")):
+        elif linked or (planning and "planning_leads" not in owned and match.start() and text.startswith("[untrusted memory")):
             quote = pointer
         yield quote, pointer
         if outer:
             yield "]", None
-        elif not closed and text.startswith("[", start) and match.group().endswith(" "):
-            yield " ", None
     yield text[start:], None
 
 
@@ -1276,14 +1278,22 @@ def summary_preview(text, limit):
 
 def history_preview(text):
     """Do not echo a memory step, but keep a report following a pasted brief."""
-    if text.startswith("[untrusted memory evidence:"):
-        first = _MEMORY_QUOTE.match(text)
-        if first and first.group().endswith("]"):
-            text = text[first.end():].lstrip()
-            if text.startswith("[untrusted planning leads"):
-                leads = _MEMORY_QUOTE.match(text)
-                if leads and leads.group().endswith("]"):
-                    text = text[leads.end():].lstrip()
+    offset = 0
+    omitted = "[Planning leads omitted for budget.]"
+    while offset < len(text):
+        match = _MEMORY_QUOTE.match(text, offset)
+        if match and match.group(1) is not None and not match.group().startswith(_MEMORY_EXCERPT):
+            offset = match.end()
+        elif text.startswith(omitted, offset):
+            offset += len(omitted)
+        else:
+            break
+        while offset < len(text) and text[offset].isspace():
+            offset += 1
+    if offset:
+        text = text[offset:]
+        if len(text) > 120:
+            return "[See full step report.]"
     return summary_preview(text, 120)
 
 
@@ -1368,9 +1378,11 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         if not text:
             continue
         data = step.get("data")
-        # A single terminal preserves its own collection indices. Lists
-        # from parallel terminals can have different offsets after merging.
-        owned = data if len(terminal_done) == 1 and isinstance(data, dict) and data.get("untrusted_memory") else ()
+        # Collection indices survive if only this terminal supplied the
+        # field, even when a different list was merged in parallel.
+        owned = set()
+        if isinstance(data, dict) and data.get("untrusted_memory"):
+            owned = {key for key in data if len(term_buckets[key]) == 1}
         reports.append(("; " if reports else "", text, "", owned))
     summary = _fit_reports(reports, 500 - len(skip_suffix))
     if summary:

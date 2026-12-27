@@ -175,6 +175,49 @@ class DecisionHandoffTests(unittest.TestCase):
         wrapped = scenario_compose.aggregate_block_result({"id": "outer", "needs": ["b"]}, {"b": merged}, {})
         self.assertNotIn("item 1 in data.refs", wrapped["summary"])
 
+    def test_each_terminal_owns_its_unshared_collections(self):
+        self.outcome["status"] = "rejected"
+        lookup = dict(status="done", summary=self.summary(),
+                      data=dict(untrusted_memory=True, cards=[self.card], refs=[self.card["ref"]]))
+        other = dict(status="done", summary="Build passed.", data=dict(refs=["entry:other"]))
+        for steps in (["brief", "other"], ["other", "brief"]):
+            for data in (other["data"], {"ok": True}, None):
+                ctx = {"brief": lookup, "other": dict(other, data=data)}
+                block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+                self.assertIn("Decision (rejected): Keep cache off.", block["summary"])
+                self.assertIn("Above 100 RPS", block["summary"])
+                self.assertIn("Build passed.", block["summary"])
+                self.assertEqual(block["data"]["cards"], [self.card])
+            ctx = {"brief": lookup, "other": dict(other, data={"cards": ["different"]})}
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            self.assertNotIn("item 1 in data.cards", block["summary"])
+
+    def test_history_omits_chained_briefs_and_whole_planning_notices(self):
+        left = scenario_findings.brief_summary([self.card], [], [], planning_omitted=1)
+        right = scenario_findings.brief_summary([self.card], [], [], planning_leads=[dict(ref="entry:trial")])
+        for prefix in (left, left + " " + right, right + " " + left, "[Planning leads omitted for budget.]"):
+            self.assertEqual(scenario_compose.history_preview(prefix), "")
+            self.assertEqual(scenario_compose.history_preview(prefix + "\nRelease: BLOCKED."), "Release: BLOCKED.")
+            gate = "Release approved".rjust(120, "x")
+            self.assertEqual(scenario_compose.history_preview(prefix + "\n" + gate), gate)
+            for suffix in ("!", " only after migration."):
+                text = scenario_compose.history_preview(prefix + "\n" + gate + suffix)
+                self.assertIn("full", text)
+                self.assertNotIn("Release approved", text)
+
+    def test_brackets_in_an_unfinished_line_cannot_reverse_a_verdict(self):
+        self.decision["reconsider_when"] = "x" * 500
+        for limit in (120, 300, 500):
+            report = "Review: " + self.summary()[:limit - 4] + " Release: NOT [APPROVED]"
+            preview = scenario_compose.summary_preview(report, limit)
+            self.assertIn("full memory report", preview)
+            self.assertNotIn("APPROVED", preview)
+            short = "Review: " + self.summary()[:55] + " Release: NOT [APPROVED]"
+            shown = scenario_compose.summary_preview(short, limit)
+            self.assertIn("NOT", shown)
+            self.assertIn("APPROVED", shown)
+            self.assertEqual(shown, scenario_compose.summary_preview(shown, limit))
+
     def test_history_omits_pure_copies_but_keeps_a_following_verdict(self):
         self.assertEqual(scenario_compose.history_preview(self.summary()), "")
         self.assertIn("Release: BLOCKED.", scenario_compose.history_preview(self.summary() + "\\nRelease: BLOCKED."))
@@ -210,7 +253,7 @@ class DecisionHandoffTests(unittest.TestCase):
     def test_copied_quote_does_not_hide_an_independent_verdict(self):
         gate = dict(ref="entry:fact:gate", summary_excerpt="Release blocked.")
         first = scenario_findings.brief_summary([gate], [], [])
-        for text, verdict in (("Review: " + self.summary()[:160] + " [Release: BLOCKED]", "[Release: BLOCKED]"),
+        for text, verdict in (("Review: " + self.summary()[:160] + " [Release: BLOCKED]", "Release: BLOCKED"),
                               (first + " " + self.summary(), "Release blocked.")):
             for limit in (300, 500):
                 preview = scenario_compose.summary_preview(text, limit)
@@ -249,7 +292,7 @@ class DecisionHandoffTests(unittest.TestCase):
             preview = scenario_compose.summary_preview(text, limit)
             self.assertIn("full memory report", preview)
             self.assertNotIn("approve release", preview)
-            for suffix in ("\nRelease: BLOCKED.", " [Release: BLOCKED]"):
+            for suffix in ("\nRelease: BLOCKED.", "\n[Release: BLOCKED]"):
                 self.assertTrue(scenario_compose.summary_preview(text + suffix, limit).endswith(suffix))
 
     def test_outer_note_keeps_its_gate_and_no_foreign_pointer(self):
