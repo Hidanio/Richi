@@ -1210,7 +1210,7 @@ _SUMMARY_TOKEN = re.compile("|".join((_MEMORY_QUOTE.pattern, re.escape(_PLANNING
 def _ambiguous_tail(text, match):
     """A manually clipped quote can pick up a bracket from an interval on the same line."""
     body = match.group(1)
-    if not body or "(" not in body or not re.match(r"[ \t]*\S", text[match.end():]):
+    if not body or "(" not in body or not re.match(r"[^\S\r\n]*\S", text[match.end():]):
         return False
     # Never guess where a string ended in a manually clipped copy.
     return scenario_format.open_parenthesis(body)
@@ -1271,18 +1271,36 @@ def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
     # Punctuation cannot tell us whether an omitted clause limits a verdict.
     rows = []
     sizes = []
+    optional = []
     minimum = 0
     for label, text, end, owned in reports:
         body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
         size = _minimum_size(body)
         total = len(label) + size + len(end)
         quotes_only = all(pointer or not full.strip(" ;\t\r\n") for full, pointer in body)
-        if minimum <= limit < minimum + total and quotes_only:
-            # A trailing quote alone must not displace a complete earlier report.
-            continue
+        if quotes_only and not end:
+            optional.append(len(rows))
         rows.append((label, body, end))
         sizes.append(size)
         minimum += total
+
+    # A standalone memory step can share one marker across all its
+    # quotes. Drop it before displacing a current report, regardless of
+    # where the memory step appears. Keep labelled skip reasons separate.
+    for i in reversed(optional):
+        if minimum <= limit:
+            break
+        if sizes[i] > len(_SHORT_POINTER):
+            rows[i] = rows[i][0], [(_SHORT_POINTER, _SHORT_POINTER)], ""
+            minimum -= sizes[i] - len(_SHORT_POINTER)
+            sizes[i] = len(_SHORT_POINTER)
+    for i in reversed(optional):
+        if minimum <= limit or len(rows) == 1:
+            break
+        minimum -= sizes.pop(i) + len("; ")
+        rows.pop(i)
+    if rows and not rows[0][2]:
+        rows[0] = "", rows[0][1], ""
 
     # Replace the longest reports first. Preserve the original order and
     # complete short reports on either side of an omitted step.

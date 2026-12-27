@@ -137,6 +137,34 @@ class DecisionHandoffTests(unittest.TestCase):
                 self.assertIn(detail.strip(), text)
                 self.assertLessEqual(len(text), 500)
 
+    def test_independent_reports_win_even_when_memory_is_first_or_in_the_middle(self):
+        for kwargs in ({}, dict(planning_leads=[dict(ref="entry:x")]), dict(planning_omitted=1)):
+            prior = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="Ship.")], [], [], **kwargs)
+            for width in range(480, 501):
+                gate = "Production BLOCKED.".ljust(301, "x")
+                checks = "Staging only.".ljust(width - len(gate) - 2, "x")
+                for position in (0, 1, 2):
+                    messages = [gate, checks]
+                    messages.insert(position, prior)
+                    ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(messages)}
+                    result = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})
+                    text = result["summary"]
+                    self.assertIn(gate, text)
+                    self.assertIn(checks, text)
+                    self.assertLessEqual(len(text), 500)
+                    self.assertFalse(text.startswith("; "))
+                    self.assertFalse(text.endswith("; "))
+                    if width > 495:
+                        self.assertEqual(text, gate + "; " + checks)
+
+    def test_nonbreaking_space_in_a_condition_cannot_split_off_the_approval(self):
+        for gap in (" ", "\u00a0", "\u202f", "\u2009", "\t"):
+            report = self.summary()[:140] + " Только при p95 в (0, 20]" + gap + "релиз одобрен."
+            self.assertNotIn("релиз одобрен.", scenario_compose.history_preview(report))
+            shown = scenario_compose.summary_preview(report, 300)
+            self.assertIn("Только при", shown)
+            self.assertIn("релиз одобрен.", shown)
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)
