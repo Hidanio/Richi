@@ -65,6 +65,31 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertNotIn("Keep cache off.", block["summary"])
         self.assertLessEqual(len(block["summary"]), 500)
 
+    def test_shortening_memory_never_displaces_an_earlier_verdict(self):
+        brief = self.summary()
+        for end in range(380, 501):
+            review = "Deployment is approved only after migration.".rjust(end, "x")
+            block = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["gate", "brief"]},
+                {"gate": dict(status="done", summary=review),
+                 "brief": dict(status="done", summary=brief, data={"cards": [self.card]})}, {})
+            text = block["summary"]
+            self.assertTrue(text.startswith(review), end)
+            self.assertEqual(text.count("["), text.count("]"), end)
+            self.assertLessEqual(len(text), 500)
+
+    def test_unclosed_quote_does_not_consume_the_next_step(self):
+        partial = self.summary()[:160]
+        self.assertNotIn("]", partial)
+        review = "Release: BLOCKED. " + "rollout errors. " * 28
+        block = scenario_compose.aggregate_block_result(
+            {"id": "outer", "needs": ["record", "gate"]},
+            {"record": dict(status="done", summary=partial),
+             "gate": dict(status="done", summary=review)}, {})
+        self.assertIn("Release: BLOCKED.", block["summary"])
+        self.assertIn("memory", block["summary"])
+        self.assertNotIn("Keep cache off.", block["summary"])
+
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
                              ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):

@@ -1192,6 +1192,36 @@ def inspect_references(definition, resolve_scenario):
     return resolved, missing
 
 
+# Memory quotes escape brackets. A title copied from a brief can end
+# inside the quote, so match each terminal step separately.
+_MEMORY_QUOTE = re.compile(r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]]*(?:\]|$)")
+
+
+def _block_summary(summaries, limit, combined_cards):
+    """Keep earlier conclusions in place and never cut a decision in half."""
+    text = "; ".join(summaries)
+    shorten = len(text) > limit or (combined_cards and "data.cards" in text)
+    pointer = "[See memory step data.]"
+    result = ""
+    for summary in summaries:
+        if result:
+            result += "; "
+        start = 0
+        for match in _MEMORY_QUOTE.finditer(summary):
+            result += summary[start:match.start()]
+            if shorten or not match.group().endswith("]"):
+                # The pointer is shorter than either prefix. It cannot
+                # push a later qualification outside the original budget.
+                result += pointer if len(result) + len(pointer) <= limit else "…"
+            else:
+                result += match.group()
+            start = match.end()
+        result += summary[start:]
+        if len(result) >= limit:
+            break
+    return result[:limit].rstrip()
+
+
 def aggregate_block_result(step_spec, steps_ctx, definition):
     """Aggregate inner step outputs (`status`, `summary`, `data`, `files`, `artifacts`) for a block finalizer."""
     inner_ids = list(step_spec.get("_block_steps") or step_spec.get("needs") or ())
@@ -1271,21 +1301,8 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
     summaries = [s for s in summaries if s]
     skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
     if summaries:
-        done_text = "; ".join(summaries)
         limit = 500 - len(skip_suffix)
-        # Cutting through a memory quote can detach a decision from its
-        # conditions. Card numbers also refer to the original step, before
-        # parallel results are combined.
-        if len(done_text) > limit or len(term_buckets.get("cards", [])) > 1:
-            # Memory fields escape brackets. Replace just those quotes,
-            # retaining child skip notes and surrounding conclusions.
-            quoted = r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]]*(?:\]|$)"
-            rest, count = re.subn(quoted, "", done_text)
-            if count:
-                pointer = "[untrusted memory evidence: Check the original memory steps and their data before use.]"
-                rest = rest.strip("; ")
-                done_text = pointer + ("; " + rest if rest else "")
-        summary = done_text[:limit] + skip_suffix
+        summary = _block_summary(summaries, limit, len(term_buckets.get("cards", [])) > 1) + skip_suffix
     else:
         label = step_spec.get("title") or step_spec["id"]
         base = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"
