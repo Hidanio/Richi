@@ -165,6 +165,44 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertIn("Только при", shown)
             self.assertIn("релиз одобрен.", shown)
 
+    def test_nested_memory_keeps_the_report_boundary_after_the_last_marker_is_removed(self):
+        for size in range(495, 501):
+            report = ("Release approved".rjust(300, "x") + " only after migration.").ljust(size, ".")
+            lookup = dict(status="done", summary=self.summary(),
+                          data=dict(cards=[self.card], untrusted_memory=True))
+            ctx = dict(lookup=lookup, gate=dict(status="done", summary=report))
+            child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+            self.assertIn(report, child["summary"])
+            event = scenario_compose.summary_preview(child["summary"], 300, protect=True)
+            self.assertNotIn("Release approved", event)
+            parent = dict(check=dict(status="done", summary="x" * 198), child=child)
+            outer = scenario_compose.aggregate_block_result({"id": "outer", "needs": list(parent)}, parent, {})
+            self.assertNotIn("Release approved", outer["summary"])
+            self.assertIn("full step report", outer["summary"])
+
+    def test_long_manual_skip_points_to_the_reason_in_run_status(self):
+        ctx = dict(done=dict(status="done", summary="Triage: no findings."),
+                   audit=dict(status="skipped", summary="skipped: " + "long reason " * 24))
+        result = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [See run status.])", result["summary"])
+        self.assertIn("Triage: no findings.", result["summary"])
+        self.assertNotIn("step report", result["summary"])
+        ctx["audit"]["summary"] = "skipped: " + self.summary()
+        result = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [See run status.])", result["summary"])
+
+    def test_restore_whole_memory_after_reserving_space_for_oversized_reports(self):
+        ctx = dict(record=dict(status="done", summary=self.summary(),
+                               data=dict(cards=[self.card], untrusted_memory=True)),
+                   build=dict(status="done", summary="Build passed."),
+                   log=dict(status="done", summary="Details. " * 80))
+        for order in (list(ctx), list(reversed(ctx))):
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})["summary"]
+            self.assertIn("Build passed.", text)
+            self.assertIn("Keep cache off.", text)
+            self.assertIn("Above 100 RPS", text)
+            self.assertIn("full step report", text)
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)

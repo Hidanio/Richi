@@ -241,8 +241,11 @@ def _advance(conn, api, database, run_id, *, project_path=None, agent=None, now_
                         (at_iso, at_iso, json.dumps(res, ensure_ascii=False, separators=(",", ":")),
                          run_id, row["step_key"]),
                     )
+                    preview = scenario_compose.summary_preview(
+                        res.get("summary", ""), 300, protect=spec["type"] == "scenario",
+                    )
                     _record_event(conn, at_iso, run_row["scenario_id"], run_id, row["step_key"],
-                                  "step_done", None, "richi", {"summary": scenario_compose.summary_preview(res.get("summary", ""), 300)})
+                                  "step_done", None, "richi", {"summary": preview})
                 progressed = changed = True
             elif role == "human":
                 conn.execute(

@@ -1203,7 +1203,8 @@ _LINE_TAIL = re.compile(r"[^\r\n]*")
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 _SHORT_POINTER = "[…]"
 _STEP_POINTER = "[See full step report.]"
-_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|\[…\]|^…(?=; )")
+_SKIP_POINTER = "[See run status.]"
+_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|run status|full (?:memory|step) report)\.\]|\[…\]|^…(?=; )")
 _SUMMARY_TOKEN = re.compile("|".join((_MEMORY_QUOTE.pattern, re.escape(_PLANNING_OMITTED), _PREVIEW_MARKER.pattern)))
 
 
@@ -1272,17 +1273,41 @@ def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
     rows = []
     sizes = []
     optional = []
+    required = []
     minimum = 0
     for label, text, end, owned in reports:
         body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
+        if end:
+            # A manual skip has a reason in run status, not a result or a data collection.
+            body = [(_SKIP_POINTER if full == pointer else full, _SKIP_POINTER if pointer else None)
+                    for full, pointer in body]
         size = _minimum_size(body)
         total = len(label) + size + len(end)
         quotes_only = all(pointer or not full.strip(" ;\t\r\n") for full, pointer in body)
         if quotes_only and not end:
             optional.append(len(rows))
+        else:
+            required.append(len(rows))
         rows.append((label, body, end))
         sizes.append(size)
         minimum += total
+
+    # Budget the required rows first. A large report may have to be
+    # replaced even when all optional memory is absent. Count the space
+    # this frees before deciding which quotes to omit.
+    needed = sum(len(rows[i][0]) + sizes[i] + len(rows[i][2]) for i in required)
+    if required and not rows[required[0]][2]:
+        needed -= len(rows[required[0]][0])
+    for i in sorted(required, key=sizes.__getitem__, reverse=True):
+        if needed <= limit:
+            break
+        if sizes[i] > len(_SHORT_POINTER):
+            label, _, end = rows[i]
+            pointer = _SKIP_POINTER if end else _STEP_POINTER
+            rows[i] = label, [(pointer, pointer)], end
+            needed -= sizes[i] - len(_SHORT_POINTER)
+            minimum -= sizes[i] - len(_SHORT_POINTER)
+            sizes[i] = len(_SHORT_POINTER)
 
     # A standalone memory step can share one marker across all its
     # quotes. Drop it before displacing a current report, regardless of
@@ -1301,17 +1326,6 @@ def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
         rows.pop(i)
     if rows and not rows[0][2]:
         rows[0] = "", rows[0][1], ""
-
-    # Replace the longest reports first. Preserve the original order and
-    # complete short reports on either side of an omitted step.
-    for i in sorted(range(len(rows)), key=sizes.__getitem__, reverse=True):
-        if minimum <= limit:
-            break
-        if sizes[i] > len(_SHORT_POINTER):
-            label, _, end = rows[i]
-            rows[i] = label, [(_STEP_POINTER, _STEP_POINTER)], end
-            minimum -= sizes[i] - len(_SHORT_POINTER)
-            sizes[i] = len(_SHORT_POINTER)
 
     parts = []
     used = 0
@@ -1336,9 +1350,9 @@ def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
     return "".join(result)
 
 
-def summary_preview(text, limit):
+def summary_preview(text, limit, *, protect=False):
     """Shorten one report for an event or a subsequent step."""
-    return _fit_reports([("", text, "", ())], limit)
+    return _fit_reports([("", text, "", ())], limit, protect=protect)
 
 
 def history_preview(text):
@@ -1443,9 +1457,14 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
             continue
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
         label = f"; {local_id} ("
+        if skip_sum.startswith("skipped: "):
+            label += "skipped: "
+            skip_sum = skip_sum[len("skipped: "):]
         skips.append((label, skip_sum, ")", ()))
 
     reports = []
+    nested = {s["id"] for s in (definition.get("steps") or ()) if s.get("type") == "scenario"}
+    protect = any(_SUMMARY_TOKEN.search(text) for _, text, _, _ in skips)
     for sid in terminal_done:
         step = steps_ctx[sid]
         text = str(step.get("summary") or "").strip()
@@ -1458,13 +1477,15 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         if isinstance(data, dict) and data.get("untrusted_memory"):
             owned = {key for key in data if len(term_buckets[key]) == 1}
             owned.add("untrusted_memory")
+        # A child can have spent its entire budget on current reports,
+        # leaving no textual memory marker for the next preview.
+        protect = protect or sid in nested or bool(owned)
         reports.append(("; " if reports else "", text, "", owned))
     # Reserve the surrounding text before expanding quotes on either side.
     reserve = sum(len(label) + _minimum_size(_summary_parts(text, owned))
                   for label, text, _, owned in reports) if skips else 0
     skip_suffix = _fit_reports(skips, 240, expand_limit=500 - reserve)
-    quoted_skip = any(_SUMMARY_TOKEN.search(text) for _, text, _, _ in skips)
-    summary = _fit_reports(reports, 500 - len(skip_suffix), protect=quoted_skip)
+    summary = _fit_reports(reports, 500 - len(skip_suffix), protect=protect)
     if summary:
         summary += skip_suffix
     else:
