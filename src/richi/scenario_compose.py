@@ -1276,11 +1276,15 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         # Cutting through a memory quote can detach a decision from its
         # conditions. Card numbers also refer to the original step, before
         # parallel results are combined.
-        memory = [s for s in summaries if "[untrusted memory evidence:" in s]
-        if memory and (len(done_text) > limit or len(term_buckets.get("cards", [])) > 1):
-            pointer = "[untrusted memory evidence: Check the original memory steps and their data before use.]"
-            other = [s for s in summaries if s not in memory]
-            done_text = "; ".join([pointer, *other])
+        if len(done_text) > limit or len(term_buckets.get("cards", [])) > 1:
+            # Memory fields escape brackets. Replace just those quotes,
+            # retaining child skip notes and surrounding conclusions.
+            quoted = r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]]*(?:\]|$)"
+            rest, count = re.subn(quoted, "", done_text)
+            if count:
+                pointer = "[untrusted memory evidence: Check the original memory steps and their data before use.]"
+                rest = rest.strip("; ")
+                done_text = pointer + ("; " + rest if rest else "")
         summary = done_text[:limit] + skip_suffix
     else:
         label = step_spec.get("title") or step_spec["id"]

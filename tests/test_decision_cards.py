@@ -28,7 +28,42 @@ class DecisionHandoffTests(unittest.TestCase):
         self.decision["recommendation"] = dict(text="Enable cache.", by="agent", reference="trial#1")
         summary = self.summary()
         self.assertIn("Keep cache off. | by owner | source review#9", summary)
-        self.assertIn("Rejected proposal: Enable cache. | by agent | source trial#1", summary)
+        self.assertIn("Recorded recommendation: Enable cache. | by agent | source trial#1", summary)
+
+    def test_rejecting_the_action_can_agree_with_the_recommendation(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Keep cache off.", by="SRE", reference="trial#2")
+        text = self.summary()
+        self.assertIn("Decision (rejected): Keep cache off. | by owner", text)
+        self.assertIn("Recorded recommendation: Keep cache off. | by SRE", text)
+        self.assertNotIn("Rejected proposal", text)
+
+    def test_nested_memory_keeps_the_child_skip_and_other_conclusions(self):
+        brief = scenario_findings.brief_summary([self.card], [], [], planning_leads=[{"ref": "entry:trial"}])
+        child = scenario_compose.aggregate_block_result(
+            {"id": "group", "needs": ["source", "audit"]},
+            {"source": dict(status="done", summary=brief, data={"cards": [self.card]}),
+             "audit": dict(status="skipped", summary="operator skipped audit")}, {})
+        self.assertIn("operator skipped audit", child["summary"])
+        for other in (dict(status="done", summary="Blocked. " + "x" * 320),
+                      dict(status="done", summary="Blocked.", data={"cards": []})):
+            block = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["group", "check"]}, {"group": child, "check": other}, {})
+            text = block["summary"]
+            self.assertIn("operator skipped audit", text)
+            self.assertIn("Blocked.", text)
+            self.assertNotIn("entry:trial", text)
+            self.assertNotIn("Keep cache off.", text)
+            self.assertIn("memory", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_memory_inside_a_longer_summary_does_not_hide_a_blocker(self):
+        text = "Release gate: BLOCKED. " + self.summary() + " More details." * 36
+        block = scenario_compose.aggregate_block_result(
+            {"id": "outer", "needs": ["check"]}, {"check": dict(status="done", summary=text)}, {})
+        self.assertIn("Release gate: BLOCKED.", block["summary"])
+        self.assertNotIn("Keep cache off.", block["summary"])
+        self.assertLessEqual(len(block["summary"]), 500)
 
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),

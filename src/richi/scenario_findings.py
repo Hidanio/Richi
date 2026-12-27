@@ -883,7 +883,7 @@ def _decision_detail(card):
     proposal = context.get("recommendation")
     status = context["decision"]["status"]
     if status == "rejected" and proposal:
-        return _decision_text((("Rejected proposal: ", proposal.get("text")),
+        return _decision_text((("Recorded recommendation: ", proposal.get("text")),
                                ("by ", proposal.get("by")), ("source ", proposal.get("reference"))))
     text = card.get("summary_excerpt")
     if status == "accepted" and not proposal and text and not card.get("is_excerpt"):
