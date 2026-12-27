@@ -142,6 +142,14 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertNotIn("Decision (accepted)", block["summary"])
         self.assertEqual(block["summary"].count("["), block["summary"].count("]"))
 
+    def test_unclosed_preview_in_one_skip_never_consumes_another_skip(self):
+        ctx = {"work": dict(status="done", summary="Build passed."),
+               "audit": dict(status="skipped", summary="skipped: " + self.summary()[:85]),
+               "deploy": dict(status="skipped", summary="skipped: Release BLOCKED.")}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [See memory step data.])", block["summary"])
+        self.assertIn("deploy (skipped: Release BLOCKED.)", block["summary"])
+
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
                              ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):

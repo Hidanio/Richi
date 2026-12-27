@@ -1277,7 +1277,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
                 artifacts.append(art)
 
     prefix = step_spec["id"] + "__"
-    manual_skip_notes = []
+    skip_suffix = ""
     for sid in inner_ids:
         sinfo = steps_ctx.get(sid) or {}
         if sinfo.get("status") != "skipped":
@@ -1286,9 +1286,12 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         if not skip_sum:
             continue
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
-        manual_skip_notes.append(f"{local_id} ({skip_sum})")
+        label = f"; {local_id} ("
+        remaining = 240 - len(skip_suffix) - len(label) - 1
+        if remaining <= 0:
+            break
+        skip_suffix += label + summary_preview(skip_sum, remaining) + ")"
 
-    skip_suffix = summary_preview("; " + "; ".join(manual_skip_notes), 240) if manual_skip_notes else ""
     limit = 500 - len(skip_suffix)
     summary = ""
     for sid in terminal_done:
