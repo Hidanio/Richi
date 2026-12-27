@@ -1006,7 +1006,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
     runs = []
     for past in past_runs:
         heading = "past-run %s (%s)" % (past["run_id"], past["status"])
-        highlights = ", ".join(past["highlights"])
+        highlights = _memory_text(", ".join(past["highlights"]))
         runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
     history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
     decisions = [i for i, card in enumerate(cards, 1) if _has_decision(card)]

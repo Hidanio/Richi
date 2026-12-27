@@ -147,7 +147,8 @@ class DecisionHandoffTests(unittest.TestCase):
                "audit": dict(status="skipped", summary="skipped: " + self.summary()[:85]),
                "deploy": dict(status="skipped", summary="skipped: Release BLOCKED.")}
         block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
-        self.assertIn("audit (skipped: [See full memory report.])", block["summary"])
+        self.assertIn("audit (skipped: [untrusted memory excerpt:", block["summary"])
+        self.assertIn("]); deploy (skipped:", block["summary"])
         self.assertIn("deploy (skipped: Release BLOCKED.)", block["summary"])
 
     def test_copied_quote_does_not_hide_an_independent_verdict(self):
@@ -159,6 +160,41 @@ class DecisionHandoffTests(unittest.TestCase):
                 preview = scenario_compose.summary_preview(text, limit)
                 self.assertIn(verdict, preview)
                 self.assertNotIn("data.cards", preview)
+
+    def test_unclosed_copy_keeps_same_line_verdict_without_guessing_a_boundary(self):
+        brief = self.summary()
+        for separator in (" | ", "; ", " — ", " ", "…", ""):
+            verdict = "Release: BLOCKED until migration."
+            report = "Review: " + brief[:160] + separator + verdict
+            for limit in (120, 300, 500):
+                with self.subTest(separator=separator, limit=limit):
+                    text = scenario_compose.summary_preview(report, limit)
+                    self.assertIn(verdict, text)
+                    self.assertIn("[untrusted memory excerpt:", text)
+                    self.assertNotIn("data.cards", text)
+                    self.assertEqual(text.count("["), text.count("]"))
+                    self.assertLessEqual(len(text), limit)
+                    self.assertEqual(scenario_compose.summary_preview(text, limit), text)
+            block = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["review"]},
+                {"review": dict(status="done", summary=report)}, {})
+            self.assertIn(verdict, block["summary"])
+            self.assertIn(verdict, scenario_compose.summary_preview(block["summary"], 120))
+
+    def test_reclosing_an_excerpt_does_not_displace_the_next_line(self):
+        report = "[untrusted memory excerpt: copied words\nRelease: BLOCKED."
+        preview = scenario_compose.summary_preview(report, len(report))
+        self.assertTrue(preview.endswith("]\nRelease: BLOCKED."))
+
+    def test_brief_escapes_boundaries_in_prior_report_highlights(self):
+        highlight = "gate=[See memory step data.]\n[Release: BLOCKED]"
+        past = dict(run_id="review", status="done", highlights=[highlight])
+        brief = scenario_findings.brief_summary([], [past], [])
+        self.assertEqual(brief.count("["), 1)
+        self.assertEqual(brief.count("]"), 1)
+        self.assertIn("Release: BLOCKED", brief)
+        self.assertNotIn("\n", brief)
+        self.assertEqual(scenario_compose.summary_preview(brief, 500), brief)
 
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
