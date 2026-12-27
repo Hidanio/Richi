@@ -106,17 +106,42 @@ class DecisionHandoffTests(unittest.TestCase):
                 self.assertTrue("APPROVED" not in preview or "Only if" in preview)
 
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
-        brief = self.summary()
-        for end in range(380, 501):
-            review = "Deployment is approved only after migration.".rjust(end, "x")
-            block = scenario_compose.aggregate_block_result(
-                {"id": "outer", "needs": ["gate", "brief"]},
-                {"gate": dict(status="done", summary=review),
-                 "brief": dict(status="done", summary=brief, data={"cards": [self.card]})}, {})
-            text = block["summary"]
-            self.assertTrue(text.startswith(review), end)
-            self.assertEqual(text.count("["), text.count("]"), end)
-            self.assertLessEqual(len(text), 500)
+        for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
+            brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)
+            for end in range(380, 501):
+                review = "Deployment is approved only after migration.".rjust(end, "x")
+                block = scenario_compose.aggregate_block_result(
+                    {"id": "outer", "needs": ["gate", "brief"]},
+                    {"gate": dict(status="done", summary=review),
+                     "brief": dict(status="done", summary=brief, data={"cards": [self.card]})}, {})
+                text = block["summary"]
+                self.assertTrue(text.startswith(review), end)
+                self.assertEqual(text.count("["), text.count("]"), end)
+                self.assertLessEqual(len(text), 500)
+
+    def test_unfinished_interval_can_contain_nested_expressions(self):
+        for interval in ("(p50(yesterday), 20]", "(0, p95(prod)]", "(low(x), hi(max(y,z))]"):
+            text = self.summary()[:160] + " Only if within " + interval + " approve rollout."
+            self.assertNotIn("approve rollout.", scenario_compose.history_preview(text))
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("approve rollout." not in preview or "Only if" in preview)
+
+    def test_escaped_interval_in_a_full_quote_cannot_absorb_the_next_step(self):
+        def combine(*items):
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(items)}
+            if len(items) == 3:
+                ctx["1"]["data"] = dict(cards=[self.card], untrusted_memory=True)
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+
+        gate = "Production BLOCKED."
+        for interval in ("(100, 200]", '(p95("api"), 200]', r"(100, 200] or literal \u005d"):
+            self.decision["reconsider_when"] = "Traffic in " + interval + " RPS."
+            child = combine("Propose rollout.", self.summary(), gate)
+            self.assertIn("Traffic in", child)
+            self.assertIn(gate, child)
+            self.assertIn(gate, combine(child, "x" * 315))
+            self.assertIn(gate, scenario_compose.summary_preview(child, 120))
 
     def test_unclosed_quote_does_not_consume_the_next_step(self):
         partial = self.summary()[:160]

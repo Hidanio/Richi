@@ -1197,6 +1197,7 @@ def inspect_references(definition, resolve_scenario):
 _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
+_QUOTED_OR_PAREN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]')
 _LINE_TAIL = re.compile(r"[^\r\n]*")
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 _SHORT_POINTER = "[…]"
@@ -1208,8 +1209,17 @@ _PLANNING_OMITTED = "[Planning leads omitted for budget.]"
 def _ambiguous_tail(text, match):
     """A manually clipped quote can pick up a bracket from an interval on the same line."""
     body = match.group(1)
-    return (body is not None and body.rfind("(") > body.rfind(")")
-            and re.match(r"[ \t]*\S", text[match.end():]) is not None)
+    if not body or "(" not in body or not re.match(r"[ \t]*\S", text[match.end():]):
+        return False
+    # A complete JSON field owns its delimiters. Outside it, an interval
+    # may contain calls such as (0, p95(prod)] before its closing bracket.
+    depth = 0
+    for token in _QUOTED_OR_PAREN.finditer(body):
+        if token.group() == "(":
+            depth += 1
+        elif token.group() == ")" and depth:
+            depth -= 1
+    return depth > 0
 
 
 def _summary_parts(text, owned):
@@ -1266,7 +1276,9 @@ def _fit_reports(reports, limit):
         body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
         size = sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in body)
         total = len(label) + size + len(end)
-        if minimum <= limit < minimum + total and all(pointer for _, pointer in body):
+        quotes_only = all(pointer or full.strip(" ;\t\r\n") in ("", _PLANNING_OMITTED)
+                          for full, pointer in body)
+        if minimum <= limit < minimum + total and quotes_only:
             # A trailing quote alone must not displace a complete earlier report.
             continue
         rows.append((label, body, end))
