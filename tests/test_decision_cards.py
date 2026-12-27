@@ -90,6 +90,34 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertIn("memory", block["summary"])
         self.assertNotIn("Keep cache off.", block["summary"])
 
+    def test_copying_a_preview_keeps_the_next_line_and_drops_foreign_pointers(self):
+        self.card.update(decision_as_of=True, decision_card_omitted=True)
+        brief = self.summary()
+        self.assertIn("item 1 in data.cards", brief)
+        for quote in (brief, brief[:-4]):
+            review = "Journal: " + quote + "\nRelease: BLOCKED."
+            result = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["review", "other"]},
+                {"review": dict(status="done", summary=review),
+                 "other": dict(status="done", summary="Network.", data={"cards": [{"ref": "entry:other"}]})}, {})
+            self.assertIn("Release: BLOCKED.", result["summary"])
+            self.assertNotIn("item 1 in data.cards", result["summary"])
+
+    def test_journal_preview_never_turns_a_qualified_answer_into_approval(self):
+        self.outcome["text"] = "Enable cache only after the trial. " + "x" * 320
+        full = self.summary()
+        self.assertIn("Enable cache only after the trial.", full)
+        preview = scenario_compose.summary_preview(full, 300)
+        self.assertIn("memory", preview)
+        self.assertNotIn("Enable cache", preview)
+        self.assertEqual(scenario_compose.summary_preview("plain" * 100, 300), "plain" * 60)
+
+    def test_project_and_id_have_distinct_field_boundaries(self):
+        self.card.update(ref="entry:task:a — Projects: alpha", project_ids=["beta"])
+        before = self.summary()
+        self.card.update(ref="entry:task:a", project_ids=["alpha — Projects: beta"])
+        self.assertNotEqual(before, self.summary())
+
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
                              ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):

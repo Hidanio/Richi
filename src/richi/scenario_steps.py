@@ -1128,7 +1128,7 @@ def _past_runs_summary(conn, scenario_id, project_id, exclude_run_id, limit=3):
                 except (ValueError, TypeError):
                     sm = ""
                 if sm and not sm.startswith("[untrusted memory evidence:"):
-                    highlights.append(f"{s['step_key']}={sm[:120]}")
+                    highlights.append(f"{s['step_key']}={scenario_compose.summary_preview(sm, 120)}")
             elif s["reason"]:
                 highlights.append(f"{s['step_key']}=failed({s['reason'][:80]})")
         out.append({
@@ -1507,9 +1507,9 @@ def _collect_fp_created_revs(conn, project_id, *, as_of_dt=None):
 def _record_result(entry_id, entry_kind, title, body, status):
     """Expose the current run's text to downstream steps in both preflight and execution."""
     if status == "simulated_eval":
-        summary = "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, title[:120])
+        summary = "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, scenario_compose.summary_preview(title, 120))
     else:
-        summary = "Recorded %s (%s): %s" % (entry_id, status, title[:160])
+        summary = "Recorded %s (%s): %s" % (entry_id, status, scenario_compose.summary_preview(title, 160))
     return {
         "status": "done",
         "summary": summary,

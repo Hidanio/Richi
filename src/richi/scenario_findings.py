@@ -939,7 +939,7 @@ def _memory_lines(card, position, include_summary, historical):
     if _has_decision(card):
         claim = _decision_claim(card)
         if claim:
-            yield heading + " — " + claim
+            yield heading + " | " + claim
         pointer = "item %d in data.cards" % position
         if historical:
             yield warning + "Decision incomplete. See " + pointer + " in the historical snapshot."
@@ -1012,7 +1012,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
     decisions = [i for i, card in enumerate(cards, 1) if _has_decision(card)]
     if decisions:
         if historical:
-            notice = "Recorded decisions only. Use only the supplied historical snapshot."
+            notice = "Recorded decisions only. For decisions, use only the supplied historical snapshot."
         else:
             notice = "Recorded decisions only. First check the task and any applicable checkpoints."
         # A higher-ranked record can occupy the entire excerpt. Keep the

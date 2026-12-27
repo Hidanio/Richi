@@ -1192,34 +1192,28 @@ def inspect_references(definition, resolve_scenario):
     return resolved, missing
 
 
-# Memory quotes escape brackets. A title copied from a brief can end
-# inside the quote, so match each terminal step separately.
-_MEMORY_QUOTE = re.compile(r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]]*(?:\]|$)")
+# Brief fields escape brackets and line breaks. A copied log preview
+# can stop inside a quote, before the next line of a human report.
+_MEMORY_QUOTE = re.compile(r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]\r\n]*\]?")
 
 
-def _block_summary(summaries, limit, combined_cards):
-    """Keep earlier conclusions in place and never cut a decision in half."""
-    text = "; ".join(summaries)
-    shorten = len(text) > limit or (combined_cards and "data.cards" in text)
+def summary_preview(text, limit, *, own_cards=False):
+    """Shorten quotes in place without pointing into another step's cards."""
+    if limit <= 0:
+        return ""
     pointer = "[See memory step data.]"
     result = ""
-    for summary in summaries:
-        if result:
-            result += "; "
-        start = 0
-        for match in _MEMORY_QUOTE.finditer(summary):
-            result += summary[start:match.start()]
-            if shorten or not match.group().endswith("]"):
-                # The pointer is shorter than either prefix. It cannot
-                # push a later qualification outside the original budget.
-                result += pointer if len(result) + len(pointer) <= limit else "…"
-            else:
-                result += match.group()
-            start = match.end()
-        result += summary[start:]
-        if len(result) >= limit:
-            break
-    return result[:limit].rstrip()
+    start = 0
+    for match in _MEMORY_QUOTE.finditer(text):
+        result += text[start:match.start()]
+        quote = match.group()
+        if (not quote.endswith("]") or len(result) + len(quote) > limit
+                or (not own_cards and ("data.cards" in text or "data.planning_leads" in quote))):
+            result += pointer if len(result) + len(pointer) <= limit else "…"
+        else:
+            result += quote
+        start = match.end()
+    return (result + text[start:])[:limit]
 
 
 def aggregate_block_result(step_spec, steps_ctx, definition):
@@ -1294,15 +1288,24 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
         manual_skip_notes.append(f"{local_id} ({skip_sum})")
 
-    summaries = [
-        str((steps_ctx.get(sid) or {}).get("summary") or "").strip()
-        for sid in terminal_done
-    ]
-    summaries = [s for s in summaries if s]
     skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
-    if summaries:
-        limit = 500 - len(skip_suffix)
-        summary = _block_summary(summaries, limit, len(term_buckets.get("cards", [])) > 1) + skip_suffix
+    limit = 500 - len(skip_suffix)
+    summary = ""
+    for sid in terminal_done:
+        step = steps_ctx[sid]
+        text = str(step.get("summary") or "").strip()
+        if not text:
+            continue
+        data = step.get("data")
+        own_cards = (isinstance(data, dict) and data.get("untrusted_memory") and "cards" in data
+                     and len(term_buckets.get("cards", [])) == 1)
+        separator = "; " if summary else ""
+        budget = limit - len(summary) - len(separator)
+        if budget <= 0:
+            break
+        summary += separator + summary_preview(text, budget, own_cards=own_cards)
+    if summary:
+        summary += skip_suffix
     else:
         label = step_spec.get("title") or step_spec["id"]
         base = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"
