@@ -1197,33 +1197,37 @@ def inspect_references(definition, resolve_scenario):
 _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
+_LINE_TAIL = re.compile(r"[^\r\n]*")
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
-_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|…(?=; |$)")
+_SHORT_POINTER = "[…]"
+_STEP_POINTER = "[See full step report.]"
+_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|\[…\]|^…; ")
 _PLANNING_OMITTED = "[Planning leads omitted for budget.]"
 
 
 def _ambiguous_tail(text, match):
     """A manually clipped quote can pick up a bracket from an interval on the same line."""
     body = match.group(1)
-    if body is None or not re.match(r"[ \t]*[^\s;\[]", text[match.end():]):
-        return False
-    return match.start() == 0 or body.count("(") > body.count(")")
+    return (body is not None and body.rfind("(") > body.rfind(")")
+            and re.match(r"[ \t]*\S", text[match.end():]) is not None)
 
 
 def _summary_parts(text, owned):
     """Yield literal text and indivisible quotes with their shorter alternatives."""
     start = 0
     while (match := _MEMORY_QUOTE.search(text, start)) is not None:
-        if _ambiguous_tail(text, match):
-            # Keep the whole line together. Do not promote its tail to a new verdict.
-            line = re.split(r"[\r\n]", text[match.start():], maxsplit=1)[0]
-            text = text[:match.start()] + line.replace("]", r"\u005d") + text[match.start() + len(line):]
-            match = _MEMORY_QUOTE.match(text, match.start())
         before = text[start:match.start()]
         yield before, None
         quote = match.group()
         start = match.end()
         closed = match.group(1) is not None
+        body = match.group(1) if closed else match.group(2)
+        if _ambiguous_tail(text, match):
+            # Keep an interval and its qualification together up to the next line.
+            tail = _LINE_TAIL.match(text, start)
+            body += "]" + tail.group()
+            start = tail.end()
+            closed = False
         linked = any(m.group().rsplit(".", 1)[1] not in owned for m in scenario_format.MEMORY_LOCATION.finditer(quote))
         planning = quote.startswith("[untrusted planning leads")
         # A final bracket can close a surrounding note instead of the quote.
@@ -1233,7 +1237,6 @@ def _summary_parts(text, owned):
         if excerpt or (linked and (match.start() or owned) and not planning):
             # A bracket in a copied fragment can be part of a negated
             # verdict. Only the end of the line separates other text.
-            body = match.group(1) if closed else match.group(2)
             body = scenario_format.MEMORY_LOCATION.sub("<link>", body)
             body = body.replace("[", r"\u005b").replace("]", r"\u005d")
             prefix = "[untrusted planning leads for verification only" if planning else _MEMORY_EXCERPT
@@ -1247,53 +1250,52 @@ def _summary_parts(text, owned):
 
 
 def _fit_reports(reports, limit):
-    """Budget the surrounding text across reports before expanding any quotes."""
+    """Count all literal text before spending any space on quotes."""
     if limit <= 0:
         return ""
-    parts = []
+    if not any(end or _MEMORY_QUOTE.search(text) or _PREVIEW_MARKER.search(text)
+               for _, text, end, _ in reports):
+        return "".join(label + text for label, text, _, _ in reports)[:limit]
+
+    # Only the caller knows where one report ends and the next begins.
+    # Punctuation cannot tell us whether an omitted clause limits a verdict.
+    rows = []
+    sizes = []
     minimum = 0
-    has_quote = False
-    truncated = False
     for label, text, end, owned in reports:
-        if minimum + len(label) + len(end) >= limit:
+        body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
+        size = sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in body)
+        total = len(label) + size + len(end)
+        if minimum <= limit < minimum + total and all(pointer for _, pointer in body):
+            # A trailing quote alone must not displace a complete earlier report.
+            continue
+        rows.append((label, body, end))
+        sizes.append(size)
+        minimum += total
+
+    # Replace the longest reports first. Preserve the original order and
+    # complete short reports on either side of an omitted step.
+    for i in sorted(range(len(rows)), key=sizes.__getitem__, reverse=True):
+        if minimum <= limit:
             break
-        has_quote = has_quote or bool(_PREVIEW_MARKER.search(text))
-        parts.append((label, None))
-        minimum += len(label) + len(end)
-        beginning = len(parts)
-        baseline = minimum
-        for full, pointer in _summary_parts(text, owned):
-            if pointer is not None:
-                has_quote = True
-            elif len(full) > limit - minimum:
-                # Shortening earlier quotes may bring a partial conclusion
-                # into view. Never expose just the beginning of that claim.
-                if has_quote or end:
-                    truncated = True
-                    notice = "[See full step report.]"
-                    # A partial condition may qualify a preceding clause.
-                    # Only keep a self-contained lead before a discarded quote.
-                    lead = parts[beginning][0] if beginning < len(parts) else ""
-                    if not lead.rstrip().endswith((".", "!", "?")) or len(lead) + len(notice) > limit - baseline:
-                        lead = ""
-                    del parts[beginning:]
-                    marker = notice if len(notice) <= limit - baseline else "…"
-                    parts.append((lead + marker, None))
-                    minimum = baseline + len(lead) + len(marker)
-                    break
-                full = full[:limit - minimum]
-            parts.append((full, pointer))
-            minimum += len(full) if pointer is None else 1
-            if minimum >= limit:
-                break
-        parts.append((end, None))
-        if truncated:
-            break
-    # Each quoted part can shrink to an ellipsis. Spend the remaining
-    # space on meaningful pointers first, then on whole quotes in order.
-    result = [full if pointer is None else "…" for full, pointer in parts]
-    spare = limit - minimum
-    for expand in ((False,) if truncated else (False, True)):
+        if sizes[i] > len(_SHORT_POINTER):
+            label, _, end = rows[i]
+            rows[i] = label, [(_STEP_POINTER, _STEP_POINTER)], end
+            minimum -= sizes[i] - len(_SHORT_POINTER)
+            sizes[i] = len(_SHORT_POINTER)
+
+    parts = []
+    used = 0
+    for (label, body, end), size in zip(rows, sizes):
+        size += len(label) + len(end)
+        if used + size <= limit:
+            parts.extend([(label, None), *body, (end, None)])
+            used += size
+
+    # Show informative pointers before expanding any single quote.
+    result = [full if pointer is None else _SHORT_POINTER for full, pointer in parts]
+    spare = limit - used
+    for expand in (False, True):
         for i, (full, pointer) in enumerate(parts):
             if pointer is None:
                 continue
@@ -1328,7 +1330,7 @@ def history_preview(text):
     if offset:
         text = text[offset:]
         if len(text) > 120:
-            return "[See full step report.]"
+            return _STEP_POINTER
     return summary_preview(text, 120)
 
 

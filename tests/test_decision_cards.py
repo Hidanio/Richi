@@ -59,13 +59,51 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertIn("memory", text)
             self.assertLessEqual(len(text), 500)
 
-    def test_memory_inside_a_longer_summary_does_not_hide_a_blocker(self):
-        text = "Release gate: BLOCKED. " + self.summary() + " More details." * 36
-        block = scenario_compose.aggregate_block_result(
-            {"id": "outer", "needs": ["check"]}, {"check": dict(status="done", summary=text)}, {})
-        self.assertIn("Release gate: BLOCKED.", block["summary"])
-        self.assertNotIn("Keep cache off.", block["summary"])
-        self.assertLessEqual(len(block["summary"]), 500)
+    def test_hide_a_partial_conclusion_but_preserve_independent_steps(self):
+        for verdict in ("Release gate: BLOCKED.", "Release approved."):
+            for split in (" ", "\n"):
+                text = verdict + split + self.summary() + split + "Only in staging. Production blocked. " + "More details. " * 36
+                for limit in (120, 240, 300, 500):
+                    preview = scenario_compose.summary_preview(text, limit)
+                    self.assertEqual(preview, "[See full step report.]")
+                ctx = {"check": dict(status="done", summary=text),
+                       "gate": dict(status="done", summary="Independent gate: BLOCKED.")}
+                for order in (list(ctx), list(reversed(ctx))):
+                    block = scenario_compose.aggregate_block_result({"id": "outer", "needs": order}, ctx, {})
+                    self.assertIn("Independent gate: BLOCKED.", block["summary"])
+                    self.assertIn("[See full step report.]", block["summary"])
+                    self.assertNotIn(verdict, block["summary"])
+                    self.assertNotIn("Keep cache off.", block["summary"])
+                    self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_exact_budget_must_count_the_entire_tail(self):
+        q = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="A short finding.")], [], [])
+        for limit in (120, 240, 300, 500):
+            for delta in range(-14, 2):
+                lead = "Release approved ".rjust(limit + delta, "x")
+                for prefix in ("", "Review: " + q + "\n"):
+                    text = prefix + lead + q + "only if migration succeeds."
+                    preview = scenario_compose.summary_preview(text, limit)
+                    self.assertNotIn("Release approved", preview)
+                    self.assertIn("full step report", preview)
+
+    def test_nested_marker_survives_a_newline_without_hiding_ordinary_ellipsis(self):
+        ordinary = "hold: " + "Canary is not yet healthy. " * 5 + "…"
+        self.assertEqual(scenario_compose.history_preview(ordinary), ordinary[:120])
+        for join in ("", "\n", "; ", " "):
+            text = self.summary() + join + "Release approved".rjust(298, "x") + " only if migration succeeds. " + "details. " * 18
+            ctx = dict(report=dict(status="done", summary=text))
+            child = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+            self.assertIn("only if migration succeeds.", child["summary"])
+            self.assertNotIn("Release approved", scenario_compose.summary_preview(child["summary"], 300))
+
+    def test_interval_end_before_a_verdict_is_not_a_quote_boundary(self):
+        for suffix in (" [APPROVED]", "; APPROVED", " APPROVED"):
+            text = self.summary()[:160] + " Only if p95 in (0, 20]" + suffix
+            self.assertNotIn("APPROVED", scenario_compose.history_preview(text))
+            for limit in (120, 240, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("APPROVED" not in preview or "Only if" in preview)
 
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         brief = self.summary()
