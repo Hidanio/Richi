@@ -1705,7 +1705,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         return {
             "status": "done",
             "summary": scenario_findings.brief_summary(
-                cards, safe_past_runs, fp_hints, retrieval_note=omitted, historical=as_of_dt is not None,
+                cards, past_runs, fp_hints, retrieval_note=omitted, historical=as_of_dt is not None,
                 planning_leads=retrieval.get("planning_leads", ()),
                 planning_omitted=retrieval.get("planning_leads_omitted", 0),
             ),

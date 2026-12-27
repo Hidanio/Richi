@@ -1194,6 +1194,7 @@ def inspect_references(definition, resolve_scenario):
 
 # Brief fields escape brackets and line breaks. A copied log preview
 # can stop inside a quote, before the next line of a human report.
+_PLANNING_OMITTED = "[Planning leads omitted for budget.]"
 _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
@@ -1203,7 +1204,7 @@ _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 _SHORT_POINTER = "[…]"
 _STEP_POINTER = "[See full step report.]"
 _PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|\[…\]|^…; ")
-_PLANNING_OMITTED = "[Planning leads omitted for budget.]"
+_SUMMARY_TOKEN = re.compile(_MEMORY_QUOTE.pattern + "|" + re.escape(_PLANNING_OMITTED))
 
 
 def _ambiguous_tail(text, match):
@@ -1225,11 +1226,14 @@ def _ambiguous_tail(text, match):
 def _summary_parts(text, owned):
     """Yield literal text and indivisible quotes with their shorter alternatives."""
     start = 0
-    while (match := _MEMORY_QUOTE.search(text, start)) is not None:
+    while (match := _SUMMARY_TOKEN.search(text, start)) is not None:
         before = text[start:match.start()]
         yield before, None
         quote = match.group()
         start = match.end()
+        if quote == _PLANNING_OMITTED:
+            yield quote, quote
+            continue
         closed = match.group(1) is not None
         body = match.group(1) if closed else match.group(2)
         if _ambiguous_tail(text, match):
@@ -1263,7 +1267,7 @@ def _fit_reports(reports, limit):
     """Count all literal text before spending any space on quotes."""
     if limit <= 0:
         return ""
-    if not any(end or _MEMORY_QUOTE.search(text) or _PREVIEW_MARKER.search(text)
+    if not any(end or _SUMMARY_TOKEN.search(text) or _PREVIEW_MARKER.search(text)
                for _, text, end, _ in reports):
         return "".join(label + text for label, text, _, _ in reports)[:limit]
 
@@ -1276,8 +1280,7 @@ def _fit_reports(reports, limit):
         body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
         size = sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in body)
         total = len(label) + size + len(end)
-        quotes_only = all(pointer or full.strip(" ;\t\r\n") in ("", _PLANNING_OMITTED)
-                          for full, pointer in body)
+        quotes_only = all(pointer or not full.strip(" ;\t\r\n") for full, pointer in body)
         if minimum <= limit < minimum + total and quotes_only:
             # A trailing quote alone must not displace a complete earlier report.
             continue

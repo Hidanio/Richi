@@ -105,6 +105,36 @@ class DecisionHandoffTests(unittest.TestCase):
                 preview = scenario_compose.summary_preview(text, limit)
                 self.assertTrue("APPROVED" not in preview or "Only if" in preview)
 
+    def test_code_search_pattern_in_a_full_quote_is_not_an_open_interval(self):
+        gate = "Production BLOCKED."
+        for pattern in ("LegacyCache.get(", "LegacyCache.get(key, ", 'call("x", ', ")(x"):
+            self.decision["reconsider_when"] = pattern
+            for text in (self.summary(),
+                         scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt=pattern)], [], []),
+                         scenario_findings.brief_summary([], [], ["Check " + pattern]),
+                         scenario_findings.brief_summary([], [], [], planning_leads=[dict(ref="entry:task:call(")])):
+                ctx = dict(lookup=dict(status="done", summary=text,
+                                      data=dict(untrusted_memory=True, cards=[self.card], planning_leads=[])),
+                           verify=dict(status="done", summary=gate))
+                child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+                self.assertIn(gate, child["summary"])
+                self.assertIn(gate, scenario_compose.summary_preview(child["summary"], 120))
+                parent = dict(child=child, audit=dict(status="done", summary="x" * 420))
+                merged = scenario_compose.aggregate_block_result({"id": "outer", "needs": list(parent)}, parent, {})
+                self.assertIn(gate, merged["summary"])
+
+    def test_planning_notice_cannot_cost_an_independent_report(self):
+        gate = "Production BLOCKED. " + "Not enough evidence. " * 11 + "Run required."
+        detail = "Validated in staging. " * 10
+        for opts in (dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
+            brief = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="Prior result.")], [], [], **opts)
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate([brief, gate, detail])}
+            for order in (["0", "1", "2"], ["1", "0", "2"], ["1", "2", "0"]):
+                text = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})["summary"]
+                self.assertIn(gate, text)
+                self.assertIn(detail.strip(), text)
+                self.assertLessEqual(len(text), 500)
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)

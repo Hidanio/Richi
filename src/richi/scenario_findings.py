@@ -804,7 +804,7 @@ def research_observations(result):
 def _memory_warning(card):
     if card.get("needs_recheck"):
         reasons = " ".join(compact.short_recheck_reason(r) for r in card.get("recheck_reasons", []))
-        return "Recheck before use. " + (_sanitize_untrusted(reasons) + " " if reasons else "")
+        return "Recheck before use. " + (_memory_text(_sanitize_untrusted(reasons)) + " " if reasons else "")
     if card.get("freshness", {}).get("class") == "historical":
         return "Historical result. "
     return ""
@@ -822,13 +822,28 @@ def _fit_lines(options, limit):
     return "; ".join(lines)
 
 
+def _needs_quotes(text):
+    """Keep code such as a search for fn( distinct from a clipped interval."""
+    if '"' in text:
+        return True
+    if "(" not in text:
+        return False
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+    return depth > 0
+
+
 def _memory_text(text, *, decision=False):
     """Keep code and intervals reversible without exposing the evidence delimiters."""
     if not text:
         return ""
     delimiters = '[]|,;"\\' if decision else '[]'
     location = scenario_format.MEMORY_LOCATION.search(text)
-    if (not location and text.isprintable() and not any(ch in text for ch in delimiters)
+    if (not location and not _needs_quotes(text) and text.isprintable() and not any(ch in text for ch in delimiters)
             and (not decision or text == text.strip())):
         return text
     quoted = json.dumps(text, ensure_ascii=False)
@@ -905,8 +920,8 @@ def _memory_lines(card, position, include_summary, historical):
     # Sanitizing an ID could direct a reader to a different record.
     if _sanitize_untrusted(ref) != ref:
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
-    elif (include_summary and _has_decision(card)) or scenario_format.MEMORY_LOCATION.search(ref):
-        ref = _memory_text(ref, decision=True)
+    else:
+        ref = _memory_text(ref, decision=include_summary and _has_decision(card))
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
     preview = card.get("checkpoints")
@@ -1015,7 +1030,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
     runs = []
     for past in past_runs:
         heading = "past-run %s (%s)" % (past["run_id"], past["status"])
-        highlights = _memory_text(", ".join(past["highlights"]))
+        highlights = ", ".join(_memory_text(h) for h in past["highlights"])
         runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
     history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
     decisions = [i for i, card in enumerate(cards, 1) if _has_decision(card)]
@@ -1031,7 +1046,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
             locations += " and further decisions"
         evidence = (notice + " See " + locations + " in data.cards. " + evidence).strip()
     hint_limit = min(550, 1460 - len(evidence) - len(history))
-    hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), hint_limit)
+    hints = _fit_lines(((_memory_text(_sanitize_untrusted(hint)),) for hint in fp_hints), hint_limit)
     if fp_hints and not hints:
         hints = "Check the full safety conditions in data.learnings."
     text = "; ".join(part for part in (evidence, history, hints) if part)
@@ -1047,7 +1062,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
         ref = lead["ref"]
         if _sanitize_untrusted(ref) != ref:
             continue
-        item = ref + (" (recheck)" if lead.get("needs_recheck") else "")
+        item = _memory_text(ref) + (" (recheck)" if lead.get("needs_recheck") else "")
         trial = prefix + " · " + ", ".join([*refs, item]) + "]"
         if len(summary) + 1 + len(trial) <= 1500:
             refs.append(item)
