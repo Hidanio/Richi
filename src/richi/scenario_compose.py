@@ -1198,42 +1198,53 @@ _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)([^\[\]\r\n]*)\]?"
 )
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
-
-
-def _memory_excerpt(body, limit):
-    """The end of a copied quote is unknown. Keep any trailing report text inside the warning."""
-    if limit <= 0:
-        return ""
-    # A copied pointer cannot address the receiving step's data.
-    body = re.sub(r"\bdata\.(?:cards|refs|planning_leads|learnings|read_more)\b", "<link>", body)
-    room = limit - len(_MEMORY_EXCERPT) - 1
-    if room < 2:
-        return "…"
-    if len(body) > room:
-        body = "…" + body[-(room - 1):]
-    return _MEMORY_EXCERPT + body + "]"
+# Match the locations written by the memory steps, not identifiers in the evidence.
+_MEMORY_LOCATION = re.compile(
+    r"\b(?:item \d+ in data\.(?:cards|refs)|and further decisions in data\.cards"
+    r"|Check the full safety conditions in data\.learnings|Read the full card via data\.read_more"
+    r"|see data\.planning_leads)\b(?!\.\w)"
+)
 
 
 def summary_preview(text, limit, *, own_cards=False):
-    """Shorten quotes in place without pointing into another step's cards."""
+    """Keep quotes whole and avoid addressing another step's data."""
     if limit <= 0:
         return ""
-    pointer = "[See memory step data.]"
     result = ""
     start = 0
     for match in _MEMORY_QUOTE.finditer(text):
-        result += text[start:match.start()]
+        before = text[start:match.start()]
+        result += before
+        if len(result) >= limit:
+            return result[:limit]
         quote = match.group()
-        room = limit - len(result)
-        linked = ("data.cards" in quote or "data.planning_leads" in quote
-                  or (quote.startswith("[untrusted planning leads") and "data.cards" in text))
-        if not quote.endswith("]") or quote.startswith(_MEMORY_EXCERPT):
-            result += _memory_excerpt(match.group(1), min(room, len(quote)))
-        elif len(quote) > room or (not own_cards and linked):
-            result += pointer if len(pointer) <= room else "…"
-        else:
-            result += quote
         start = match.end()
+        closed = quote.endswith("]")
+        linked = not own_cards and _MEMORY_LOCATION.search(quote)
+        planning = quote.startswith("[untrusted planning leads")
+        # The last bracket may belong to a surrounding note. Preserve that
+        # note and its verdict even if the author pasted only part of a brief.
+        outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + limit]
+        excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
+        pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
+        if excerpt or (linked and match.start() and not planning):
+            body = _MEMORY_LOCATION.sub("<link>", match.group(1))
+            quote = _MEMORY_EXCERPT + body + "]"
+        elif linked or (planning and not own_cards and match.start() and text.startswith("[untrusted memory")):
+            quote = pointer
+        room = limit - len(result)
+        # A copied quote has no reliable internal cut point. Never slice off
+        # a negation or use the entire budget before a following verdict.
+        following = text.find("[untrusted ", start, start + room + 12)
+        suffix = (len(text) if following < 0 else following) - start
+        ending = "]" if outer else ""
+        if not closed and text.startswith("[", start) and match.group().endswith(" "):
+            ending = " "
+        if len(quote) + len(ending) + suffix > room and len(quote) > len(pointer):
+            quote = pointer
+        result += (quote if len(quote) + len(ending) <= room else "…") + ending
+        if len(result) >= limit:
+            break
     return (result + text[start:])[:limit]
 
 

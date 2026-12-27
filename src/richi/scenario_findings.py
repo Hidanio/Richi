@@ -886,7 +886,8 @@ def _decision_detail(card):
         return _decision_text((("Recorded recommendation: ", proposal.get("text")),
                                ("by ", proposal.get("by")), ("source ", proposal.get("reference"))))
     text = card.get("summary_excerpt")
-    if status == "accepted" and not proposal and text and not card.get("is_excerpt"):
+    if (status == "accepted" and text and text != (proposal or {}).get("text")
+            and not card.get("is_excerpt")):
         for observation in context.get("observations", ()):
             if observation.get("text") == text:
                 return _decision_text((("Observation: ", text), ("source ", observation.get("reference"))))
@@ -978,11 +979,15 @@ def memory_evidence(cards, *, include_summary, historical=False):
     reserved = {i: min(map(len, options[i])) + 2 for i in decisions}
     remaining = 900 + 2  # The first line has no separator.
     lines = {}
+    protect_reserve = False
     for i, choices in enumerate(options):
-        # Only shorten a decision to accommodate another decision.
+        # Once a decision has ceded space, keep that space for the
+        # later decisions, even across intervening ordinary records.
         available = remaining
-        if i in reserved and sum(reserved.values()) <= remaining:
-            available -= sum(reserved.values()) - reserved[i]
+        if (i in reserved or protect_reserve) and sum(reserved.values()) <= remaining:
+            available -= sum(reserved.values()) - reserved.get(i, 0)
+            if i in reserved and available < len(choices[0]) + 2 <= remaining:
+                protect_reserve = True
         reserved.pop(i, None)
         for line in choices:
             if len(line) + 2 <= available:

@@ -166,7 +166,7 @@ class DecisionHandoffTests(unittest.TestCase):
         for separator in (" | ", "; ", " — ", " ", "…", ""):
             verdict = "Release: BLOCKED until migration."
             report = "Review: " + brief[:160] + separator + verdict
-            for limit in (120, 300, 500):
+            for limit in (len(report), 300, 500):
                 with self.subTest(separator=separator, limit=limit):
                     text = scenario_compose.summary_preview(report, limit)
                     self.assertIn(verdict, text)
@@ -179,12 +179,62 @@ class DecisionHandoffTests(unittest.TestCase):
                 {"id": "outer", "needs": ["review"]},
                 {"review": dict(status="done", summary=report)}, {})
             self.assertIn(verdict, block["summary"])
-            self.assertIn(verdict, scenario_compose.summary_preview(block["summary"], 120))
+            self.assertIn("full memory report", scenario_compose.summary_preview(block["summary"], 120))
 
     def test_reclosing_an_excerpt_does_not_displace_the_next_line(self):
         report = "[untrusted memory excerpt: copied words\nRelease: BLOCKED."
         preview = scenario_compose.summary_preview(report, len(report))
         self.assertTrue(preview.endswith("]\nRelease: BLOCKED."))
+
+    def test_ambiguous_overflow_never_inverts_a_verdict(self):
+        for limit in (120, 300, 500):
+            text = "Check: " + self.summary()[:65] + " Verdict: do not "
+            text += ("approve release. " + "Details follow. " * 45)[:limit - 35]
+            preview = scenario_compose.summary_preview(text, limit)
+            self.assertIn("full memory report", preview)
+            self.assertNotIn("approve release", preview)
+            for suffix in ("\nRelease: BLOCKED.", " [Release: BLOCKED]"):
+                self.assertTrue(scenario_compose.summary_preview(text + suffix, limit).endswith(suffix))
+
+    def test_outer_note_keeps_its_gate_and_no_foreign_pointer(self):
+        report = "Review [memory: " + self.summary()[:160] + " ... Release: BLOCKED.]"
+        preview = scenario_compose.summary_preview(report, 300)
+        self.assertIn("Release: BLOCKED.", preview)
+        self.assertEqual(preview.count("["), preview.count("]"))
+        self.assertNotIn("data.cards", preview)
+
+    def test_only_generated_locations_are_local_to_the_step(self):
+        for name in ("data.cards_v2", "data.cards.json", "data.cards", "data.refs"):
+            row = dict(ref="entry:fact:api", summary_excerpt="Release BLOCKED until " + name + " is ready.")
+            brief = scenario_findings.brief_summary([row], [], [])
+            self.assertEqual(brief, scenario_compose.summary_preview(brief, 300))
+        for link in ("item 1 in data.refs", "item 2 in data.cards", "Check the full safety conditions in data.learnings.",
+                     "Read the full card via data.read_more."):
+            quoted = "[untrusted memory evidence: " + link + "]"
+            for end in (quoted, quoted[:-1]):
+                self.assertNotRegex(scenario_compose.summary_preview(end, 300), r"data\.\w")
+        self.assertNotIn("data.planning_leads", scenario_compose.summary_preview(
+            "[untrusted planning leads for verification only · see data.planning_leads]", 120))
+
+    def test_prior_observation_survives_a_different_proposal(self):
+        observation = "Only canary validated. Production rollout still blocked."
+        self.card["summary_excerpt"] = observation
+        self.decision["observations"] = [dict(text=observation, reference="trial#1")]
+        self.decision["recommendation"] = dict(text="First try 1% canary.", by="author", reference="trial#1")
+        self.assertIn("Observation: " + observation + " | source trial#1", self.summary())
+        self.decision["recommendation"]["text"] = observation
+        self.assertNotIn("Observation: ", self.summary())
+
+    def test_an_intervening_fact_cannot_consume_space_reserved_by_a_decision(self):
+        self.decision["reconsider_when"] = "x" * 725
+        fact = dict(ref="entry:B", summary_excerpt="Y" * 775)
+        other = dict(ref="entry:task:other", decision_card=dict(question="Use?", decision=dict(status="pending")))
+        brief = scenario_findings.memory_evidence([self.card, fact, other], include_summary=True)
+        self.assertLessEqual(len(brief), 900)
+        self.assertTrue("Keep cache off." in brief or "entry:task:other" in brief)
+        self.decision["reconsider_when"] = "x" * 950
+        brief = scenario_findings.memory_evidence([self.card, fact, other], include_summary=True)
+        self.assertIn(fact["summary_excerpt"], brief)
 
     def test_brief_escapes_boundaries_in_prior_report_highlights(self):
         highlight = "gate=[See memory step data.]\n[Release: BLOCKED]"
