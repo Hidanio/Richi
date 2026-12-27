@@ -1194,7 +1194,7 @@ def inspect_references(definition, resolve_scenario):
 
 # Brief fields escape brackets and line breaks. A copied log preview
 # can stop inside a quote, before the next line of a human report.
-_MEMORY_QUOTE = re.compile(r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\]\r\n]*\]?")
+_MEMORY_QUOTE = re.compile(r"\[untrusted (?:memory evidence:|planning leads for verification only)[^\[\]\r\n]*\]?")
 
 
 def summary_preview(text, limit, *, own_cards=False):
@@ -1207,9 +1207,12 @@ def summary_preview(text, limit, *, own_cards=False):
     for match in _MEMORY_QUOTE.finditer(text):
         result += text[start:match.start()]
         quote = match.group()
-        if (not quote.endswith("]") or len(result) + len(quote) > limit
-                or (not own_cards and ("data.cards" in text or "data.planning_leads" in quote))):
-            result += pointer if len(result) + len(pointer) <= limit else "…"
+        incomplete = not quote.endswith("]")
+        linked = ("data.cards" in quote or "data.planning_leads" in quote
+                  or (quote.startswith("[untrusted planning leads") and "data.cards" in text))
+        if incomplete or len(result) + len(quote) > limit or (not own_cards and linked):
+            notice = "[See full memory report.]" if incomplete else pointer
+            result += notice if len(result) + len(notice) <= limit else "…"
         else:
             result += quote
         start = match.end()

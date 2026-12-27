@@ -147,8 +147,18 @@ class DecisionHandoffTests(unittest.TestCase):
                "audit": dict(status="skipped", summary="skipped: " + self.summary()[:85]),
                "deploy": dict(status="skipped", summary="skipped: Release BLOCKED.")}
         block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
-        self.assertIn("audit (skipped: [See memory step data.])", block["summary"])
+        self.assertIn("audit (skipped: [See full memory report.])", block["summary"])
         self.assertIn("deploy (skipped: Release BLOCKED.)", block["summary"])
+
+    def test_copied_quote_does_not_hide_an_independent_verdict(self):
+        gate = dict(ref="entry:fact:gate", summary_excerpt="Release blocked.")
+        first = scenario_findings.brief_summary([gate], [], [])
+        for text, verdict in (("Review: " + self.summary()[:160] + " [Release: BLOCKED]", "[Release: BLOCKED]"),
+                              (first + " " + self.summary(), "Release blocked.")):
+            for limit in (300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertIn(verdict, preview)
+                self.assertNotIn("data.cards", preview)
 
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
