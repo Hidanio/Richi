@@ -822,16 +822,19 @@ def _fit_lines(options, limit):
     return "; ".join(lines)
 
 
-def _memory_text(text):
+def _memory_text(text, *, decision=False):
     """Keep code and intervals reversible without exposing the evidence delimiters."""
     if not text:
         return ""
-    if text.isprintable() and "[" not in text and "]" not in text:
+    delimiters = '[]|,;"\\' if decision else '[]'
+    if text.isprintable() and not any(ch in text for ch in delimiters) and (not decision or text == text.strip()):
         return text
     quoted = json.dumps(text, ensure_ascii=False)
     if not quoted.isprintable():
         # Escape invisible formatting characters without hiding the surrounding language.
         quoted = "".join(ch if ch.isprintable() else json.dumps(ch)[1:-1] for ch in quoted)
+    if decision:
+        quoted = quoted.replace("|", r"\u007c")
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
 
 
@@ -839,9 +842,10 @@ def _decision_text(fields):
     """Check each original value before adding labels or joining fields."""
     parts = []
     for label, value in fields:
-        if not value or compact.has_omission(value) or compact.has_run_history(value):
+        values = value if isinstance(value, list) else [value]
+        if any(not v or compact.has_omission(v) or compact.has_run_history(v) for v in values):
             return ""
-        parts.append(label + _memory_text(value).replace("|", r"\u007c"))
+        parts.append(label + ", ".join(_memory_text(v, decision=True) for v in values))
     return " | ".join(parts)
 
 
@@ -859,8 +863,8 @@ def _decision_claim(card):
     status = decision.get("status")
     fields = []
     if card.get("project_ids"):
-        fields.append(("Projects: ", ", ".join(card["project_ids"])))
-    fields.append(("", context.get("question")))
+        fields.append(("Projects: ", card["project_ids"]))
+    fields.append(("Question: ", context.get("question")))
     if status == "pending":
         fields.append(("", "Decision pending"))
     elif status in ("accepted", "rejected"):
@@ -894,8 +898,10 @@ def _memory_lines(card, position, include_summary):
     warning = _memory_warning(card)
     ref = card["ref"]
     # Sanitizing an ID could direct a reader to a different record.
-    if _sanitize_untrusted(ref) != ref or (include_summary and _has_decision(card) and "|" in ref):
+    if _sanitize_untrusted(ref) != ref:
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
+    elif include_summary and _has_decision(card):
+        ref = _memory_text(ref, decision=True)
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
     preview = card.get("checkpoints")
@@ -934,8 +940,12 @@ def _memory_lines(card, position, include_summary):
         claim = _decision_claim(card)
         if claim:
             yield heading + " — " + claim
-        yield warning + "Decision incomplete. Read the full record for " + ref + " before use."
-        yield warning + "Decision incomplete. Read the full record for item %d in data.cards before use." % position
+        pointer = "item %d in data.cards" % position
+        if card.get("decision_as_of"):
+            yield warning + "Decision incomplete. See " + pointer + " in the historical snapshot."
+        else:
+            for target in (ref, pointer):
+                yield warning + "Decision incomplete. Read the full record for " + target + " before use."
         return
     text = card.get("summary_excerpt") or ""
     # Sentence selection can leave gaps in a legacy record. A self-contained
@@ -963,13 +973,13 @@ def memory_evidence(cards, *, include_summary):
     # Leave room for later decisions before considering supplemental evidence.
     reserved = {i: min(map(len, options[i])) + 2 for i in decisions}
     remaining = 900 + 2  # The first line has no separator.
-    if sum(reserved.values()) > remaining:
-        # When even the pointers do not fit, keep the existing ranking.
-        return _fit_lines(options, 900)
     lines = {}
     for i, choices in enumerate(options):
+        # Only shorten a decision to accommodate another decision.
+        available = remaining
+        if i in reserved and sum(reserved.values()) <= remaining:
+            available -= sum(reserved.values()) - reserved[i]
         reserved.pop(i, None)
-        available = remaining - sum(reserved.values())
         for line in choices:
             if len(line) + 2 <= available:
                 lines[i] = line
@@ -993,7 +1003,15 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
         highlights = ", ".join(past["highlights"])
         runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
     history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
-    hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), 550)
+    decisions = [card for card in cards[:8] if _has_decision(card)]
+    if decisions:
+        if any(card.get("decision_as_of") for card in decisions):
+            notice = "Recorded decisions only. Use only the supplied historical snapshot."
+        else:
+            notice = "Recorded decisions only. First check the task and any applicable checkpoints."
+        evidence = (notice + " " + evidence).strip()
+    hint_limit = min(550, 1460 - len(evidence) - len(history))
+    hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), hint_limit)
     if fp_hints and not hints:
         hints = "Check the full safety conditions in data.learnings."
     text = "; ".join(part for part in (evidence, history, hints) if part)

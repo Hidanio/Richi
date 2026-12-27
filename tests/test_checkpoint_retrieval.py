@@ -280,7 +280,16 @@ class CheckpointRetrievalTests(unittest.TestCase):
                     "decision": {"status": "accepted", "text": "Use 20 workers.", "by": "owner",
                                  "reference": "trial.log"},
                     "reconsider_when": "Review after the next trial."}
-        self.entry(decision_card=decision, project_ids=["alpha", "beta"], summary="Prefer 20 workers.")
+        self.entry(decision_card=decision, project_ids=["alpha", "beta"], aliases=["bulk"],
+                   summary="Prefer 20 workers.")
+
+        def indirect(query):
+            card = self.read("brief", query, project="alpha")["results"][0]
+            self.assertNotIn("checkpoints", card)
+            return scenario_findings.brief_summary([card], [], [])
+
+        queries = ("queue saturation", "bulk")
+        before = [indirect(query) for query in queries]
         self.entry("trial", "experiment", jira_key=None)
         self.point(id="target", experiment="trial", conditions={"workers": "2", "rows": "5"})
         self.point(id="other", topic="other", conditions={"workers": "20"})
@@ -300,8 +309,16 @@ class CheckpointRetrievalTests(unittest.TestCase):
                 self.assertEqual("approximate" in text, match == "approximate")
                 for private in ("Prefer 20 workers", "Use 20 workers", "Unrelated beta"):
                     self.assertNotIn(private, text)
+        for query, previous in zip(queries, before):
+            text = indirect(query)
+            self.assertEqual(text, previous)
+            self.assertIn("Recorded decisions only", text)
+            self.assertLess(text.index("check the task and any applicable checkpoints"), text.index("Use 20 workers."))
         historical = self.read("brief", self.task, project="alpha", max_edge_updated_at="2099-01-01T00:00:00Z")
         self.assertNotIn("checkpoints", historical["results"][0])
+        snapshot = scenario_findings.brief_summary(historical["results"], [], [])
+        self.assertIn("historical snapshot", snapshot)
+        self.assertNotIn("checkpoint", snapshot.lower())
         tight = self.read("brief", self.task, project="alpha", max_chars=4000)
         preview = next((c["checkpoints"] for c in tight["results"] if "checkpoints" in c), {})
         pointer = preview.get("read_more") or tight.get("checkpoint_read_more")

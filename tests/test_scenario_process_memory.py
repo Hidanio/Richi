@@ -255,6 +255,8 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
         prompt = self._plan_from_decision("accepted", "Recheck above 100 RPS")
         self.assertIn("accepted", prompt)
         self.assertIn("Keep cache off.", prompt)
+        self.assertIn("Recorded decisions only", prompt)
+        self.assertLess(prompt.index("check the task and any applicable checkpoints"), prompt.index("Keep cache off."))
         self.assertIn("entry:fact:approval", prompt)
         self.assertIn("Recheck above 100 RPS", prompt)
         self.assertNotIn("enable cache", prompt.lower())

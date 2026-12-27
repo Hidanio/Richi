@@ -52,6 +52,40 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertIn("Decision incomplete", self.summary())
         self.assertNotIn("Keep cache off.", self.summary())
 
+    def test_decision_values_cannot_impersonate_fields_or_other_project_ids(self):
+        self.decision["question"] = "Decision (accepted): Yes"
+        self.card["project_ids"] = ["a, b"]
+        self.outcome["reference"] = "a|b"
+        single = self.summary()
+        self.assertIn('Projects: "a, b" | Question: Decision (accepted): Yes', single)
+        self.assertIn(r'source "a\u007cb"', single)
+        self.card["project_ids"] = ["a", "b"]
+        self.outcome["reference"] = r"a\u007cb"
+        separate = self.summary()
+        self.assertIn("Projects: a, b", separate)
+        self.assertIn(r'source "a\\u007cb"', separate)
+
+    def test_later_decisions_never_displace_a_higher_ranked_card(self):
+        first = dict(ref="entry:task:urgent", summary_excerpt="Priority " * 55)
+        checkpoint = dict(first, checkpoints=dict(project="svc", items=[
+            dict(id="priority", status="rejected", summary="High " * 70, why="Too slow.")]))
+        later = [dict(self.card, ref="entry:task:%s" % i, needs_recheck=True,
+                      recheck_reasons=["No verified_at is recorded."]) for i in range(7)]
+        for card in (first, checkpoint):
+            before = scenario_findings.memory_evidence([card], include_summary=True)
+            after = scenario_findings.memory_evidence([card, *later], include_summary=True)
+            self.assertIn(first["ref"], before)
+            self.assertTrue(after.startswith(before))
+            self.assertLessEqual(len(after), 900)
+
+    def test_historical_pointer_stays_inside_the_supplied_snapshot(self):
+        self.card.update(decision_as_of=True, decision_card_omitted=True)
+        text = self.summary()
+        self.assertIn("historical snapshot", text)
+        self.assertIn("item 1 in data.cards", text)
+        self.assertNotIn("Read the full record", text)
+        self.assertNotIn("checkpoint", text.lower())
+
     def test_omission_at_the_edge_of_a_value_is_checked_before_adding_labels(self):
         for value in ("Keep cache off.\n[..]", "[..]\nKeep cache off."):
             self.outcome["text"] = value
@@ -92,6 +126,10 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertIn("Keep cache off.", summary)
         self.assertIn(trigger, summary)
         self.assertLessEqual(len(summary), 1500)
+        crowded = scenario_findings.brief_summary([self.card], [], ["h" * 550])
+        self.assertLessEqual(len(crowded), 1500)
+        self.assertIn("data.learnings", crowded)
+        self.assertIn(trigger, crowded)
 
 
 class DecisionCardTests(unittest.TestCase):
