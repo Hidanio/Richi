@@ -1288,7 +1288,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
         manual_skip_notes.append(f"{local_id} ({skip_sum})")
 
-    skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
+    skip_suffix = summary_preview("; " + "; ".join(manual_skip_notes), 240) if manual_skip_notes else ""
     limit = 500 - len(skip_suffix)
     summary = ""
     for sid in terminal_done:
@@ -1297,8 +1297,10 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         if not text:
             continue
         data = step.get("data")
-        own_cards = (isinstance(data, dict) and data.get("untrusted_memory") and "cards" in data
-                     and len(term_buckets.get("cards", [])) == 1)
+        # A parallel verdict still needs its space, even when a decision
+        # would fit on its own. Only the sole terminal owns the block.
+        own_cards = (len(terminal_done) == 1 and isinstance(data, dict)
+                     and data.get("untrusted_memory") and "cards" in data)
         separator = "; " if summary else ""
         budget = limit - len(summary) - len(separator)
         if budget <= 0:

@@ -118,6 +118,30 @@ class DecisionHandoffTests(unittest.TestCase):
         self.card.update(ref="entry:task:a", project_ids=["alpha — Projects: beta"])
         self.assertNotEqual(before, self.summary())
 
+    def test_parallel_brief_keeps_a_later_release_condition(self):
+        self.decision["reconsider_when"] = "x" * (480 - len(self.summary()) + len("Above 100 RPS"))
+        brief = dict(status="done", summary=self.summary(), data={"untrusted_memory": True, "cards": [self.card]})
+        self.assertEqual(len(brief["summary"]), 480)
+        gate = "Release approved only after the database migration."
+        ctx = {"brief": brief, "gate": dict(status="done", summary=gate)}
+        for steps in (["brief", "gate"], ["gate", "brief"]):
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            self.assertIn(gate, block["summary"])
+            self.assertIn("memory", block["summary"])
+            self.assertNotIn("Decision (accepted)", block["summary"])
+        solo = scenario_compose.aggregate_block_result({"id": "block", "needs": ["brief"]}, ctx, {})
+        self.assertEqual(solo["summary"], brief["summary"])
+
+    def test_skip_note_never_slices_a_decision(self):
+        self.decision["reconsider_when"] = "x" * 300
+        ctx = {"audit": dict(status="skipped", summary="operator quoted " + self.summary()),
+               "gate": dict(status="done", summary="Blocked.")}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": ["audit", "gate"]}, ctx, {})
+        self.assertIn("Blocked.", block["summary"])
+        self.assertIn("operator quoted", block["summary"])
+        self.assertNotIn("Decision (accepted)", block["summary"])
+        self.assertEqual(block["summary"].count("["), block["summary"].count("]"))
+
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
                              ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):
