@@ -5,7 +5,51 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from richi import compact, graph, measurements, memory, recall, search_index, task_brief
+from richi import compact, graph, measurements, memory, recall, scenario_findings, search_index, task_brief
+
+
+class DecisionHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.outcome = dict(status="accepted", text="Keep cache off.", by="owner", reference="review#9")
+        self.decision = dict(question="Use cache?", decision=self.outcome, reconsider_when="Above 100 RPS")
+        self.card = dict(ref="entry:task:cache", summary_excerpt="Enable cache.", is_excerpt=False,
+                         decision_card=self.decision)
+
+    def summary(self):
+        return scenario_findings.brief_summary([self.card], [], [])
+
+    def test_unverified_prose_cannot_override_the_outcome_even_without_a_proposal(self):
+        summary = self.summary()
+        self.assertIn("Keep cache off.", summary)
+        self.assertNotIn("Enable cache.", summary)
+
+    def test_rejection_attributes_the_outcome_before_showing_the_proposal(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Enable cache.", by="agent", reference="trial#1")
+        summary = self.summary()
+        self.assertIn("Keep cache off. | by owner | source review#9", summary)
+        self.assertIn("Rejected proposal: Enable cache.", summary)
+
+    def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
+        for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
+                             ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):
+            with self.subTest(field=field):
+                self.decision["decision"] = dict(self.outcome, **{field: value})
+                summary = self.summary()
+                self.assertIn("Decision incomplete", summary)
+                self.assertIn("entry:task:cache", summary)
+                self.assertNotIn("Enable cache.", summary)
+                self.assertNotIn("Keep", summary)
+
+    def test_whole_decision_fits_when_repeating_the_reference_would_hide_it(self):
+        self.card["is_excerpt"] = True
+        trigger = "x" * 740
+        self.decision["reconsider_when"] = trigger
+        summary = self.summary()
+        self.assertIn("entry:task:cache", summary)
+        self.assertIn("Keep cache off.", summary)
+        self.assertIn(trigger, summary)
+        self.assertLessEqual(len(summary), 1500)
 
 
 class DecisionCardTests(unittest.TestCase):
@@ -64,6 +108,26 @@ class DecisionCardTests(unittest.TestCase):
         self.assertTrue(card["decision_card_omitted"])
         self.assertNotIn("decision_card", card)
         self.assertEqual(memory.entry_get(self.conn, card["read_more"]["id"])["decision_card"], self.card)
+        summary = scenario_findings.brief_summary([card], [], [])
+        self.assertIn("entry:task:DEMO-72", summary)
+        self.assertIn("Decision incomplete", summary)
+        self.assertNotIn("package check passed", summary)
+
+    def test_decision_and_distinct_samples_survive_source_reordering(self):
+        samples = [
+            {"metric": "p95", "value": "12", "unit": "ms", "sample": "warm 10 min, revision 1"},
+            {"metric": "p95", "value": "0.12", "unit": "s", "sample": "cold 30 min, revision 2"},
+        ]
+        sources = [{"reference": "trial:%d" % i, "measurements": [row]} for i, row in enumerate(samples)]
+        previous = None
+        for order in (sources, sources[::-1]):
+            self.put(dict(self.task, sources=order, decision_card=self.card, expected_updated_at=previous))
+            card = self.brief(16000)["results"][0]
+            self.assertEqual(card["decision_card"], self.card)
+            self.assertCountEqual(card["measurements"], [
+                dict(source["measurements"][0], source_index=i, source={"reference": source["reference"]})
+                for i, source in enumerate(order, 1)])
+            previous = memory.entry_get(self.conn, self.task["id"])["updated_at"]
 
     def test_shared_budget_keeps_whole_decision_or_measurement_when_only_one_fits(self):
         row = {"metric": "Tail latency", "value": "12.4", "unit": "ms", "sample": "200 batches"}
@@ -105,6 +169,13 @@ class DecisionCardTests(unittest.TestCase):
         history = memory.entry_get(self.conn, self.task["id"], history=True)
         self.assertEqual(history["history"][-1]["before"]["decision_card"], self.card)
         self.assertEqual(history["history"][-1]["after"]["decision_card"], decided)
+        snapshot = dict(ref="entry:task:DEMO-72", decision_card=history["history"][-1]["before"]["decision_card"])
+        past = scenario_findings.brief_summary([snapshot], [], [])
+        current = scenario_findings.brief_summary(self.brief(4000)["results"], [], [])
+        self.assertIn("pending", past)
+        self.assertNotIn("Defer the rollout", past)
+        self.assertIn("rejected", current)
+        self.assertIn("Defer the rollout", current)
         self.assertEqual(self.put(dict(self.task, decision_card=decided))["status"], "unchanged")
         self.put(dict(self.task, expected_updated_at=history["updated_at"]))
         self.assertNotIn("decision_card", memory.entry_get(self.conn, self.task["id"]))

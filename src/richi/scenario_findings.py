@@ -835,6 +835,52 @@ def _memory_text(text):
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
 
 
+def _decision_claim(context):
+    """Keep the outcome with its attribution and review condition, or show none of it."""
+    decision = context.get("decision") or {}
+    status = decision.get("status")
+    if not context.get("question") or status not in ("pending", "accepted", "rejected"):
+        return ""
+    fields = [context["question"]]
+    if status == "pending":
+        fields.append("Decision pending")
+    else:
+        if not all(decision.get(key) for key in ("text", "by", "reference")):
+            return ""
+        fields.extend(("Decision (%s): %s" % (status, decision["text"]),
+                       "by " + decision["by"], "source " + decision["reference"]))
+        proposal = context.get("recommendation") or {}
+        if status == "rejected" and proposal.get("text"):
+            fields.append("Rejected proposal: " + proposal["text"])
+    if context.get("reconsider_when"):
+        fields.append("Reconsider when: " + context["reconsider_when"])
+    claim = " | ".join(fields)
+    if compact.has_omission(claim) or compact.has_run_history(claim):
+        return ""
+    return _memory_text(claim)
+
+
+def _decision_lines(card, ref, position, warning):
+    context = card.get("decision_card")
+    read_full = "Read the full record for " + ref + " before use."
+    if isinstance(context, dict) and not card.get("decision_card_omitted"):
+        claim = _decision_claim(context)
+        if claim:
+            line = warning + ref + " — " + claim
+            text = card.get("summary_excerpt")
+            # Free text can still recommend an action that the owner declined.
+            # Only carry over a whole, sourced observation from this decision.
+            if (context["decision"]["status"] == "accepted" and not context.get("recommendation")
+                    and text and not card.get("is_excerpt")
+                    and any(o.get("text") == text and o.get("reference") for o in context.get("observations", ()))
+                    and not compact.has_omission(text) and not compact.has_run_history(text)):
+                yield line + " | Observation: " + _memory_text(text)
+            yield line + " " + read_full
+            yield line
+    yield warning + "Decision incomplete. " + read_full
+    yield warning + "Decision incomplete. Read the full record for item %d in data.cards before use." % position
+
+
 def _memory_lines(card, position, include_summary):
     """Keep a claim with its freshness warning, or direct the reader to the full record."""
     warning = _memory_warning(card)
@@ -854,6 +900,10 @@ def _memory_lines(card, position, include_summary):
         # A task may have matched only through its journal. Forward that
         # evidence with its scope instead of unrelated task prose.
         scope = _memory_text(preview["project"])
+        # A separate decision may describe an older state. Keep its full
+        # attribution in the structured card, outside the journal snapshot.
+        if include_summary and (card.get("decision_card") or card.get("decision_card_omitted")):
+            heading += " — verify the separate decision in the full record"
         pointer = heading + " — check task checkpoints in project " + scope + " before use."
         for point in preview["items"][:1]:
             flags = [point["status"]]
@@ -871,6 +921,9 @@ def _memory_lines(card, position, include_summary):
                    + _memory_text(point["summary"]) + " — " + _memory_text(point["why"]))
             yield marker + " in " + scope + ". Read the complete checkpoint before use."
         yield pointer
+        return
+    if card.get("decision_card") is not None or card.get("decision_card_omitted"):
+        yield from _decision_lines(card, ref, position, warning)
         return
     text = card.get("summary_excerpt") or ""
     # Sentence selection can leave gaps in a legacy record. A self-contained

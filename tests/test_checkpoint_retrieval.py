@@ -271,6 +271,42 @@ class CheckpointRetrievalTests(unittest.TestCase):
         self.assertTrue(card["decision_card_omitted"])
         self.assertEqual(card["checkpoints"]["items"][0]["id"], "p1")
 
+    def test_mixed_decision_and_scoped_checkpoint_do_not_blend_in_scenario_evidence(self):
+        from richi import scenario_findings, search_index
+
+        decision = {"question": "Raise the limit for queue workers?",
+                    "observations": [{"text": "Queue saturation", "reference": "trial.log"}],
+                    "recommendation": {"text": "Scale up", "by": "agent", "reference": "trial.log"},
+                    "decision": {"status": "accepted", "text": "Use 20 workers.", "by": "owner",
+                                 "reference": "trial.log"},
+                    "reconsider_when": "Review after the next trial."}
+        self.entry(decision_card=decision, project_ids=["alpha", "beta"], summary="Prefer 20 workers.")
+        self.entry("trial", "experiment", jira_key=None)
+        self.point(id="target", experiment="trial", conditions={"workers": "2", "rows": "5"})
+        self.point(id="other", topic="other", conditions={"workers": "20"})
+        self.point(project="beta", id="private", summary="Unrelated beta experiment.")
+        self.entry("trial", "experiment", jira_key=None, summary="Evidence changed.")
+        with memory.transaction(self.conn):
+            search_index.build(self.conn, memory)
+        for query, match in (("workers=2 rows=5", "exact"), ("workers=2 rows=3", "approximate")):
+            with self.subTest(match=match):
+                card = self.read("brief", query, project="alpha")["results"][0]
+                self.assertEqual(card["decision_card"], decision)
+                self.assertEqual(card["checkpoints"]["condition_match"], match)
+                self.assertEqual(card["checkpoints"]["items"][0]["id"], "target")
+                text = scenario_findings.brief_summary([card], [], [])
+                for marker in ("target", "rejected", "recheck", "alpha", "separate decision"):
+                    self.assertIn(marker, text)
+                self.assertEqual("approximate" in text, match == "approximate")
+                for private in ("Prefer 20 workers", "Use 20 workers", "Unrelated beta"):
+                    self.assertNotIn(private, text)
+        historical = self.read("brief", self.task, project="alpha", max_edge_updated_at="2099-01-01T00:00:00Z")
+        self.assertNotIn("checkpoints", historical["results"][0])
+        tight = self.read("brief", self.task, project="alpha", max_chars=4000)
+        preview = next((c["checkpoints"] for c in tight["results"] if "checkpoints" in c), {})
+        pointer = preview.get("read_more") or tight.get("checkpoint_read_more")
+        self.assertEqual(pointer["project"], "alpha")
+
     def test_large_previews_do_not_evict_another_exact_match_or_its_evidence(self):
         self.entry(sources=[{"reference": "request.txt"}])
         self.entry("trial", "experiment", sources=[{"reference": "trial.csv"}])
