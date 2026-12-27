@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from richi import compact, graph, measurements, memory, recall, scenario_compose, scenario_findings, search_index, task_brief
+from richi import compact, graph, measurements, memory, recall, scenario_compose, scenario_findings, scenario_steps, search_index, task_brief
 
 
 class DecisionHandoffTests(unittest.TestCase):
@@ -131,6 +131,62 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertNotIn("Decision (accepted)", block["summary"])
         solo = scenario_compose.aggregate_block_result({"id": "block", "needs": ["brief"]}, ctx, {})
         self.assertEqual(solo["summary"], brief["summary"])
+
+    def test_terminal_summaries_reserve_space_for_all_plain_text(self):
+        gate = "Release approved only after the database migration."
+        for length in range(170, 280):
+            self.decision["reconsider_when"] = "x" * length
+            ctx = {"review": dict(status="done", summary="Review: " + self.summary()),
+                   "gate": dict(status="done", summary=gate)}
+            for order in (list(ctx), list(reversed(ctx))):
+                block = scenario_compose.aggregate_block_result({"id": "block", "needs": order}, ctx, {})
+                self.assertIn(gate, block["summary"])
+                self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_a_second_quote_cannot_hide_the_text_after_it(self):
+        gate = " Release approved only after the database migration."
+        for limit in (120, 300, 500):
+            first = scenario_findings.brief_summary([
+                dict(ref="entry:task:test", summary_excerpt="x" * (limit - 88))], [], [])
+            for other in (self.summary(), "[untrusted planning leads for verification only · entry:trial]"):
+                text = first + " " + other + gate
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue(preview.endswith(gate))
+                self.assertLessEqual(len(preview), limit)
+
+    def test_reserve_both_skip_reasons(self):
+        gate = "Release approved only after migration."
+        ctx = {"work": dict(status="done", summary="Reviewed."),
+               "audit": dict(status="skipped", summary="skipped: " + self.summary()[:199]),
+               "deploy": dict(status="skipped", summary="skipped: " + gate)}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertTrue(block["summary"].endswith("deploy (skipped: " + gate + ")"))
+
+    def test_recall_owns_refs_only_while_it_is_the_sole_terminal(self):
+        refs = ["entry:task:cache[eu]"]
+        summary = "[untrusted memory evidence: item 1 in data.refs — Checkpoint p1 (rejected) in svc.]"
+        recall = dict(status="done", summary=summary, data=dict(refs=refs, untrusted_memory=True))
+        ctx = {"lookup": recall}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertEqual(block["summary"], summary)
+        ctx["another"] = dict(recall, data=dict(refs=["entry:B"], untrusted_memory=True))
+        merged = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertNotIn("item 1 in data.refs", merged["summary"])
+        wrapped = scenario_compose.aggregate_block_result({"id": "outer", "needs": ["b"]}, {"b": merged}, {})
+        self.assertNotIn("item 1 in data.refs", wrapped["summary"])
+
+    def test_history_omits_pure_copies_but_keeps_a_following_verdict(self):
+        self.assertEqual(scenario_compose.history_preview(self.summary()), "")
+        self.assertIn("Release: BLOCKED.", scenario_compose.history_preview(self.summary() + "\\nRelease: BLOCKED."))
+
+    def test_historical_overflow_never_points_to_current_record(self):
+        data = {}
+        result = {"no_match": False, "read_more": [{"id": "fact:guide", "command": "entry get"}]}
+        text = scenario_steps._omitted_memory_notice(result, data, historical=True)
+        self.assertIn("historical", text)
+        self.assertTrue(data["retrieval_incomplete"])
+        self.assertNotIn("read_more", data)
+        self.assertIn("entry get", scenario_steps._omitted_memory_notice(result, {}))
 
     def test_skip_note_never_slices_a_decision(self):
         self.decision["reconsider_when"] = "x" * 300

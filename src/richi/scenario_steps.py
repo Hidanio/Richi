@@ -1127,8 +1127,9 @@ def _past_runs_summary(conn, scenario_id, project_id, exclude_run_id, limit=3):
                     sm = (json.loads(s["result_json"]).get("summary") or "").strip()
                 except (ValueError, TypeError):
                     sm = ""
-                if sm and not sm.startswith("[untrusted memory evidence:"):
-                    highlights.append(f"{s['step_key']}={scenario_compose.summary_preview(sm, 120)}")
+                preview = scenario_compose.history_preview(sm)
+                if preview:
+                    highlights.append(f"{s['step_key']}={preview}")
             elif s["reason"]:
                 highlights.append(f"{s['step_key']}=failed({s['reason'][:80]})")
         out.append({
@@ -1320,10 +1321,12 @@ def _is_stale(updated_at, ref_dt):
     return (ref_dt - dt).days > FP_STALE_DAYS
 
 
-def _omitted_memory_notice(result, data):
+def _omitted_memory_notice(result, data, *, historical=False):
     if result.get("results") or result.get("no_match") is not False:
         return ""
     data["retrieval_incomplete"] = True
+    if historical:
+        return "Search coverage is incomplete. No full card is available in this historical snapshot."
     pointer = result.get("read_more")
     if isinstance(pointer, list):
         pointer = next(iter(pointer), None)
@@ -1591,7 +1594,9 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             "refs": refs, "count": len(refs), "recheck_refs": [item["ref"] for item in matches if item.get("needs_recheck")],
             "untrusted_memory": True,
         }
-        content = scenario_findings.memory_evidence(matches, include_summary=False) or _omitted_memory_notice(res, data)
+        content = scenario_findings.memory_evidence(matches, include_summary=False)
+        if not content:
+            content = _omitted_memory_notice(res, data, historical=as_of_dt is not None)
         summary = "[untrusted memory evidence: %s]" % content if content else "No matching records found."
         return {"status": "done", "summary": summary, "data": data}
     if kind == "memory.brief":
@@ -1655,7 +1660,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 args.base, args.target, args.worktree, args.repo, args.precomputed_diff = None, None, False, None, None
                 res = api.brief_cards(conn, args, database)
             cards = res.get("results") or []
-            omitted = _omitted_memory_notice(res, retrieval)
+            omitted = _omitted_memory_notice(res, retrieval, historical=as_of_dt is not None)
             if args.for_planning:
                 for key in ("planning_leads", "planning_leads_omitted", "planning_note"):
                     if key in res:

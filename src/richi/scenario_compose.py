@@ -1206,46 +1206,85 @@ _MEMORY_LOCATION = re.compile(
 )
 
 
-def summary_preview(text, limit, *, own_cards=False):
-    """Keep quotes whole and avoid addressing another step's data."""
-    if limit <= 0:
-        return ""
-    result = ""
+def _summary_parts(text, owned):
+    """Yield literal text and indivisible quotes with their shorter alternatives."""
     start = 0
     for match in _MEMORY_QUOTE.finditer(text):
         before = text[start:match.start()]
-        result += before
-        if len(result) >= limit:
-            return result[:limit]
+        yield before, None
         quote = match.group()
         start = match.end()
         closed = quote.endswith("]")
-        linked = not own_cards and _MEMORY_LOCATION.search(quote)
+        linked = any(m.group().rsplit(".", 1)[1] not in owned for m in _MEMORY_LOCATION.finditer(quote))
         planning = quote.startswith("[untrusted planning leads")
-        # The last bracket may belong to a surrounding note. Preserve that
-        # note and its verdict even if the author pasted only part of a brief.
-        outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + limit]
+        # A final bracket can close a surrounding note instead of the quote.
+        outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + 500]
         excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
         pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
         if excerpt or (linked and match.start() and not planning):
             body = _MEMORY_LOCATION.sub("<link>", match.group(1))
             quote = _MEMORY_EXCERPT + body + "]"
-        elif linked or (planning and not own_cards and match.start() and text.startswith("[untrusted memory")):
+        elif linked or (planning and not owned and match.start() and text.startswith("[untrusted memory")):
             quote = pointer
-        room = limit - len(result)
-        # A copied quote has no reliable internal cut point. Never slice off
-        # a negation or use the entire budget before a following verdict.
-        following = text.find("[untrusted ", start, start + room + 12)
-        suffix = (len(text) if following < 0 else following) - start
-        ending = "]" if outer else ""
-        if not closed and text.startswith("[", start) and match.group().endswith(" "):
-            ending = " "
-        if len(quote) + len(ending) + suffix > room and len(quote) > len(pointer):
-            quote = pointer
-        result += (quote if len(quote) + len(ending) <= room else "…") + ending
-        if len(result) >= limit:
+        yield quote, pointer
+        if outer:
+            yield "]", None
+        elif not closed and text.startswith("[", start) and match.group().endswith(" "):
+            yield " ", None
+    yield text[start:], None
+
+
+def _fit_reports(reports, limit):
+    """Budget the surrounding text across reports before expanding any quotes."""
+    if limit <= 0:
+        return ""
+    parts = []
+    minimum = 0
+    for label, text, end, owned in reports:
+        if minimum + len(label) + len(end) >= limit:
             break
-    return (result + text[start:])[:limit]
+        parts.append((label, None))
+        minimum += len(label) + len(end)
+        for full, pointer in _summary_parts(text, owned):
+            if pointer is None:
+                full = full[:limit - minimum]
+            parts.append((full, pointer))
+            minimum += len(full) if pointer is None else 1
+            if minimum >= limit:
+                break
+        parts.append((end, None))
+    # Each quoted part can shrink to an ellipsis. Spend the remaining
+    # space on meaningful pointers first, then on whole quotes in order.
+    result = [full if pointer is None else "…" for full, pointer in parts]
+    spare = limit - minimum
+    for expand in (False, True):
+        for i, (full, pointer) in enumerate(parts):
+            if pointer is None:
+                continue
+            option = full if expand else pointer
+            cost = len(option) - len(result[i])
+            if cost <= spare:
+                result[i] = option
+                spare -= cost
+    return "".join(result)
+
+
+def summary_preview(text, limit):
+    """Shorten one report for an event or a subsequent step."""
+    return _fit_reports([("", text, "", ())], limit)
+
+
+def history_preview(text):
+    """Do not echo a memory step, but keep a report following a pasted brief."""
+    if text.startswith("[untrusted memory evidence:"):
+        first = _MEMORY_QUOTE.match(text)
+        if first and first.group().endswith("]"):
+            text = text[first.end():].lstrip()
+            if text.startswith("[untrusted planning leads"):
+                leads = _MEMORY_QUOTE.match(text)
+                if leads and leads.group().endswith("]"):
+                    text = text[leads.end():].lstrip()
+    return summary_preview(text, 120)
 
 
 def aggregate_block_result(step_spec, steps_ctx, definition):
@@ -1309,7 +1348,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
                 artifacts.append(art)
 
     prefix = step_spec["id"] + "__"
-    skip_suffix = ""
+    skips = []
     for sid in inner_ids:
         sinfo = steps_ctx.get(sid) or {}
         if sinfo.get("status") != "skipped":
@@ -1319,28 +1358,21 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
             continue
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
         label = f"; {local_id} ("
-        remaining = 240 - len(skip_suffix) - len(label) - 1
-        if remaining <= 0:
-            break
-        skip_suffix += label + summary_preview(skip_sum, remaining) + ")"
+        skips.append((label, skip_sum, ")", ()))
+    skip_suffix = _fit_reports(skips, 240)
 
-    limit = 500 - len(skip_suffix)
-    summary = ""
+    reports = []
     for sid in terminal_done:
         step = steps_ctx[sid]
         text = str(step.get("summary") or "").strip()
         if not text:
             continue
         data = step.get("data")
-        # A parallel verdict still needs its space, even when a decision
-        # would fit on its own. Only the sole terminal owns the block.
-        own_cards = (len(terminal_done) == 1 and isinstance(data, dict)
-                     and data.get("untrusted_memory") and "cards" in data)
-        separator = "; " if summary else ""
-        budget = limit - len(summary) - len(separator)
-        if budget <= 0:
-            break
-        summary += separator + summary_preview(text, budget, own_cards=own_cards)
+        # A single terminal preserves its own collection indices. Lists
+        # from parallel terminals can have different offsets after merging.
+        owned = data if len(terminal_done) == 1 and isinstance(data, dict) and data.get("untrusted_memory") else ()
+        reports.append(("; " if reports else "", text, "", owned))
+    summary = _fit_reports(reports, 500 - len(skip_suffix))
     if summary:
         summary += skip_suffix
     else:
