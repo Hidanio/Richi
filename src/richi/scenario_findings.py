@@ -835,50 +835,58 @@ def _memory_text(text):
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
 
 
-def _decision_claim(context):
-    """Keep the outcome with its attribution and review condition, or show none of it."""
+def _decision_text(fields):
+    """Check each original value before adding labels or joining fields."""
+    parts = []
+    for label, value in fields:
+        if not value or compact.has_omission(value) or compact.has_run_history(value):
+            return ""
+        parts.append(label + _memory_text(value).replace("|", r"\u007c"))
+    return " | ".join(parts)
+
+
+def _has_decision(card):
+    return card.get("decision_card") is not None or card.get("decision_card_omitted")
+
+
+def _decision_claim(card):
+    """Keep scope, outcome, attribution and review condition together."""
+    context = card.get("decision_card")
+    if (not context or card.get("decision_card_omitted") or card.get("project_ids_omitted")
+            or card.get("has_run_history") or compact.has_run_history(card.get("summary_excerpt") or "")):
+        return ""
     decision = context.get("decision") or {}
     status = decision.get("status")
-    if not context.get("question") or status not in ("pending", "accepted", "rejected"):
-        return ""
-    fields = [context["question"]]
+    fields = []
+    if card.get("project_ids"):
+        fields.append(("Projects: ", ", ".join(card["project_ids"])))
+    fields.append(("", context.get("question")))
     if status == "pending":
-        fields.append("Decision pending")
+        fields.append(("", "Decision pending"))
+    elif status in ("accepted", "rejected"):
+        fields.extend((("Decision (%s): " % status, decision.get("text")),
+                       ("by ", decision.get("by")), ("source ", decision.get("reference"))))
     else:
-        if not all(decision.get(key) for key in ("text", "by", "reference")):
-            return ""
-        fields.extend(("Decision (%s): %s" % (status, decision["text"]),
-                       "by " + decision["by"], "source " + decision["reference"]))
-        proposal = context.get("recommendation") or {}
-        if status == "rejected" and proposal.get("text"):
-            fields.append("Rejected proposal: " + proposal["text"])
-    if context.get("reconsider_when"):
-        fields.append("Reconsider when: " + context["reconsider_when"])
-    claim = " | ".join(fields)
-    if compact.has_omission(claim) or compact.has_run_history(claim):
         return ""
-    return _memory_text(claim)
+    if context.get("reconsider_when"):
+        fields.append(("Reconsider when: ", context["reconsider_when"]))
+    return _decision_text(fields)
 
 
-def _decision_lines(card, ref, position, warning):
-    context = card.get("decision_card")
-    read_full = "Read the full record for " + ref + " before use."
-    if isinstance(context, dict) and not card.get("decision_card_omitted"):
-        claim = _decision_claim(context)
-        if claim:
-            line = warning + ref + " — " + claim
-            text = card.get("summary_excerpt")
-            # Free text can still recommend an action that the owner declined.
-            # Only carry over a whole, sourced observation from this decision.
-            if (context["decision"]["status"] == "accepted" and not context.get("recommendation")
-                    and text and not card.get("is_excerpt")
-                    and any(o.get("text") == text and o.get("reference") for o in context.get("observations", ()))
-                    and not compact.has_omission(text) and not compact.has_run_history(text)):
-                yield line + " | Observation: " + _memory_text(text)
-            yield line + " " + read_full
-            yield line
-    yield warning + "Decision incomplete. " + read_full
-    yield warning + "Decision incomplete. Read the full record for item %d in data.cards before use." % position
+def _decision_detail(card):
+    """Only forward a secondary statement with its own attribution."""
+    context = card["decision_card"]
+    proposal = context.get("recommendation")
+    status = context["decision"]["status"]
+    if status == "rejected" and proposal:
+        return _decision_text((("Rejected proposal: ", proposal.get("text")),
+                               ("by ", proposal.get("by")), ("source ", proposal.get("reference"))))
+    text = card.get("summary_excerpt")
+    if status == "accepted" and not proposal and text and not card.get("is_excerpt"):
+        for observation in context.get("observations", ()):
+            if observation.get("text") == text:
+                return _decision_text((("Observation: ", text), ("source ", observation.get("reference"))))
+    return ""
 
 
 def _memory_lines(card, position, include_summary):
@@ -886,7 +894,7 @@ def _memory_lines(card, position, include_summary):
     warning = _memory_warning(card)
     ref = card["ref"]
     # Sanitizing an ID could direct a reader to a different record.
-    if _sanitize_untrusted(ref) != ref:
+    if _sanitize_untrusted(ref) != ref or (include_summary and _has_decision(card) and "|" in ref):
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
@@ -902,7 +910,7 @@ def _memory_lines(card, position, include_summary):
         scope = _memory_text(preview["project"])
         # A separate decision may describe an older state. Keep its full
         # attribution in the structured card, outside the journal snapshot.
-        if include_summary and (card.get("decision_card") or card.get("decision_card_omitted")):
+        if include_summary and _has_decision(card):
             heading += " — verify the separate decision in the full record"
         pointer = heading + " — check task checkpoints in project " + scope + " before use."
         for point in preview["items"][:1]:
@@ -922,8 +930,12 @@ def _memory_lines(card, position, include_summary):
             yield marker + " in " + scope + ". Read the complete checkpoint before use."
         yield pointer
         return
-    if card.get("decision_card") is not None or card.get("decision_card_omitted"):
-        yield from _decision_lines(card, ref, position, warning)
+    if _has_decision(card):
+        claim = _decision_claim(card)
+        if claim:
+            yield heading + " — " + claim
+        yield warning + "Decision incomplete. Read the full record for " + ref + " before use."
+        yield warning + "Decision incomplete. Read the full record for item %d in data.cards before use." % position
         return
     text = card.get("summary_excerpt") or ""
     # Sentence selection can leave gaps in a legacy record. A self-contained
@@ -940,8 +952,36 @@ def _memory_lines(card, position, include_summary):
 
 
 def memory_evidence(cards, *, include_summary):
-    options = (_memory_lines(card, position, include_summary) for position, card in enumerate(cards[:8], 1))
-    return _fit_lines(options, 900 if include_summary else 1460)
+    selected = cards[:8]
+    options = [list(_memory_lines(card, i, include_summary)) for i, card in enumerate(selected, 1)]
+    if not include_summary:
+        return _fit_lines(options, 1460)
+    decisions = {i for i, card in enumerate(selected) if not card.get("checkpoints") and _has_decision(card)}
+    if not decisions:
+        return _fit_lines(options, 900)
+
+    # Leave room for later decisions before considering supplemental evidence.
+    reserved = {i: min(map(len, options[i])) + 2 for i in decisions}
+    remaining = 900 + 2  # The first line has no separator.
+    if sum(reserved.values()) > remaining:
+        # When even the pointers do not fit, keep the existing ranking.
+        return _fit_lines(options, 900)
+    lines = {}
+    for i, choices in enumerate(options):
+        reserved.pop(i, None)
+        available = remaining - sum(reserved.values())
+        for line in choices:
+            if len(line) + 2 <= available:
+                lines[i] = line
+                remaining -= len(line) + 2
+                break
+    for i, line in lines.items():
+        if i in decisions and line == options[i][0] and _decision_claim(selected[i]):
+            detail = _decision_detail(selected[i])
+            if detail and len(detail) + 3 <= remaining:
+                lines[i] += " | " + detail
+                remaining -= len(detail) + 3
+    return "; ".join(lines.values())
 
 
 def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0):

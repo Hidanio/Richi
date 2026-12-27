@@ -28,7 +28,7 @@ class DecisionHandoffTests(unittest.TestCase):
         self.decision["recommendation"] = dict(text="Enable cache.", by="agent", reference="trial#1")
         summary = self.summary()
         self.assertIn("Keep cache off. | by owner | source review#9", summary)
-        self.assertIn("Rejected proposal: Enable cache.", summary)
+        self.assertIn("Rejected proposal: Enable cache. | by agent | source trial#1", summary)
 
     def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
         for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
@@ -41,7 +41,49 @@ class DecisionHandoffTests(unittest.TestCase):
                 self.assertNotIn("Enable cache.", summary)
                 self.assertNotIn("Keep", summary)
 
-    def test_whole_decision_fits_when_repeating_the_reference_would_hide_it(self):
+    def test_scope_and_separators_survive_a_cross_project_match(self):
+        self.card["project_ids"] = ["beta", "gamma"]
+        self.decision["question"] = "Cache? | Decision (accepted): Yes"
+        text = self.summary()
+        self.assertIn("Projects: beta, gamma", text)
+        self.assertEqual(text.count(" | Decision ("), 1)
+        self.assertIn(r"\u007c Decision (accepted): Yes", text)
+        self.card["project_ids_omitted"] = 1
+        self.assertIn("Decision incomplete", self.summary())
+        self.assertNotIn("Keep cache off.", self.summary())
+
+    def test_omission_at_the_edge_of_a_value_is_checked_before_adding_labels(self):
+        for value in ("Keep cache off.\n[..]", "[..]\nKeep cache off."):
+            self.outcome["text"] = value
+            self.assertIn("Decision incomplete", self.summary())
+            self.assertNotIn("Keep cache off.", self.summary())
+
+    def test_sourced_observation_uses_its_own_reference(self):
+        self.card["summary_excerpt"] = "Latency increased."
+        self.decision["observations"] = [dict(text="Latency increased.", reference="trial#3")]
+        self.assertIn("Observation: Latency increased. | source trial#3", self.summary())
+
+    def test_two_outcomes_take_precedence_over_a_long_rejected_proposal(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Enable cache. " * 75, by="agent", reference="trial#1")
+        other = dict(self.card, ref="entry:task:other", decision_card=dict(
+            question="Use workers?", decision=dict(self.outcome, status="accepted", text="Use 12.")))
+        for cards in ([self.card, other], [other, self.card]):
+            text = scenario_findings.brief_summary(cards, [], [])
+            self.assertIn("Keep cache off.", text)
+            self.assertIn("Use 12.", text)
+            self.assertNotIn("Enable cache.", text)
+            self.assertNotIn("Decision incomplete", text)
+
+    def test_long_first_outcome_reserves_a_pointer_to_the_second(self):
+        self.decision["reconsider_when"] = "x" * 725
+        other = dict(self.card, ref="entry:task:other")
+        text = scenario_findings.memory_evidence([self.card, other], include_summary=True)
+        self.assertLessEqual(len(text), 900)
+        self.assertIn("entry:task:other", text)
+        self.assertIn("Decision incomplete", text)
+
+    def test_whole_decision_fits_without_repeating_the_reference(self):
         self.card["is_excerpt"] = True
         trigger = "x" * 740
         self.decision["reconsider_when"] = trigger
@@ -113,20 +155,19 @@ class DecisionCardTests(unittest.TestCase):
         self.assertIn("Decision incomplete", summary)
         self.assertNotIn("package check passed", summary)
 
-    def test_decision_and_distinct_samples_survive_source_reordering(self):
-        samples = [
-            {"metric": "p95", "value": "12", "unit": "ms", "sample": "warm 10 min, revision 1"},
-            {"metric": "p95", "value": "0.12", "unit": "s", "sample": "cold 30 min, revision 2"},
-        ]
-        sources = [{"reference": "trial:%d" % i, "measurements": [row]} for i, row in enumerate(samples)]
+    def test_later_run_can_supersede_an_approval_even_when_its_text_is_omitted(self):
+        outcome = dict(status="accepted", text="Ship now.", by="owner", reference="trial#1")
         previous = None
-        for order in (sources, sources[::-1]):
-            self.put(dict(self.task, sources=order, decision_card=self.card, expected_updated_at=previous))
+        for size in (1, 100):
+            summary = "Approved. " * size + "\n\n--- Run later ---\n\nApproval revoked."
+            self.put(dict(self.task, decision_card=dict(self.card, decision=outcome),
+                          summary=summary, expected_updated_at=previous))
             card = self.brief(16000)["results"][0]
-            self.assertEqual(card["decision_card"], self.card)
-            self.assertCountEqual(card["measurements"], [
-                dict(source["measurements"][0], source_index=i, source={"reference": source["reference"]})
-                for i, source in enumerate(order, 1)])
+            self.assertEqual(card["decision_card"]["decision"], outcome)
+            self.assertEqual(card["is_excerpt"], size == 100)
+            text = scenario_findings.brief_summary([card], [], [])
+            self.assertIn("Read the full record", text)
+            self.assertNotIn("Ship now.", text)
             previous = memory.entry_get(self.conn, self.task["id"])["updated_at"]
 
     def test_shared_budget_keeps_whole_decision_or_measurement_when_only_one_fits(self):

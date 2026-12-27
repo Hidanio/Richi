@@ -204,7 +204,7 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
                 for field in ("summary_chars", "summary_excerpt", "is_excerpt", "excerpt_note", "read_more", "sources"):
                     self.assertEqual(card.get(field), expected.get(field))
 
-    def _plan_from_decision(self, status, condition, *, for_planning=True):
+    def _plan_from_decision(self, status, condition, *, for_planning=True, project="svc"):
         outcome = {"status": status}
         if status != "pending":
             outcome.update(text="Keep cache off.", reference="entry:fact:approval", by="reviewer")
@@ -214,7 +214,7 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
         }
         record = {"id": "task:cache", "kind": "task", "title": "Cache",
                   "summary": "Candidate change: enable cache.", "decision_card": decision,
-                  "project_ids": ["svc"], "knowledge_state": "confirmed",
+                  "project_ids": [project], "knowledge_state": "confirmed",
                   "verified_at": "2026-01-01", "sources": [{"reference": "entry:fact:approval"}]}
         approval = dict(id="fact:approval", kind="fact", title="Minutes", summary="Owner reviewed the trial.",
                         sources=[{"reference": "synthetic:owner"}],
@@ -242,6 +242,14 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
         self.assertEqual(prompt, "At 150 RPS review " + result["summary"])
         self.assertLessEqual(len(result["summary"]), 1500)
         return prompt
+
+    def test_boosted_search_preserves_the_origin_of_a_different_project_decision(self):
+        other = self.root / "beta"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.cli("project", "add", str(other), "--id", "beta", "--name", "Beta")
+        prompt = self._plan_from_decision("accepted", "Check after launch", project="beta")
+        self.assertIn("Projects: beta", prompt)
+        self.assertIn("Keep cache off.", prompt)
 
     def test_planner_carries_the_accepted_outcome_and_trigger_instead_of_the_proposal(self):
         prompt = self._plan_from_decision("accepted", "Recheck above 100 RPS")

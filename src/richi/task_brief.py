@@ -587,6 +587,9 @@ def brief(conn, args, api, database):
             cards[ref].update(selected_by=[], connections=[], connections_omitted=0)
             if "decision_card" in record:
                 cards[ref]["decision_card"] = record["decision_card"]
+                # A later run can supersede the decision even when the excerpt is empty.
+                if compact.has_run_history(record.get("summary") or ""):
+                    cards[ref]["has_run_history"] = True
             cards[ref].update(freshness_fields(ref, record))
         return cards[ref]
 
