@@ -893,7 +893,7 @@ def _decision_detail(card):
     return ""
 
 
-def _memory_lines(card, position, include_summary):
+def _memory_lines(card, position, include_summary, historical):
     """Keep a claim with its freshness warning, or direct the reader to the full record."""
     warning = _memory_warning(card)
     ref = card["ref"]
@@ -941,7 +941,7 @@ def _memory_lines(card, position, include_summary):
         if claim:
             yield heading + " — " + claim
         pointer = "item %d in data.cards" % position
-        if card.get("decision_as_of"):
+        if historical:
             yield warning + "Decision incomplete. See " + pointer + " in the historical snapshot."
         else:
             for target in (ref, pointer):
@@ -958,12 +958,16 @@ def _memory_lines(card, position, include_summary):
             if title:
                 yield heading + ": " + title + claim
             yield heading + claim
-    yield warning + "Read the full record for " + ref + " before use."
+    if historical:
+        yield warning + "See item %d in data.cards in the historical snapshot." % position
+    else:
+        yield warning + "Read the full record for " + ref + " before use."
 
 
-def memory_evidence(cards, *, include_summary):
+def memory_evidence(cards, *, include_summary, historical=False):
     selected = cards[:8]
-    options = [list(_memory_lines(card, i, include_summary)) for i, card in enumerate(selected, 1)]
+    historical = historical or any(card.get("decision_as_of") for card in cards)
+    options = [list(_memory_lines(card, i, include_summary, historical)) for i, card in enumerate(selected, 1)]
     if not include_summary:
         return _fit_lines(options, 1460)
     decisions = {i for i, card in enumerate(selected) if not card.get("checkpoints") and _has_decision(card)}
@@ -994,22 +998,29 @@ def memory_evidence(cards, *, include_summary):
     return "; ".join(lines.values())
 
 
-def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0):
+def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0,
+                  historical=False):
     """Keep the text passed to the next step bounded while retaining full evidence in data."""
-    evidence = memory_evidence(cards, include_summary=True) or retrieval_note
+    historical = historical or any(card.get("decision_as_of") for card in cards)
+    evidence = memory_evidence(cards, include_summary=True, historical=historical) or retrieval_note
     runs = []
     for past in past_runs:
         heading = "past-run %s (%s)" % (past["run_id"], past["status"])
         highlights = ", ".join(past["highlights"])
         runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
     history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
-    decisions = [card for card in cards[:8] if _has_decision(card)]
+    decisions = [i for i, card in enumerate(cards, 1) if _has_decision(card)]
     if decisions:
-        if any(card.get("decision_as_of") for card in decisions):
+        if historical:
             notice = "Recorded decisions only. Use only the supplied historical snapshot."
         else:
             notice = "Recorded decisions only. First check the task and any applicable checkpoints."
-        evidence = (notice + " " + evidence).strip()
+        # A higher-ranked record can occupy the entire excerpt. Keep the
+        # decision locations visible even when their text cannot fit.
+        locations = ", ".join("item %d" % i for i in decisions[:8])
+        if len(decisions) > 8:
+            locations += " and further decisions"
+        evidence = (notice + " See " + locations + " in data.cards. " + evidence).strip()
     hint_limit = min(550, 1460 - len(evidence) - len(history))
     hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), hint_limit)
     if fp_hints and not hints:

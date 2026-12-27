@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from richi import compact, graph, measurements, memory, recall, scenario_findings, search_index, task_brief
+from richi import compact, graph, measurements, memory, recall, scenario_compose, scenario_findings, search_index, task_brief
 
 
 class DecisionHandoffTests(unittest.TestCase):
@@ -85,6 +85,40 @@ class DecisionHandoffTests(unittest.TestCase):
         self.assertIn("item 1 in data.cards", text)
         self.assertNotIn("Read the full record", text)
         self.assertNotIn("checkpoint", text.lower())
+
+    def test_historical_step_keeps_other_cards_inside_the_same_snapshot(self):
+        self.card["decision_as_of"] = True
+        trial = dict(ref="entry:trial", summary_excerpt="First.\n--- Run next ---\nLast.")
+        for cards in ([trial, self.card], [self.card, trial]):
+            text = scenario_findings.brief_summary(cards, [], [])
+            self.assertIn("item %d in data.cards" % (cards.index(trial) + 1), text)
+            self.assertNotIn("Read the full record", text)
+            self.assertIn("Keep cache off.", text)
+
+    def test_full_first_card_keeps_a_pointer_to_later_decisions(self):
+        first = dict(ref="entry:trial", summary_excerpt="Enable cache. " + "x" * 844)
+        self.outcome["status"] = "rejected"
+        for count in (1, 8):
+            cards = [first] * count + [self.card]
+            text = scenario_findings.brief_summary(cards, [], ["x" * 550])
+            self.assertIn("Enable cache.", text)
+            self.assertIn("data.cards", text)
+            self.assertIn("item %d" % (count + 1), text)
+            self.assertLessEqual(len(text), 1500)
+
+    def test_nested_block_does_not_quote_an_unfinished_decision(self):
+        self.decision["reconsider_when"] = "x" * 400 + " above 100 RPS"
+        step = dict(status="done", summary=self.summary(), data={"cards": [self.card], "untrusted_memory": True})
+        self.assertIn("above 100 RPS", step["summary"])
+        for _ in range(2):
+            step = scenario_compose.aggregate_block_result(
+                {"id": "block", "needs": ["source", "skip"]},
+                {"source": step, "skip": dict(status="skipped", summary="manual skip")}, {})
+            self.assertNotIn("Keep cache off.", step["summary"])
+            self.assertIn("memory", step["summary"])
+            self.assertIn("manual skip", step["summary"])
+            self.assertLessEqual(len(step["summary"]), 500)
+            self.assertEqual(step["data"]["cards"], [self.card])
 
     def test_omission_at_the_edge_of_a_value_is_checked_before_adding_labels(self):
         for value in ("Keep cache off.\n[..]", "[..]\nKeep cache off."):

@@ -1272,7 +1272,16 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
     skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
     if summaries:
         done_text = "; ".join(summaries)
-        summary = (done_text[:max(0, 500 - len(skip_suffix))] + skip_suffix)[:500] if skip_suffix else done_text[:500]
+        limit = 500 - len(skip_suffix)
+        # Cutting through a memory quote can detach a decision from its
+        # conditions. Card numbers also refer to the original step, before
+        # parallel results are combined.
+        memory = [s for s in summaries if "[untrusted memory evidence:" in s]
+        if memory and (len(done_text) > limit or len(term_buckets.get("cards", [])) > 1):
+            pointer = "[untrusted memory evidence: Check the original memory steps and their data before use.]"
+            other = [s for s in summaries if s not in memory]
+            done_text = "; ".join([pointer, *other])
+        summary = done_text[:limit] + skip_suffix
     else:
         label = step_spec.get("title") or step_spec["id"]
         base = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"
