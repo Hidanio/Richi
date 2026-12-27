@@ -1198,25 +1198,33 @@ _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
-# Match the locations written by the memory steps, not identifiers in the evidence.
-_MEMORY_LOCATION = re.compile(
-    r"\b(?:See (?:item \d+, ){0,7}item \d+(?: and further decisions)? in data\.cards"
-    r"|item \d+ in data\.(?:cards|refs)"
-    r"|Check the full safety conditions in data\.learnings|Read the full card via data\.read_more"
-    r"|see data\.planning_leads)\b(?!\.\w)"
-)
+_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|…(?=; |$)")
+_PLANNING_OMITTED = "[Planning leads omitted for budget.]"
+
+
+def _ambiguous_tail(text, match):
+    """A manually clipped quote can pick up a bracket from an interval on the same line."""
+    body = match.group(1)
+    if body is None or not re.match(r"[ \t]*[^\s;\[]", text[match.end():]):
+        return False
+    return match.start() == 0 or body.count("(") > body.count(")")
 
 
 def _summary_parts(text, owned):
     """Yield literal text and indivisible quotes with their shorter alternatives."""
     start = 0
-    for match in _MEMORY_QUOTE.finditer(text):
+    while (match := _MEMORY_QUOTE.search(text, start)) is not None:
+        if _ambiguous_tail(text, match):
+            # Keep the whole line together. Do not promote its tail to a new verdict.
+            line = re.split(r"[\r\n]", text[match.start():], maxsplit=1)[0]
+            text = text[:match.start()] + line.replace("]", r"\u005d") + text[match.start() + len(line):]
+            match = _MEMORY_QUOTE.match(text, match.start())
         before = text[start:match.start()]
         yield before, None
         quote = match.group()
         start = match.end()
         closed = match.group(1) is not None
-        linked = any(m.group().rsplit(".", 1)[1] not in owned for m in _MEMORY_LOCATION.finditer(quote))
+        linked = any(m.group().rsplit(".", 1)[1] not in owned for m in scenario_format.MEMORY_LOCATION.finditer(quote))
         planning = quote.startswith("[untrusted planning leads")
         # A final bracket can close a surrounding note instead of the quote.
         outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + 500]
@@ -1226,9 +1234,10 @@ def _summary_parts(text, owned):
             # A bracket in a copied fragment can be part of a negated
             # verdict. Only the end of the line separates other text.
             body = match.group(1) if closed else match.group(2)
-            body = _MEMORY_LOCATION.sub("<link>", body)
+            body = scenario_format.MEMORY_LOCATION.sub("<link>", body)
             body = body.replace("[", r"\u005b").replace("]", r"\u005d")
-            quote = _MEMORY_EXCERPT + body + "]"
+            prefix = "[untrusted planning leads for verification only" if planning else _MEMORY_EXCERPT
+            quote = prefix + body + "]"
         elif linked or (planning and "planning_leads" not in owned and match.start() and text.startswith("[untrusted memory")):
             quote = pointer
         yield quote, pointer
@@ -1248,20 +1257,29 @@ def _fit_reports(reports, limit):
     for label, text, end, owned in reports:
         if minimum + len(label) + len(end) >= limit:
             break
+        has_quote = has_quote or bool(_PREVIEW_MARKER.search(text))
         parts.append((label, None))
         minimum += len(label) + len(end)
+        beginning = len(parts)
+        baseline = minimum
         for full, pointer in _summary_parts(text, owned):
             if pointer is not None:
                 has_quote = True
             elif len(full) > limit - minimum:
                 # Shortening earlier quotes may bring a partial conclusion
                 # into view. Never expose just the beginning of that claim.
-                if has_quote:
+                if has_quote or end:
                     truncated = True
                     notice = "[See full step report.]"
-                    marker = notice if len(notice) <= limit - minimum else "…"
-                    parts.append((marker, None))
-                    minimum += len(marker)
+                    # A partial condition may qualify a preceding clause.
+                    # Only keep a self-contained lead before a discarded quote.
+                    lead = parts[beginning][0] if beginning < len(parts) else ""
+                    if not lead.rstrip().endswith((".", "!", "?")) or len(lead) + len(notice) > limit - baseline:
+                        lead = ""
+                    del parts[beginning:]
+                    marker = notice if len(notice) <= limit - baseline else "…"
+                    parts.append((lead + marker, None))
+                    minimum = baseline + len(lead) + len(marker)
                     break
                 full = full[:limit - minimum]
             parts.append((full, pointer))
@@ -1295,13 +1313,14 @@ def summary_preview(text, limit):
 def history_preview(text):
     """Do not echo a memory step, but keep a report following a pasted brief."""
     offset = 0
-    omitted = "[Planning leads omitted for budget.]"
     while offset < len(text):
-        match = _MEMORY_QUOTE.match(text, offset)
-        if match and match.group(1) is not None and not match.group().startswith(_MEMORY_EXCERPT):
+        candidate = offset + 2 if offset and text.startswith("; ", offset) else offset
+        match = _MEMORY_QUOTE.match(text, candidate)
+        if (match and match.group(1) is not None and not match.group().startswith(_MEMORY_EXCERPT)
+                and not _ambiguous_tail(text, match)):
             offset = match.end()
-        elif text.startswith(omitted, offset):
-            offset += len(omitted)
+        elif text.startswith(_PLANNING_OMITTED, candidate):
+            offset = candidate + len(_PLANNING_OMITTED)
         else:
             break
         while offset < len(text) and text[offset].isspace():

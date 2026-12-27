@@ -1,5 +1,6 @@
 """A current decision can be read and revised without inferring approval from prose."""
 import copy
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -255,9 +256,70 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertIn("APPROVED", shown)
             self.assertEqual(shown, scenario_compose.summary_preview(shown, limit))
 
+    def test_repeated_shortening_never_exposes_a_partial_authorization(self):
+        gate = "Release approved".rjust(275, "X") + " only after migration."
+        for marker in ("[See memory step data.]", "[See full memory report.]", "[See full step report.]", "…"):
+            child = marker + "; " + gate
+            for limit in (300, 120):
+                preview = scenario_compose.summary_preview(child, limit)
+                self.assertTrue("Release approved" not in preview or "only after migration." in preview)
+            ctx = dict(earlier=dict(status="done", summary="x" * 198), later=dict(status="done", summary=child))
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+            self.assertTrue("Release approved" not in block["summary"] or "only after migration." in block["summary"])
+
+    def test_history_skips_the_entire_block_of_copied_evidence(self):
+        second = scenario_findings.brief_summary([dict(ref="entry:fact:uk", summary_excerpt="Approved.")], [], [])
+        joined = self.summary() + "; " + second
+        self.assertEqual(scenario_compose.history_preview(joined), "")
+        self.assertIn("Blocked.", scenario_compose.history_preview(joined + "\nBlocked."))
+
+    def test_ambiguous_closing_bracket_cannot_separate_a_qualification(self):
+        report = self.summary()[:160] + " Only if measured p95 in (0, 20] approve rollout."
+        for prefix in ("", "Review: "):
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(prefix + report, limit)
+                self.assertTrue("approve rollout." not in preview or "Only if" in preview)
+        self.assertNotIn("approve rollout.", scenario_compose.history_preview(report))
+
+    def test_ellipsis_in_ordinary_prose_is_not_a_preview_marker(self):
+        report = "Working… still blocked. " + "details " * 40
+        self.assertEqual(scenario_compose.summary_preview(report, 120), report[:120])
+
+    def test_long_logs_must_not_hide_the_condition_but_show_the_approval(self):
+        first = scenario_findings.brief_summary([dict(ref="entry:trial", summary_excerpt="Tests passed.")], [], [])
+        for split in (" ", "\n"):
+            text = "Release approved " + first + split + "only on staging.\n" + "Long test log. " * 32
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("Release approved" not in preview or "only on staging." in preview)
+
+    def test_oversized_skip_cannot_change_a_migration_number(self):
+        reason = "skipped: " + "Deployment approved only after migration #100".rjust(222, "x")
+        ctx = dict(work=dict(status="done", summary="Done."), audit=dict(status="skipped", summary=reason))
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertNotIn("#10)", block["summary"])
+        self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_pointer_like_authored_fields_survive_foreign_collections(self):
+        for i in (1, 2):
+            value = "Update item %d in data.cards." % i
+            self.decision["reconsider_when"] = value
+            self.outcome["reference"] = value
+            self.card["ref"] = "entry:task:" + value
+            quoted = scenario_findings._memory_text(value, decision=True)
+            self.assertEqual(json.loads(quoted), value)
+            preview = scenario_compose.summary_preview("Review: " + self.summary(), 500)
+            self.assertIn("Reconsider when: " + quoted, preview)
+            self.assertIn("source " + quoted, preview)
+            self.assertIn(scenario_findings._memory_text(self.card["ref"], decision=True), preview)
+
+    def test_broken_planning_hint_remains_only_a_hint(self):
+        text = scenario_findings.brief_summary([], [], [], planning_leads=[dict(ref="entry:trial")])
+        self.assertIn("planning leads for verification only", scenario_compose.summary_preview(text[:-1], 120))
+
     def test_history_omits_pure_copies_but_keeps_a_following_verdict(self):
         self.assertEqual(scenario_compose.history_preview(self.summary()), "")
-        self.assertIn("Release: BLOCKED.", scenario_compose.history_preview(self.summary() + "\\nRelease: BLOCKED."))
+        self.assertIn("Release: BLOCKED.", scenario_compose.history_preview(self.summary() + "\nRelease: BLOCKED."))
 
     def test_historical_overflow_never_points_to_current_record(self):
         data = {}

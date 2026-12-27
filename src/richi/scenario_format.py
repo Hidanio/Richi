@@ -52,6 +52,15 @@ import unicodedata
 from . import agents, compact, scenario_registry, templating
 
 
+# Match the locations written by the memory steps, not identifiers in the evidence.
+MEMORY_LOCATION = re.compile(
+    r"\b(?:See (?:item \d+, ){0,7}item \d+(?: and further decisions)? in data\.cards"
+    r"|item \d+ in data\.(?:cards|refs)"
+    r"|Check the full safety conditions in data\.learnings|Read the full card via data\.read_more"
+    r"|see data\.planning_leads)\b(?!\.\w)"
+)
+
+
 FORMAT = "richi-scenario"
 FORMAT_VERSION = 2
 MAX_BYTES = 256 * 1024

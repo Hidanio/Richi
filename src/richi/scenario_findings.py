@@ -827,12 +827,16 @@ def _memory_text(text, *, decision=False):
     if not text:
         return ""
     delimiters = '[]|,;"\\' if decision else '[]'
-    if text.isprintable() and not any(ch in text for ch in delimiters) and (not decision or text == text.strip()):
+    location = scenario_format.MEMORY_LOCATION.search(text)
+    if (not location and text.isprintable() and not any(ch in text for ch in delimiters)
+            and (not decision or text == text.strip())):
         return text
     quoted = json.dumps(text, ensure_ascii=False)
     if not quoted.isprintable():
         # Escape invisible formatting characters without hiding the surrounding language.
         quoted = "".join(ch if ch.isprintable() else json.dumps(ch)[1:-1] for ch in quoted)
+    if location:
+        quoted = quoted.replace("data.", r"data\u002e")
     if decision:
         quoted = quoted.replace("|", r"\u007c")
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
@@ -901,7 +905,7 @@ def _memory_lines(card, position, include_summary, historical):
     # Sanitizing an ID could direct a reader to a different record.
     if _sanitize_untrusted(ref) != ref:
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
-    elif include_summary and _has_decision(card):
+    elif (include_summary and _has_decision(card)) or scenario_format.MEMORY_LOCATION.search(ref):
         ref = _memory_text(ref, decision=True)
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
