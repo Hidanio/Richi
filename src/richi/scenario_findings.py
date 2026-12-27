@@ -822,29 +822,14 @@ def _fit_lines(options, limit):
     return "; ".join(lines)
 
 
-def _needs_quotes(text):
-    """Keep code such as a search for fn( distinct from a clipped interval."""
-    if '"' in text:
-        return True
-    if "(" not in text:
-        return False
-    depth = 0
-    for char in text:
-        if char == "(":
-            depth += 1
-        elif char == ")" and depth:
-            depth -= 1
-    return depth > 0
-
-
 def _memory_text(text, *, decision=False):
     """Keep code and intervals reversible without exposing the evidence delimiters."""
     if not text:
         return ""
     delimiters = '[]|,;"\\' if decision else '[]'
     location = scenario_format.MEMORY_LOCATION.search(text)
-    if (not location and not _needs_quotes(text) and text.isprintable() and not any(ch in text for ch in delimiters)
-            and (not decision or text == text.strip())):
+    if (not location and text.isprintable() and not scenario_format.open_parenthesis(text)
+            and not any(ch in text for ch in delimiters) and (not decision or text == text.strip())):
         return text
     quoted = json.dumps(text, ensure_ascii=False)
     if not quoted.isprintable():
@@ -854,6 +839,7 @@ def _memory_text(text, *, decision=False):
         quoted = quoted.replace("data.", r"data\u002e")
     if decision:
         quoted = quoted.replace("|", r"\u007c")
+    quoted = scenario_format.escape_open_range(quoted)
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
 
 

@@ -10,6 +10,7 @@ import json
 import math
 import re
 import shlex
+import unicodedata
 
 from . import scenario_format, scenario_registry, templating
 
@@ -1198,13 +1199,12 @@ _PLANNING_OMITTED = "[Planning leads omitted for budget.]"
 _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
 )
-_QUOTED_OR_PAREN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]')
 _LINE_TAIL = re.compile(r"[^\r\n]*")
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 _SHORT_POINTER = "[…]"
 _STEP_POINTER = "[See full step report.]"
-_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|\[…\]|^…; ")
-_SUMMARY_TOKEN = re.compile(_MEMORY_QUOTE.pattern + "|" + re.escape(_PLANNING_OMITTED))
+_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|full (?:memory|step) report)\.\]|\[…\]|^…(?=; )")
+_SUMMARY_TOKEN = re.compile("|".join((_MEMORY_QUOTE.pattern, re.escape(_PLANNING_OMITTED), _PREVIEW_MARKER.pattern)))
 
 
 def _ambiguous_tail(text, match):
@@ -1212,15 +1212,8 @@ def _ambiguous_tail(text, match):
     body = match.group(1)
     if not body or "(" not in body or not re.match(r"[ \t]*\S", text[match.end():]):
         return False
-    # A complete JSON field owns its delimiters. Outside it, an interval
-    # may contain calls such as (0, p95(prod)] before its closing bracket.
-    depth = 0
-    for token in _QUOTED_OR_PAREN.finditer(body):
-        if token.group() == "(":
-            depth += 1
-        elif token.group() == ")" and depth:
-            depth -= 1
-    return depth > 0
+    # Never guess where a string ended in a manually clipped copy.
+    return scenario_format.open_parenthesis(body)
 
 
 def _summary_parts(text, owned):
@@ -1231,7 +1224,7 @@ def _summary_parts(text, owned):
         yield before, None
         quote = match.group()
         start = match.end()
-        if quote == _PLANNING_OMITTED:
+        if not quote.startswith("[untrusted "):
             yield quote, quote
             continue
         closed = match.group(1) is not None
@@ -1254,7 +1247,7 @@ def _summary_parts(text, owned):
             body = scenario_format.MEMORY_LOCATION.sub("<link>", body)
             body = body.replace("[", r"\u005b").replace("]", r"\u005d")
             prefix = "[untrusted planning leads for verification only" if planning else _MEMORY_EXCERPT
-            quote = prefix + body + "]"
+            quote = prefix + scenario_format.escape_open_range(body) + "]"
         elif linked or (planning and "planning_leads" not in owned and match.start() and text.startswith("[untrusted memory")):
             quote = pointer
         yield quote, pointer
@@ -1263,12 +1256,15 @@ def _summary_parts(text, owned):
     yield text[start:], None
 
 
-def _fit_reports(reports, limit):
+def _minimum_size(parts):
+    return sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in parts)
+
+
+def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
     """Count all literal text before spending any space on quotes."""
     if limit <= 0:
         return ""
-    if not any(end or _SUMMARY_TOKEN.search(text) or _PREVIEW_MARKER.search(text)
-               for _, text, end, _ in reports):
+    if not protect and not any(end or _SUMMARY_TOKEN.search(text) for _, text, end, _ in reports):
         return "".join(label + text for label, text, _, _ in reports)[:limit]
 
     # Only the caller knows where one report ends and the next begins.
@@ -1278,7 +1274,7 @@ def _fit_reports(reports, limit):
     minimum = 0
     for label, text, end, owned in reports:
         body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
-        size = sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in body)
+        size = _minimum_size(body)
         total = len(label) + size + len(end)
         quotes_only = all(pointer or not full.strip(" ;\t\r\n") for full, pointer in body)
         if minimum <= limit < minimum + total and quotes_only:
@@ -1309,7 +1305,7 @@ def _fit_reports(reports, limit):
 
     # Show informative pointers before expanding any single quote.
     result = [full if pointer is None else _SHORT_POINTER for full, pointer in parts]
-    spare = limit - used
+    spare = max(0, (limit if expand_limit is None else min(expand_limit, limit)) - used)
     for expand in (False, True):
         for i, (full, pointer) in enumerate(parts):
             if pointer is None:
@@ -1331,13 +1327,22 @@ def history_preview(text):
     """Do not echo a memory step, but keep a report following a pasted brief."""
     offset = 0
     while offset < len(text):
-        candidate = offset + 2 if offset and text.startswith("; ", offset) else offset
+        candidate = offset
+        # Ignore punctuation only between copied quotes or at the very
+        # end. In particular, preserve the sign of a following number.
+        while (candidate and candidate < len(text) and text[candidate] != "["
+               and (text[candidate].isspace() or unicodedata.category(text[candidate]).startswith("P"))):
+            candidate += 1
+        if candidate == len(text):
+            return ""
         match = _MEMORY_QUOTE.match(text, candidate)
         if (match and match.group(1) is not None and not match.group().startswith(_MEMORY_EXCERPT)
                 and not _ambiguous_tail(text, match)):
             offset = match.end()
         elif text.startswith(_PLANNING_OMITTED, candidate):
             offset = candidate + len(_PLANNING_OMITTED)
+        elif (marker := _PREVIEW_MARKER.match(text, candidate)) and "memory" in marker.group():
+            offset = marker.end()
         else:
             break
         while offset < len(text) and text[offset].isspace():
@@ -1421,7 +1426,6 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
         label = f"; {local_id} ("
         skips.append((label, skip_sum, ")", ()))
-    skip_suffix = _fit_reports(skips, 240)
 
     reports = []
     for sid in terminal_done:
@@ -1437,7 +1441,12 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
             owned = {key for key in data if len(term_buckets[key]) == 1}
             owned.add("untrusted_memory")
         reports.append(("; " if reports else "", text, "", owned))
-    summary = _fit_reports(reports, 500 - len(skip_suffix))
+    # Reserve the surrounding text before expanding quotes on either side.
+    reserve = sum(len(label) + _minimum_size(_summary_parts(text, owned))
+                  for label, text, _, owned in reports) if skips else 0
+    skip_suffix = _fit_reports(skips, 240, expand_limit=500 - reserve)
+    quoted_skip = any(_SUMMARY_TOKEN.search(text) for _, text, _, _ in skips)
+    summary = _fit_reports(reports, 500 - len(skip_suffix), protect=quoted_skip)
     if summary:
         summary += skip_suffix
     else:

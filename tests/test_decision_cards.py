@@ -1,6 +1,7 @@
 """A current decision can be read and revised without inferring approval from prose."""
 import copy
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -108,6 +109,7 @@ class DecisionHandoffTests(unittest.TestCase):
     def test_code_search_pattern_in_a_full_quote_is_not_an_open_interval(self):
         gate = "Production BLOCKED."
         for pattern in ("LegacyCache.get(", "LegacyCache.get(key, ", 'call("x", ', ")(x"):
+            self.assertEqual(json.loads(scenario_findings._memory_text(pattern)), pattern)
             self.decision["reconsider_when"] = pattern
             for text in (self.summary(),
                          scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt=pattern)], [], []),
@@ -359,6 +361,58 @@ class DecisionHandoffTests(unittest.TestCase):
             ctx = dict(earlier=dict(status="done", summary="x" * 198), later=dict(status="done", summary=child))
             block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
             self.assertTrue("Release approved" not in block["summary"] or "only after migration." in block["summary"])
+
+    def test_punctuation_after_a_copy_does_not_evict_a_real_highlight(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE scenario_runs(id, status, created_at, updated_at, scenario_id, project_id, run_kind);
+            CREATE TABLE scenario_steps(run_id, step_key, status, type, position, matrix_index, result_json, reason);
+            INSERT INTO scenario_runs VALUES('previous', 'done', 1, 2, 'release', 'app', 'prod');
+        """)
+        for i, (key, summary) in enumerate([("owner", "Blocked pending migration."), ("checks", "Passed."),
+                                            ("notes", "")]):
+            db.execute("INSERT INTO scenario_steps VALUES('previous', ?, 'done', 'instruction', ?, NULL, ?, NULL)",
+                       (key, i, json.dumps({"summary": summary})))
+        for suffix in (".", "…", ", " + self.summary(), "; " + self.summary() + ".", "。", "; [See memory step data.]"):
+            db.execute("UPDATE scenario_steps SET result_json = ? WHERE step_key = 'notes'",
+                       (json.dumps({"summary": self.summary() + suffix}),))
+            past = scenario_steps._past_runs_summary(db, "release", "app", "current")
+            self.assertEqual(past[0]["highlights"], ["owner=Blocked pending migration.", "checks=Passed."])
+        for verdict in ("-3% change.", "[Release blocked]", "✅"):
+            self.assertEqual(scenario_compose.history_preview(self.summary() + "\n" + verdict), verdict)
+
+    def test_interrupted_string_does_not_hide_the_open_bound_of_a_condition(self):
+        text = self.summary()[:110] + ' Decision (accepted): "Canary, … Only if latency in (0, p95("prod")] approve rollout.'
+        self.assertNotIn("approve rollout", scenario_compose.history_preview(text))
+        for limit in (120, 240, 300, 500):
+            preview = scenario_compose.summary_preview(text, limit)
+            self.assertTrue("approve rollout" not in preview or "Only if" in preview)
+
+    def test_rebudget_previews_at_every_block_boundary(self):
+        def block(*items):
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(items)}
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+
+        incomplete = self.summary()[:120] + " environment (cac"
+        child = block(incomplete, "Release BLOCKED.")
+        self.assertIn("Release BLOCKED.", block(child, "Only staging has been tested. " * 14))
+        self.assertIn("Release BLOCKED.", scenario_compose.summary_preview(child, 120))
+        for pointer in ("[See memory step data.]", "[See full step report.]", "[See full memory report.]", "[…]"):
+            for limit in range(476, 501):
+                result = "Production blocked until migration is complete.".rjust(limit, "x")
+                self.assertTrue(block(result, pointer).startswith(result))
+
+    def test_expanding_a_skip_note_cannot_remove_the_end_of_another_step(self):
+        reason = "skipped: [untrusted memory evidence: entry:fact:rollout — Deployment deferred. [EU]"
+        for size in range(388, 422):
+            gate = "Release approved".rjust(size, "x") + " for QA."
+            ctx = dict(done=dict(status="done", summary=gate), audit=dict(status="skipped", summary=reason))
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertIn(gate, text)
+            self.assertIn("audit (skipped:", text)
+            self.assertLessEqual(len(text), 500)
 
     def test_history_skips_the_entire_block_of_copied_evidence(self):
         second = scenario_findings.brief_summary([dict(ref="entry:fact:uk", summary_excerpt="Approved.")], [], [])

@@ -61,6 +61,26 @@ MEMORY_LOCATION = re.compile(
 )
 
 
+def open_parenthesis(text):
+    """Recognize an unclosed range even if its endpoints contain function calls."""
+    if "(" not in text:
+        return False
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+    return depth > 0
+
+
+def escape_open_range(text):
+    """A generated field or excerpt must not appear to end inside an interval."""
+    if open_parenthesis(text):
+        return text.replace("(", r"\u0028").replace(")", r"\u0029")
+    return text
+
+
 FORMAT = "richi-scenario"
 FORMAT_VERSION = 2
 MAX_BYTES = 256 * 1024
