@@ -1686,7 +1686,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 "run_id": pr["run_id"],
                 "status": pr["status"],
                 "created_at": pr["created_at"],
-                "highlights": [_sanitize_untrusted(h) for h in (pr.get("highlights") or ())],
+                "highlights": [scenario_findings._memory_text(h) for h in (pr.get("highlights") or ())],
             }
             for pr in past_runs
         ]

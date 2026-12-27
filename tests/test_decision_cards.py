@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from richi import compact, graph, measurements, memory, recall, scenario_compose, scenario_findings, scenario_steps, search_index, task_brief
 
@@ -191,6 +192,42 @@ class DecisionHandoffTests(unittest.TestCase):
             ctx = {"brief": lookup, "other": dict(other, data={"cards": ["different"]})}
             block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
             self.assertNotIn("item 1 in data.cards", block["summary"])
+
+    def test_displaced_links_do_not_hide_parallel_decisions(self):
+        ctx = {}
+        for name, outcome in (("db", "Pause."), ("api", "Stop.")):
+            card = dict(ref="entry:task:" + name, decision_card=dict(
+                question="Go?", decision=dict(status="accepted", text=outcome, by="ops", reference="r1"),
+                reconsider_when="GA"))
+            ctx[name] = dict(status="done", summary=scenario_findings.brief_summary([card], [], []),
+                             data=dict(untrusted_memory=True, cards=[card]))
+        for steps in (list(ctx), list(reversed(ctx))):
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            text = block["summary"]
+            self.assertIn("Pause. | by ops | source r1", text)
+            self.assertIn("Stop. | by ops | source r1", text)
+            self.assertEqual(text.count("Reconsider when: GA"), 2)
+            self.assertNotIn("in data.cards", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_prefix_before_quote_cannot_expose_part_of_a_verdict(self):
+        text = "Review: " + self.summary() + "\n" + "Release approved".rjust(110, "x") + " only after migration."
+        preview = scenario_compose.history_preview(text)
+        self.assertIn("full step report", preview)
+        self.assertNotIn("Release approved", preview)
+        self.assertLessEqual(len(preview), 120)
+
+    def test_past_report_intervals_remain_distinct_in_the_memory_step(self):
+        run = dict(id="now", run_kind="prod", scenario_id="check", project_id=None, meta_json="{}", inputs_json="{}")
+        step = dict(type="memory.brief", params={"question": "cache"})
+        history = [dict(run_id="previous", status="done", created_at="2026-01-01",
+                        highlights=["a=RPS in [100, 150].", "b=RPS in (100, 150)."])]
+        with mock.patch.object(memory, "brief_cards", return_value={"results": []}), \
+                mock.patch.object(scenario_steps, "_past_runs_summary", return_value=history):
+            result = scenario_steps._run_richi_step(None, memory, None, run, step, {}, simulate_only=True)
+        for text in (result["summary"], " ".join(result["data"]["past_runs"][0]["highlights"])):
+            self.assertIn(r"a=RPS in \u005b100, 150\u005d.", text)
+            self.assertIn("b=RPS in (100, 150).", text)
 
     def test_history_omits_chained_briefs_and_whole_planning_notices(self):
         left = scenario_findings.brief_summary([self.card], [], [], planning_omitted=1)

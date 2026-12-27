@@ -1200,7 +1200,8 @@ _MEMORY_QUOTE = re.compile(
 _MEMORY_EXCERPT = "[untrusted memory excerpt:"
 # Match the locations written by the memory steps, not identifiers in the evidence.
 _MEMORY_LOCATION = re.compile(
-    r"\b(?:item \d+ in data\.(?:cards|refs)|and further decisions in data\.cards"
+    r"\b(?:See (?:item \d+, ){0,7}item \d+(?: and further decisions)? in data\.cards"
+    r"|item \d+ in data\.(?:cards|refs)"
     r"|Check the full safety conditions in data\.learnings|Read the full card via data\.read_more"
     r"|see data\.planning_leads)\b(?!\.\w)"
 )
@@ -1221,7 +1222,7 @@ def _summary_parts(text, owned):
         outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + 500]
         excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
         pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
-        if excerpt or (linked and match.start() and not planning):
+        if excerpt or (linked and (match.start() or owned) and not planning):
             # A bracket in a copied fragment can be part of a negated
             # verdict. Only the end of the line separates other text.
             body = match.group(1) if closed else match.group(2)
@@ -1242,24 +1243,39 @@ def _fit_reports(reports, limit):
         return ""
     parts = []
     minimum = 0
+    has_quote = False
+    truncated = False
     for label, text, end, owned in reports:
         if minimum + len(label) + len(end) >= limit:
             break
         parts.append((label, None))
         minimum += len(label) + len(end)
         for full, pointer in _summary_parts(text, owned):
-            if pointer is None:
+            if pointer is not None:
+                has_quote = True
+            elif len(full) > limit - minimum:
+                # Shortening earlier quotes may bring a partial conclusion
+                # into view. Never expose just the beginning of that claim.
+                if has_quote:
+                    truncated = True
+                    notice = "[See full step report.]"
+                    marker = notice if len(notice) <= limit - minimum else "…"
+                    parts.append((marker, None))
+                    minimum += len(marker)
+                    break
                 full = full[:limit - minimum]
             parts.append((full, pointer))
             minimum += len(full) if pointer is None else 1
             if minimum >= limit:
                 break
         parts.append((end, None))
+        if truncated:
+            break
     # Each quoted part can shrink to an ellipsis. Spend the remaining
     # space on meaningful pointers first, then on whole quotes in order.
     result = [full if pointer is None else "…" for full, pointer in parts]
     spare = limit - minimum
-    for expand in (False, True):
+    for expand in ((False,) if truncated else (False, True)):
         for i, (full, pointer) in enumerate(parts):
             if pointer is None:
                 continue
@@ -1383,6 +1399,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         owned = set()
         if isinstance(data, dict) and data.get("untrusted_memory"):
             owned = {key for key in data if len(term_buckets[key]) == 1}
+            owned.add("untrusted_memory")
         reports.append(("; " if reports else "", text, "", owned))
     summary = _fit_reports(reports, 500 - len(skip_suffix))
     if summary:
