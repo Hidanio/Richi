@@ -1195,6 +1195,11 @@ def inspect_references(definition, resolve_scenario):
 
 # Brief fields escape brackets and line breaks. A copied log preview
 # can stop inside a quote, before the next line of a human report.
+_EMPTY_LOOKUPS = {
+    scenario_format.EMPTY_BRIEF, scenario_format.EMPTY_RECALL, scenario_format.OMITTED_BRIEF,
+    scenario_format.OMITTED_RECALL.format(mode="clean"),
+    scenario_format.OMITTED_RECALL.format(mode="with_fp_only"),
+}
 _PLANNING_OMITTED = "[Planning leads omitted for budget.]"
 _MEMORY_QUOTE = re.compile(
     r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
@@ -1219,9 +1224,6 @@ def _ambiguous_tail(text, match):
 
 def _summary_parts(text, owned):
     """Yield literal text and indivisible quotes with their shorter alternatives."""
-    if owned and text in (scenario_format.EMPTY_RECALL, scenario_format.EMPTY_BRIEF):
-        yield text, text
-        return
     start = 0
     while (match := _SUMMARY_TOKEN.search(text, start)) is not None:
         before = text[start:match.start()]
@@ -1468,6 +1470,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         skips.append((label, skip_sum, ")", ()))
 
     reports = []
+    empty_lookups = []
     nested = {s["id"] for s in (definition.get("steps") or ()) if s.get("type") == "scenario"}
     # Shortening even a plain skip reason changes how much of an earlier
     # verdict would be visible if it were sliced by character count.
@@ -1482,16 +1485,28 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         # field, even when a different list was merged in parallel.
         owned = set()
         if isinstance(data, dict) and data.get("untrusted_memory"):
+            # Filter service notices while step boundaries are still known.
+            # Retain one original notice if the entire block returned no data.
+            if text in _EMPTY_LOOKUPS:
+                empty_lookups.append(text)
+                continue
             owned = {key for key in data if len(term_buckets[key]) == 1}
             owned.add("untrusted_memory")
         # A child can have spent its entire budget on current reports,
         # leaving no textual memory marker for the next preview.
         protect = protect or sid in nested or bool(owned)
         reports.append(("; " if reports else "", text, "", owned))
-    # Reserve the surrounding text before expanding quotes on either side.
-    reserve = sum(len(label) + _minimum_size(_summary_parts(text, owned))
-                  for label, text, _, owned in reports) if skips else 0
-    skip_suffix = _fit_reports(skips, 240, expand_limit=500 - reserve)
+    if not reports and empty_lookups:
+        reports.append(("", empty_lookups[0], "", ()))
+
+    # Keep the skip labels and a marker for each reason. Measure what is
+    # left after reserving complete reports, then expand the reasons.
+    skip_suffix = ""
+    if skips:
+        floor = min(240, sum(len(label) + len(end) + min(len(text), len(_SHORT_POINTER))
+                             for label, text, end, _ in skips))
+        compact = _fit_reports(reports, 500 - floor, expand_limit=0, protect=True)
+        skip_suffix = _fit_reports(skips, min(240, 500 - len(compact)))
     summary = _fit_reports(reports, 500 - len(skip_suffix), protect=protect)
     if summary:
         summary += skip_suffix

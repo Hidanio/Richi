@@ -52,6 +52,8 @@ import unicodedata
 from . import agents, compact, scenario_registry, templating
 
 
+OMITTED_RECALL = "Eval memory_mode={mode}: recall omitted."
+OMITTED_BRIEF = "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted."
 EMPTY_RECALL = "No matching records found."
 EMPTY_BRIEF = "No prior records found for this context."
 

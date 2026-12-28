@@ -233,6 +233,40 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertEqual(child["summary"], parent["summary"])
             self.assertIn(quote, parent["summary"])
 
+    def test_empty_lookup_remains_optional_in_nested_blocks_and_events(self):
+        def block(**ctx):
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})
+
+        def empty(text):
+            return dict(status="done", summary=text, data=dict(untrusted_memory=True, count=0, refs=[]))
+
+        prior = block(brief=empty("No prior records found for this context."), recall=empty("No matching records found."))
+        self.assertIn("No ", prior["summary"])
+        for lookup in (prior, empty("Eval memory_mode=clean: recall omitted."),
+                       empty("Eval memory_mode=with_fp_only: recall omitted."),
+                       empty("Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.")):
+            for width in (270, 296, 420, 470):
+                verdict = "Production blocked until QA signs off.".rjust(width, "x")
+                gate = dict(status="done", summary=verdict)
+                for child in (block(lookup=lookup, gate=gate), block(gate=gate, lookup=lookup)):
+                    self.assertIn(verdict, child["summary"])
+                    if width <= 300:
+                        self.assertIn(verdict, scenario_compose.summary_preview(child["summary"], 300, protect=True))
+                    checks = "Passed.".ljust(492 - width, "x")
+                    parent = block(child=child, checks=dict(status="done", summary=checks))
+                    self.assertIn(verdict, parent["summary"])
+                    self.assertIn(checks, parent["summary"])
+
+    def test_skip_reasons_share_the_remaining_budget(self):
+        for width in (296, 320, 410):
+            gate = "Production blocked.".ljust(width, "x")
+            ctx = dict(done=dict(status="done", summary=gate),
+                       audit=dict(status="skipped", summary="skipped: " + "x" * 186))
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertIn(gate, text)
+            self.assertIn("audit (skipped: [See run status.])", text)
+            self.assertLessEqual(len(text), 500)
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)

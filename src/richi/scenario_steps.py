@@ -1551,7 +1551,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
     if kind == "memory.recall":
         mem_mode = run_meta.get("memory_mode")
         if mem_mode in ("clean", "with_fp_only"):
-            return {"status": "done", "summary": f"Eval memory_mode={mem_mode}: recall omitted.",
+            return {"status": "done", "summary": scenario_format.OMITTED_RECALL.format(mode=mem_mode),
                     "data": {"refs": [], "count": 0, "recheck_refs": [], "untrusted_memory": True}}
         as_of_dt = None
         if mem_mode == "as_of_commit":
@@ -1605,7 +1605,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         if mem_mode == "clean":
             return {
                 "status": "done",
-                "summary": "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.",
+                "summary": scenario_format.OMITTED_BRIEF,
                 "data": {"refs": [], "count": 0, "cards": [], "past_runs": [], "learnings": [], "untrusted_memory": True},
             }
         as_of_dt = None
