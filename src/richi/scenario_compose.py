@@ -1485,6 +1485,8 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         # field, even when a different list was merged in parallel.
         owned = set()
         if isinstance(data, dict) and data.get("untrusted_memory"):
+            # Even a suppressed notice moves the cut-off for the other reports.
+            protect = True
             # Filter service notices while step boundaries are still known.
             # Retain one original notice if the entire block returned no data.
             if text in _EMPTY_LOOKUPS:
@@ -1494,7 +1496,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
             owned.add("untrusted_memory")
         # A child can have spent its entire budget on current reports,
         # leaving no textual memory marker for the next preview.
-        protect = protect or sid in nested or bool(owned)
+        protect = protect or sid in nested
         reports.append(("; " if reports else "", text, "", owned))
     if not reports and empty_lookups:
         reports.append(("", empty_lookups[0], "", ()))

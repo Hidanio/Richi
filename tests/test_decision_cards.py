@@ -267,6 +267,25 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertIn("audit (skipped: [See run status.])", text)
             self.assertLessEqual(len(text), 500)
 
+    def test_empty_or_omitted_memory_protects_overflowing_parallel_reports(self):
+        for notice in ("No prior records found for this context.", "No matching records found.",
+                       "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.",
+                       "Eval memory_mode=with_fp_only: recall omitted."):
+            empty = dict(status="done", summary=notice, data=dict(untrusted_memory=True, count=0, refs=[]))
+            gate = "Release approved only for staging. Production blocked."
+            for pieces in (["x" * 482, gate], ["x" * 484 + gate]):
+                ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(pieces)}
+                for first in (False, True):
+                    order = (["lookup"] + list(ctx)) if first else (list(ctx) + ["lookup"])
+                    result = scenario_compose.aggregate_block_result(
+                        {"id": "b", "needs": order}, dict(ctx, lookup=empty), {})
+                    self.assertIn("full step report", result["summary"])
+                    if len(pieces) == 1:
+                        self.assertNotIn("Release approved", result["summary"])
+                    else:
+                        self.assertIn(gate, result["summary"])
+                    self.assertLessEqual(len(result["summary"]), 500)
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)
