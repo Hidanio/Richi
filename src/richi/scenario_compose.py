@@ -1219,6 +1219,9 @@ def _ambiguous_tail(text, match):
 
 def _summary_parts(text, owned):
     """Yield literal text and indivisible quotes with their shorter alternatives."""
+    if owned and text in (scenario_format.EMPTY_RECALL, scenario_format.EMPTY_BRIEF):
+        yield text, text
+        return
     start = 0
     while (match := _SUMMARY_TOKEN.search(text, start)) is not None:
         before = text[start:match.start()]
@@ -1239,7 +1242,9 @@ def _summary_parts(text, owned):
         linked = any(m.group().rsplit(".", 1)[1] not in owned for m in scenario_format.MEMORY_LOCATION.finditer(quote))
         planning = quote.startswith("[untrusted planning leads")
         # A final bracket can close a surrounding note instead of the quote.
-        outer = closed and before.rfind("[") > before.rfind("]") and "]" not in text[start:start + 500]
+        # A preceding report or a half-open interval does not wrap this quote.
+        boundary = max(before.rfind("]"), before.rfind(")"), before.rfind("; "))
+        outer = closed and not owned and before.rfind("[") > boundary and "]" not in text[start:start + 500]
         excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
         pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
         if excerpt or (linked and (match.start() or owned) and not planning):
@@ -1464,7 +1469,9 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
 
     reports = []
     nested = {s["id"] for s in (definition.get("steps") or ()) if s.get("type") == "scenario"}
-    protect = any(_SUMMARY_TOKEN.search(text) for _, text, _, _ in skips)
+    # Shortening even a plain skip reason changes how much of an earlier
+    # verdict would be visible if it were sliced by character count.
+    protect = bool(skips)
     for sid in terminal_done:
         step = steps_ctx[sid]
         text = str(step.get("summary") or "").strip()

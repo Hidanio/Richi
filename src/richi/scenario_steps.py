@@ -1597,7 +1597,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         content = scenario_findings.memory_evidence(matches, include_summary=False)
         if not content:
             content = _omitted_memory_notice(res, data, historical=as_of_dt is not None)
-        summary = "[untrusted memory evidence: %s]" % content if content else "No matching records found."
+        summary = "[untrusted memory evidence: %s]" % content if content else scenario_format.EMPTY_RECALL
         return {"status": "done", "summary": summary, "data": data}
     if kind == "memory.brief":
         mem_mode = run_meta.get("memory_mode")

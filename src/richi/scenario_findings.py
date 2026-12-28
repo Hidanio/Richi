@@ -1038,7 +1038,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
     text = "; ".join(part for part in (evidence, history, hints) if part)
     summary = "[untrusted memory evidence: %s]" % text if text else ""
     if not planning_leads and not planning_omitted:
-        return summary or "No prior records found for this context."
+        return summary or scenario_format.EMPTY_BRIEF
 
     # Keep whole pointers outside the evidence block. A sanitized ID might
     # address a different record, so leave unusual IDs in the structured data.

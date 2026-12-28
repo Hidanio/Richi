@@ -52,6 +52,10 @@ import unicodedata
 from . import agents, compact, scenario_registry, templating
 
 
+EMPTY_RECALL = "No matching records found."
+EMPTY_BRIEF = "No prior records found for this context."
+
+
 # Match the locations written by the memory steps, not identifiers in the evidence.
 MEMORY_LOCATION = re.compile(
     r"\b(?:See (?:item \d+, ){0,7}item \d+(?: and further decisions)? in data\.cards"

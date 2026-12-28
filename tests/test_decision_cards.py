@@ -203,6 +203,36 @@ class DecisionHandoffTests(unittest.TestCase):
             self.assertIn("Above 100 RPS", text)
             self.assertIn("full step report", text)
 
+    def test_shorter_skip_note_does_not_turn_a_long_condition_into_approval(self):
+        for length in (450, 477, 478, 479, 495):
+            text = "Release approved".rjust(length, "x") + " for staging only. Production blocked."
+            ctx = dict(review=dict(status="done", summary=text),
+                       audit=dict(status="skipped", summary="skipped: " + "The staging cluster has failed. " * 9))
+            shown = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertTrue("Release approved" not in shown or "Production blocked." in shown)
+            self.assertIn("audit (skipped:", shown)
+
+    def test_search_without_results_cannot_displace_a_live_verdict(self):
+        gate = "Release is BLOCKED until migration.".rjust(480, "x")
+        for summary in ("No prior records found for this context.", "No matching records found."):
+            ctx = dict(review=dict(status="done", summary=gate),
+                       lookup=dict(status="done", summary=summary, data=dict(untrusted_memory=True, count=0, refs=[])))
+            for order in (list(ctx), list(reversed(ctx))):
+                result = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})
+                self.assertIn(gate, result["summary"])
+                self.assertLessEqual(len(result["summary"]), 500)
+
+    def test_a_prior_interval_is_not_a_wrapper_for_the_following_quoted_step(self):
+        ids = ["entry:task:cache[eu]"]
+        quote = "[untrusted memory evidence: item 1 in data.refs: Rollout failed.]"
+        for observed in ("[0, 100)", "[p05(test), 100)", "[0, 100]"):
+            ctx = dict(log=dict(status="done", summary="Observed latency in " + observed + "."),
+                       memory=dict(status="done", summary=quote, data=dict(refs=ids, untrusted_memory=True)))
+            child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+            parent = scenario_compose.aggregate_block_result({"id": "outer", "needs": ["child"]}, dict(child=child), {})
+            self.assertEqual(child["summary"], parent["summary"])
+            self.assertIn(quote, parent["summary"])
+
     def test_shortening_memory_never_displaces_an_earlier_verdict(self):
         for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
             brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)
