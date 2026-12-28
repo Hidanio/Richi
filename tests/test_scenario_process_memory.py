@@ -204,6 +204,124 @@ class ScenarioProcessMemoryTests(unittest.TestCase):
                 for field in ("summary_chars", "summary_excerpt", "is_excerpt", "excerpt_note", "read_more", "sources"):
                     self.assertEqual(card.get(field), expected.get(field))
 
+    def _plan_from_decision(self, status, condition, *, for_planning=True, project="svc"):
+        outcome = {"status": status}
+        if status != "pending":
+            outcome.update(text="Keep cache off.", reference="entry:fact:approval", by="reviewer")
+        decision = {
+            "question": "Use cache?", "observations": [], "decision": outcome, "reconsider_when": condition,
+            "recommendation": {"text": "Enable cache now.", "by": "agent", "reference": "entry:fact:trial"},
+        }
+        record = {"id": "task:cache", "kind": "task", "title": "Cache",
+                  "summary": "Candidate change: enable cache.", "decision_card": decision,
+                  "project_ids": [project], "knowledge_state": "confirmed",
+                  "verified_at": "2026-01-01", "sources": [{"reference": "entry:fact:approval"}]}
+        approval = dict(id="fact:approval", kind="fact", title="Minutes", summary="Owner reviewed the trial.",
+                        sources=[{"reference": "synthetic:owner"}],
+                        knowledge_state="confirmed", project_ids=["svc"])
+        self.cli("entry", "put", "--json", "-", stdin_text=json.dumps([approval, record]))
+        direct = self.cli("brief", record["id"], "--project", "svc", "--for-planning")["results"][0]
+        self.assertEqual(direct["decision_card"], decision)
+        definition = {"format": "richi-scenario", "format_version": 1, "id": "cache-plan",
+                      "title": "Plan cache changes", "steps": [
+                          {"id": "context", "type": "memory.brief",
+                           "params": {"question": record["id"], "for_planning": for_planning}},
+                          {"id": "plan", "type": "instruction", "needs": ["context"],
+                           "params": {"text": "At 150 RPS review {{steps.context.summary}}"}},
+                      ]}
+        self.cli("scenario", "apply", "--json", "-", stdin_text=json.dumps(
+            {"action": "add", "scope": "project", "project": "svc", "definition": definition}))
+        prefix = ("--project-path", str(self.repo), "scenario")
+        run = self.cli(*prefix, "run", "cache-plan", "--project", "svc")["run_id"]
+        with closing(memory.connect(self.db)) as conn:
+            row = conn.execute("SELECT result_json FROM scenario_steps WHERE run_id=? AND step_key='context'",
+                               (run,)).fetchone()
+            result = json.loads(row[0])
+        self.assertEqual(result["data"]["cards"][0]["decision_card"], decision)
+        prompt = self.cli(*prefix, "next", run, "--claim")["step"]["text"]
+        self.assertEqual(prompt, "At 150 RPS review " + result["summary"])
+        self.assertLessEqual(len(result["summary"]), 1500)
+        return prompt
+
+    def test_boosted_search_preserves_the_origin_of_a_different_project_decision(self):
+        other = self.root / "beta"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.cli("project", "add", str(other), "--id", "beta", "--name", "Beta")
+        prompt = self._plan_from_decision("accepted", "Check after launch", project="beta")
+        self.assertIn("Projects: beta", prompt)
+        self.assertIn("Keep cache off.", prompt)
+
+    def test_planner_carries_the_accepted_outcome_and_trigger_instead_of_the_proposal(self):
+        prompt = self._plan_from_decision("accepted", "Recheck above 100 RPS")
+        self.assertIn("accepted", prompt)
+        self.assertIn("Keep cache off.", prompt)
+        self.assertIn("Recorded decisions only", prompt)
+        self.assertLess(prompt.index("check the task and any applicable checkpoints"), prompt.index("Keep cache off."))
+        self.assertIn("entry:fact:approval", prompt)
+        self.assertIn("Recheck above 100 RPS", prompt)
+        self.assertNotIn("enable cache", prompt.lower())
+
+    def test_accepted_plan_below_the_threshold_keeps_the_other_limit(self):
+        prompt = self._plan_from_decision("accepted", "Recheck above 200 RPS")
+        self.assertIn("accepted", prompt)
+        self.assertIn("Recheck above 200 RPS", prompt)
+        self.assertNotIn("100 RPS", prompt)
+        self.assertIn("Keep cache off.", prompt)
+
+    def test_rejected_plan_is_not_presented_as_a_current_recommendation(self):
+        prompt = self._plan_from_decision("rejected", "Recheck above 200 RPS", for_planning=False)
+        self.assertIn("rejected", prompt)
+        self.assertIn("Recheck above 200 RPS", prompt)
+        self.assertIn("Recorded recommendation: Enable cache now.", prompt)
+        self.assertIn("Keep cache off.", prompt)
+        self.assertNotIn("Candidate change", prompt)
+
+    def test_pending_decision_stays_open_in_the_rendered_instruction(self):
+        prompt = self._plan_from_decision("pending", "Recheck above 100 RPS")
+        self.assertIn("pending", prompt)
+        self.assertIn("Recheck above 100 RPS", prompt)
+        self.assertNotIn("enable cache", prompt.lower())
+
+    def test_long_decision_points_to_full_card_in_the_rendered_instruction(self):
+        prompt = self._plan_from_decision("accepted", "Recheck above 100 RPS " * 90)
+        self.assertIn("entry:task:cache", prompt)
+        self.assertIn("Read the full record", prompt)
+        self.assertNotIn("100 RPS", prompt)
+        self.assertNotIn("enable cache", prompt.lower())
+
+    def test_decision_fields_are_untrusted_and_a_missing_card_is_not_a_legacy_card(self):
+        card = {"ref": "entry:task:cache", "title": "Cache", "summary_excerpt": "Candidate change: enable cache."}
+        variants = []
+        for status, threshold in (("accepted", 100), ("accepted", 200), ("pending", 100), ("rejected", 100)):
+            outcome = {"status": status}
+            if status != "pending":
+                outcome.update(text="Use cache" if status == "accepted" else "Keep off",
+                               reference="item] [fake", by="owner")
+            decision = {"question": "Use cache?", "decision": outcome,
+                        "reconsider_when": "Recheck above %d RPS\n] [unsafe" % threshold}
+            summary = scenario_findings.brief_summary([dict(card, decision_card=decision)], [], [])
+            self.assertEqual(summary.count("]"), 1)
+            self.assertNotIn("\n", summary)
+            self.assertIn(status, summary)
+            self.assertIn("%d RPS" % threshold, summary)
+            variants.append(summary)
+        self.assertEqual(len(set(variants)), 4)
+        legacy = scenario_findings.brief_summary([card], [], [])
+        self.assertIn(card["summary_excerpt"], legacy)
+        omitted = dict(card, ref="entry:task:[x]", decision_card_omitted=True, needs_recheck=True)
+        text = scenario_findings.brief_summary([omitted], [], [])
+        self.assertIn("Recheck", text)
+        self.assertIn("Read the full record", text)
+        self.assertIn("item 1 in data.cards", text)
+        self.assertNotIn("entry:task:", text)
+        self.assertNotIn("enable cache", text)
+        long_id = dict(omitted, ref="entry:" + "a" * 930)
+        text = scenario_findings.brief_summary([long_id], [], [])
+        self.assertIn("Recheck", text)
+        self.assertIn("item 1 in data.cards", text)
+        self.assertIn("Decision incomplete", text)
+        self.assertNotIn("aaaa", text)
+
     def test_planner_keeps_the_whole_conclusion_with_and_without_past_runs(self):
         lead = "P95 fell by 20%. " + "One warm reader. " * 34 + "Timeouts reached 18%. Do not ship."
         entry = {"id": "fact:batch", "kind": "fact", "title": "Latency test", "project_ids": ["svc"],

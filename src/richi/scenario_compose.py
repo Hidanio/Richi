@@ -10,6 +10,7 @@ import json
 import math
 import re
 import shlex
+import unicodedata
 
 from . import scenario_format, scenario_registry, templating
 
@@ -1192,6 +1193,206 @@ def inspect_references(definition, resolve_scenario):
     return resolved, missing
 
 
+# Brief fields escape brackets and line breaks. A copied log preview
+# can stop inside a quote, before the next line of a human report.
+_EMPTY_LOOKUPS = {
+    scenario_format.EMPTY_BRIEF, scenario_format.EMPTY_RECALL, scenario_format.OMITTED_BRIEF,
+    scenario_format.OMITTED_RECALL.format(mode="clean"),
+    scenario_format.OMITTED_RECALL.format(mode="with_fp_only"),
+}
+_PLANNING_OMITTED = "[Planning leads omitted for budget.]"
+_MEMORY_QUOTE = re.compile(
+    r"\[untrusted (?:memory evidence:|memory excerpt:|planning leads for verification only)(?:([^\[\]\r\n]*)\]|([^\r\n]*))"
+)
+_LINE_TAIL = re.compile(r"[^\r\n]*")
+_MEMORY_EXCERPT = "[untrusted memory excerpt:"
+_SHORT_POINTER = "[…]"
+_STEP_POINTER = "[See full step report.]"
+_SKIP_POINTER = "[See run status.]"
+_PREVIEW_MARKER = re.compile(r"\[See (?:memory step data|run status|full (?:memory|step) report)\.\]|\[…\]|^…(?=; )")
+_SUMMARY_TOKEN = re.compile("|".join((_MEMORY_QUOTE.pattern, re.escape(_PLANNING_OMITTED), _PREVIEW_MARKER.pattern)))
+
+
+def _ambiguous_tail(text, match):
+    """A manually clipped quote can pick up a bracket from an interval on the same line."""
+    body = match.group(1)
+    if not body or "(" not in body or not re.match(r"[^\S\r\n]*\S", text[match.end():]):
+        return False
+    # Never guess where a string ended in a manually clipped copy.
+    return scenario_format.open_parenthesis(body)
+
+
+def _summary_parts(text, owned):
+    """Yield literal text and indivisible quotes with their shorter alternatives."""
+    start = 0
+    while (match := _SUMMARY_TOKEN.search(text, start)) is not None:
+        before = text[start:match.start()]
+        yield before, None
+        quote = match.group()
+        start = match.end()
+        if not quote.startswith("[untrusted "):
+            yield quote, quote
+            continue
+        closed = match.group(1) is not None
+        body = match.group(1) if closed else match.group(2)
+        if _ambiguous_tail(text, match):
+            # Keep an interval and its qualification together up to the next line.
+            tail = _LINE_TAIL.match(text, start)
+            body += "]" + tail.group()
+            start = tail.end()
+            closed = False
+        linked = any(m.group().rsplit(".", 1)[1] not in owned for m in scenario_format.MEMORY_LOCATION.finditer(quote))
+        planning = quote.startswith("[untrusted planning leads")
+        # A final bracket can close a surrounding note instead of the quote.
+        # A preceding report or a half-open interval does not wrap this quote.
+        boundary = max(before.rfind("]"), before.rfind(")"), before.rfind("; "))
+        outer = closed and not owned and before.rfind("[") > boundary and "]" not in text[start:start + 500]
+        excerpt = not closed or outer or quote.startswith(_MEMORY_EXCERPT)
+        pointer = "[See full memory report.]" if excerpt else "[See memory step data.]"
+        if excerpt or (linked and (match.start() or owned) and not planning):
+            # A bracket in a copied fragment can be part of a negated
+            # verdict. Only the end of the line separates other text.
+            body = scenario_format.MEMORY_LOCATION.sub("<link>", body)
+            body = body.replace("[", r"\u005b").replace("]", r"\u005d")
+            prefix = "[untrusted planning leads for verification only" if planning else _MEMORY_EXCERPT
+            quote = prefix + scenario_format.escape_open_range(body) + "]"
+        elif linked or (planning and "planning_leads" not in owned and match.start() and text.startswith("[untrusted memory")):
+            quote = pointer
+        yield quote, pointer
+        if outer:
+            yield "]", None
+    yield text[start:], None
+
+
+def _minimum_size(parts):
+    return sum(len(full) if pointer is None else len(_SHORT_POINTER) for full, pointer in parts)
+
+
+def _fit_reports(reports, limit, *, expand_limit=None, protect=False):
+    """Count all literal text before spending any space on quotes."""
+    if limit <= 0:
+        return ""
+    if not protect and not any(end or _SUMMARY_TOKEN.search(text) for _, text, end, _ in reports):
+        return "".join(label + text for label, text, _, _ in reports)[:limit]
+
+    # Only the caller knows where one report ends and the next begins.
+    # Punctuation cannot tell us whether an omitted clause limits a verdict.
+    rows = []
+    sizes = []
+    optional = []
+    required = []
+    minimum = 0
+    for label, text, end, owned in reports:
+        body = [(full, pointer) for full, pointer in _summary_parts(text, owned) if full]
+        if end:
+            # A manual skip has a reason in run status, not a result or a data collection.
+            body = [(_SKIP_POINTER if full == pointer else full, _SKIP_POINTER if pointer else None)
+                    for full, pointer in body]
+        size = _minimum_size(body)
+        total = len(label) + size + len(end)
+        quotes_only = all(pointer or not full.strip(" ;\t\r\n") for full, pointer in body)
+        if quotes_only and not end:
+            optional.append(len(rows))
+        else:
+            required.append(len(rows))
+        rows.append((label, body, end))
+        sizes.append(size)
+        minimum += total
+
+    # Budget the required rows first. A large report may have to be
+    # replaced even when all optional memory is absent. Count the space
+    # this frees before deciding which quotes to omit.
+    needed = sum(len(rows[i][0]) + sizes[i] + len(rows[i][2]) for i in required)
+    if required and not rows[required[0]][2]:
+        needed -= len(rows[required[0]][0])
+    for i in sorted(required, key=sizes.__getitem__, reverse=True):
+        if needed <= limit:
+            break
+        if sizes[i] > len(_SHORT_POINTER):
+            label, _, end = rows[i]
+            pointer = _SKIP_POINTER if end else _STEP_POINTER
+            rows[i] = label, [(pointer, pointer)], end
+            needed -= sizes[i] - len(_SHORT_POINTER)
+            minimum -= sizes[i] - len(_SHORT_POINTER)
+            sizes[i] = len(_SHORT_POINTER)
+
+    # A standalone memory step can share one marker across all its
+    # quotes. Drop it before displacing a current report, regardless of
+    # where the memory step appears. Keep labelled skip reasons separate.
+    for i in reversed(optional):
+        if minimum <= limit:
+            break
+        if sizes[i] > len(_SHORT_POINTER):
+            rows[i] = rows[i][0], [(_SHORT_POINTER, _SHORT_POINTER)], ""
+            minimum -= sizes[i] - len(_SHORT_POINTER)
+            sizes[i] = len(_SHORT_POINTER)
+    for i in reversed(optional):
+        if minimum <= limit or len(rows) == 1:
+            break
+        minimum -= sizes.pop(i) + len("; ")
+        rows.pop(i)
+    if rows and not rows[0][2]:
+        rows[0] = "", rows[0][1], ""
+
+    parts = []
+    used = 0
+    for (label, body, end), size in zip(rows, sizes):
+        size += len(label) + len(end)
+        if used + size <= limit:
+            parts.extend([(label, None), *body, (end, None)])
+            used += size
+
+    # Show informative pointers before expanding any single quote.
+    result = [full if pointer is None else _SHORT_POINTER for full, pointer in parts]
+    spare = max(0, (limit if expand_limit is None else min(expand_limit, limit)) - used)
+    for expand in (False, True):
+        for i, (full, pointer) in enumerate(parts):
+            if pointer is None:
+                continue
+            option = full if expand else pointer
+            cost = len(option) - len(result[i])
+            if cost <= spare:
+                result[i] = option
+                spare -= cost
+    return "".join(result)
+
+
+def summary_preview(text, limit, *, protect=False):
+    """Shorten one report for an event or a subsequent step."""
+    return _fit_reports([("", text, "", ())], limit, protect=protect)
+
+
+def history_preview(text):
+    """Do not echo a memory step, but keep a report following a pasted brief."""
+    offset = 0
+    while offset < len(text):
+        candidate = offset
+        # Ignore punctuation only between copied quotes or at the very
+        # end. In particular, preserve the sign of a following number.
+        while (candidate and candidate < len(text) and text[candidate] != "["
+               and (text[candidate].isspace() or unicodedata.category(text[candidate]).startswith("P"))):
+            candidate += 1
+        if candidate == len(text):
+            return ""
+        match = _MEMORY_QUOTE.match(text, candidate)
+        if (match and match.group(1) is not None and not match.group().startswith(_MEMORY_EXCERPT)
+                and not _ambiguous_tail(text, match)):
+            offset = match.end()
+        elif text.startswith(_PLANNING_OMITTED, candidate):
+            offset = candidate + len(_PLANNING_OMITTED)
+        elif (marker := _PREVIEW_MARKER.match(text, candidate)) and "memory" in marker.group():
+            offset = marker.end()
+        else:
+            break
+        while offset < len(text) and text[offset].isspace():
+            offset += 1
+    if offset:
+        text = text[offset:]
+        if len(text) > 120:
+            return _STEP_POINTER
+    return summary_preview(text, 120)
+
+
 def aggregate_block_result(step_spec, steps_ctx, definition):
     """Aggregate inner step outputs (`status`, `summary`, `data`, `files`, `artifacts`) for a block finalizer."""
     inner_ids = list(step_spec.get("_block_steps") or step_spec.get("needs") or ())
@@ -1253,7 +1454,7 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
                 artifacts.append(art)
 
     prefix = step_spec["id"] + "__"
-    manual_skip_notes = []
+    skips = []
     for sid in inner_ids:
         sinfo = steps_ctx.get(sid) or {}
         if sinfo.get("status") != "skipped":
@@ -1262,17 +1463,55 @@ def aggregate_block_result(step_spec, steps_ctx, definition):
         if not skip_sum:
             continue
         local_id = sid[len(prefix):] if sid.startswith(prefix) else sid
-        manual_skip_notes.append(f"{local_id} ({skip_sum})")
+        label = f"; {local_id} ("
+        if skip_sum.startswith("skipped: "):
+            label += "skipped: "
+            skip_sum = skip_sum[len("skipped: "):]
+        skips.append((label, skip_sum, ")", ()))
 
-    summaries = [
-        str((steps_ctx.get(sid) or {}).get("summary") or "").strip()
-        for sid in terminal_done
-    ]
-    summaries = [s for s in summaries if s]
-    skip_suffix = ("; " + "; ".join(manual_skip_notes))[:240] if manual_skip_notes else ""
-    if summaries:
-        done_text = "; ".join(summaries)
-        summary = (done_text[:max(0, 500 - len(skip_suffix))] + skip_suffix)[:500] if skip_suffix else done_text[:500]
+    reports = []
+    empty_lookups = []
+    nested = {s["id"] for s in (definition.get("steps") or ()) if s.get("type") == "scenario"}
+    # Shortening even a plain skip reason changes how much of an earlier
+    # verdict would be visible if it were sliced by character count.
+    protect = bool(skips)
+    for sid in terminal_done:
+        step = steps_ctx[sid]
+        text = str(step.get("summary") or "").strip()
+        if not text:
+            continue
+        data = step.get("data")
+        # Collection indices survive if only this terminal supplied the
+        # field, even when a different list was merged in parallel.
+        owned = set()
+        if isinstance(data, dict) and data.get("untrusted_memory"):
+            # Even a suppressed notice moves the cut-off for the other reports.
+            protect = True
+            # Filter service notices while step boundaries are still known.
+            # Retain one original notice if the entire block returned no data.
+            if text in _EMPTY_LOOKUPS:
+                empty_lookups.append(text)
+                continue
+            owned = {key for key in data if len(term_buckets[key]) == 1}
+            owned.add("untrusted_memory")
+        # A child can have spent its entire budget on current reports,
+        # leaving no textual memory marker for the next preview.
+        protect = protect or sid in nested
+        reports.append(("; " if reports else "", text, "", owned))
+    if not reports and empty_lookups:
+        reports.append(("", empty_lookups[0], "", ()))
+
+    # Keep the skip labels and a marker for each reason. Measure what is
+    # left after reserving complete reports, then expand the reasons.
+    skip_suffix = ""
+    if skips:
+        floor = min(240, sum(len(label) + len(end) + min(len(text), len(_SHORT_POINTER))
+                             for label, text, end, _ in skips))
+        compact = _fit_reports(reports, 500 - floor, expand_limit=0, protect=True)
+        skip_suffix = _fit_reports(skips, min(240, 500 - len(compact)))
+    summary = _fit_reports(reports, 500 - len(skip_suffix), protect=protect)
+    if summary:
+        summary += skip_suffix
     else:
         label = step_spec.get("title") or step_spec["id"]
         base = f"Completed block {label} ({len(done_ids)}/{len(inner_ids)} steps)"

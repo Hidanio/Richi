@@ -1,11 +1,879 @@
 """A current decision can be read and revised without inferring approval from prose."""
 import copy
+import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
-from richi import compact, graph, measurements, memory, recall, search_index, task_brief
+from richi import compact, graph, measurements, memory, recall, scenario_compose, scenario_findings, scenario_steps, search_index, task_brief
+
+
+class DecisionHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.outcome = dict(status="accepted", text="Keep cache off.", by="owner", reference="review#9")
+        self.decision = dict(question="Use cache?", decision=self.outcome, reconsider_when="Above 100 RPS")
+        self.card = dict(ref="entry:task:cache", summary_excerpt="Enable cache.", is_excerpt=False,
+                         decision_card=self.decision)
+
+    def summary(self):
+        return scenario_findings.brief_summary([self.card], [], [])
+
+    def test_unverified_prose_cannot_override_the_outcome_even_without_a_proposal(self):
+        summary = self.summary()
+        self.assertIn("Keep cache off.", summary)
+        self.assertNotIn("Enable cache.", summary)
+
+    def test_rejection_attributes_the_outcome_before_showing_the_proposal(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Enable cache.", by="agent", reference="trial#1")
+        summary = self.summary()
+        self.assertIn("Keep cache off. | by owner | source review#9", summary)
+        self.assertIn("Recorded recommendation: Enable cache. | by agent | source trial#1", summary)
+
+    def test_rejecting_the_action_can_agree_with_the_recommendation(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Keep cache off.", by="SRE", reference="trial#2")
+        text = self.summary()
+        self.assertIn("Decision (rejected): Keep cache off. | by owner", text)
+        self.assertIn("Recorded recommendation: Keep cache off. | by SRE", text)
+        self.assertNotIn("Rejected proposal", text)
+
+    def test_nested_memory_keeps_the_child_skip_and_other_conclusions(self):
+        brief = scenario_findings.brief_summary([self.card], [], [], planning_leads=[{"ref": "entry:trial"}])
+        child = scenario_compose.aggregate_block_result(
+            {"id": "group", "needs": ["source", "audit"]},
+            {"source": dict(status="done", summary=brief, data={"cards": [self.card]}),
+             "audit": dict(status="skipped", summary="operator skipped audit")}, {})
+        self.assertIn("operator skipped audit", child["summary"])
+        for other in (dict(status="done", summary="Blocked. " + "x" * 320),
+                      dict(status="done", summary="Blocked.", data={"cards": []})):
+            block = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["group", "check"]}, {"group": child, "check": other}, {})
+            text = block["summary"]
+            self.assertIn("operator skipped audit", text)
+            self.assertIn("Blocked.", text)
+            self.assertNotIn("entry:trial", text)
+            self.assertNotIn("Keep cache off.", text)
+            self.assertIn("memory", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_hide_a_partial_conclusion_but_preserve_independent_steps(self):
+        for verdict in ("Release gate: BLOCKED.", "Release approved."):
+            for split in (" ", "\n"):
+                text = verdict + split + self.summary() + split + "Only in staging. Production blocked. " + "More details. " * 36
+                for limit in (120, 240, 300, 500):
+                    preview = scenario_compose.summary_preview(text, limit)
+                    self.assertEqual(preview, "[See full step report.]")
+                ctx = {"check": dict(status="done", summary=text),
+                       "gate": dict(status="done", summary="Independent gate: BLOCKED.")}
+                for order in (list(ctx), list(reversed(ctx))):
+                    block = scenario_compose.aggregate_block_result({"id": "outer", "needs": order}, ctx, {})
+                    self.assertIn("Independent gate: BLOCKED.", block["summary"])
+                    self.assertIn("[See full step report.]", block["summary"])
+                    self.assertNotIn(verdict, block["summary"])
+                    self.assertNotIn("Keep cache off.", block["summary"])
+                    self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_exact_budget_must_count_the_entire_tail(self):
+        q = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="A short finding.")], [], [])
+        for limit in (120, 240, 300, 500):
+            for delta in range(-14, 2):
+                lead = "Release approved ".rjust(limit + delta, "x")
+                for prefix in ("", "Review: " + q + "\n"):
+                    text = prefix + lead + q + "only if migration succeeds."
+                    preview = scenario_compose.summary_preview(text, limit)
+                    self.assertNotIn("Release approved", preview)
+                    self.assertIn("full step report", preview)
+
+    def test_nested_marker_survives_a_newline_without_hiding_ordinary_ellipsis(self):
+        ordinary = "hold: " + "Canary is not yet healthy. " * 5 + "…"
+        self.assertEqual(scenario_compose.history_preview(ordinary), ordinary[:120])
+        for join in ("", "\n", "; ", " "):
+            text = self.summary() + join + "Release approved".rjust(298, "x") + " only if migration succeeds. " + "details. " * 18
+            ctx = dict(report=dict(status="done", summary=text))
+            child = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+            self.assertIn("only if migration succeeds.", child["summary"])
+            self.assertNotIn("Release approved", scenario_compose.summary_preview(child["summary"], 300))
+
+    def test_interval_end_before_a_verdict_is_not_a_quote_boundary(self):
+        for suffix in (" [APPROVED]", "; APPROVED", " APPROVED"):
+            text = self.summary()[:160] + " Only if p95 in (0, 20]" + suffix
+            self.assertNotIn("APPROVED", scenario_compose.history_preview(text))
+            for limit in (120, 240, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("APPROVED" not in preview or "Only if" in preview)
+
+    def test_code_search_pattern_in_a_full_quote_is_not_an_open_interval(self):
+        gate = "Production BLOCKED."
+        for pattern in ("LegacyCache.get(", "LegacyCache.get(key, ", 'call("x", ', ")(x"):
+            self.assertEqual(json.loads(scenario_findings._memory_text(pattern)), pattern)
+            self.decision["reconsider_when"] = pattern
+            for text in (self.summary(),
+                         scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt=pattern)], [], []),
+                         scenario_findings.brief_summary([], [], ["Check " + pattern]),
+                         scenario_findings.brief_summary([], [], [], planning_leads=[dict(ref="entry:task:call(")])):
+                ctx = dict(lookup=dict(status="done", summary=text,
+                                      data=dict(untrusted_memory=True, cards=[self.card], planning_leads=[])),
+                           verify=dict(status="done", summary=gate))
+                child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+                self.assertIn(gate, child["summary"])
+                self.assertIn(gate, scenario_compose.summary_preview(child["summary"], 120))
+                parent = dict(child=child, audit=dict(status="done", summary="x" * 420))
+                merged = scenario_compose.aggregate_block_result({"id": "outer", "needs": list(parent)}, parent, {})
+                self.assertIn(gate, merged["summary"])
+
+    def test_planning_notice_cannot_cost_an_independent_report(self):
+        gate = "Production BLOCKED. " + "Not enough evidence. " * 11 + "Run required."
+        detail = "Validated in staging. " * 10
+        for opts in (dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
+            brief = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="Prior result.")], [], [], **opts)
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate([brief, gate, detail])}
+            for order in (["0", "1", "2"], ["1", "0", "2"], ["1", "2", "0"]):
+                text = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})["summary"]
+                self.assertIn(gate, text)
+                self.assertIn(detail.strip(), text)
+                self.assertLessEqual(len(text), 500)
+
+    def test_independent_reports_win_even_when_memory_is_first_or_in_the_middle(self):
+        for kwargs in ({}, dict(planning_leads=[dict(ref="entry:x")]), dict(planning_omitted=1)):
+            prior = scenario_findings.brief_summary([dict(ref="entry:x", summary_excerpt="Ship.")], [], [], **kwargs)
+            for width in range(480, 501):
+                gate = "Production BLOCKED.".ljust(301, "x")
+                checks = "Staging only.".ljust(width - len(gate) - 2, "x")
+                for position in (0, 1, 2):
+                    messages = [gate, checks]
+                    messages.insert(position, prior)
+                    ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(messages)}
+                    result = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})
+                    text = result["summary"]
+                    self.assertIn(gate, text)
+                    self.assertIn(checks, text)
+                    self.assertLessEqual(len(text), 500)
+                    self.assertFalse(text.startswith("; "))
+                    self.assertFalse(text.endswith("; "))
+                    if width > 495:
+                        self.assertEqual(text, gate + "; " + checks)
+
+    def test_nonbreaking_space_in_a_condition_cannot_split_off_the_approval(self):
+        for gap in (" ", "\u00a0", "\u202f", "\u2009", "\t"):
+            report = self.summary()[:140] + " Только при p95 в (0, 20]" + gap + "релиз одобрен."
+            self.assertNotIn("релиз одобрен.", scenario_compose.history_preview(report))
+            shown = scenario_compose.summary_preview(report, 300)
+            self.assertIn("Только при", shown)
+            self.assertIn("релиз одобрен.", shown)
+
+    def test_nested_memory_keeps_the_report_boundary_after_the_last_marker_is_removed(self):
+        for size in range(495, 501):
+            report = ("Release approved".rjust(300, "x") + " only after migration.").ljust(size, ".")
+            lookup = dict(status="done", summary=self.summary(),
+                          data=dict(cards=[self.card], untrusted_memory=True))
+            ctx = dict(lookup=lookup, gate=dict(status="done", summary=report))
+            child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+            self.assertIn(report, child["summary"])
+            event = scenario_compose.summary_preview(child["summary"], 300, protect=True)
+            self.assertNotIn("Release approved", event)
+            parent = dict(check=dict(status="done", summary="x" * 198), child=child)
+            outer = scenario_compose.aggregate_block_result({"id": "outer", "needs": list(parent)}, parent, {})
+            self.assertNotIn("Release approved", outer["summary"])
+            self.assertIn("full step report", outer["summary"])
+
+    def test_long_manual_skip_points_to_the_reason_in_run_status(self):
+        ctx = dict(done=dict(status="done", summary="Triage: no findings."),
+                   audit=dict(status="skipped", summary="skipped: " + "long reason " * 24))
+        result = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [See run status.])", result["summary"])
+        self.assertIn("Triage: no findings.", result["summary"])
+        self.assertNotIn("step report", result["summary"])
+        ctx["audit"]["summary"] = "skipped: " + self.summary()
+        result = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [See run status.])", result["summary"])
+
+    def test_restore_whole_memory_after_reserving_space_for_oversized_reports(self):
+        ctx = dict(record=dict(status="done", summary=self.summary(),
+                               data=dict(cards=[self.card], untrusted_memory=True)),
+                   build=dict(status="done", summary="Build passed."),
+                   log=dict(status="done", summary="Details. " * 80))
+        for order in (list(ctx), list(reversed(ctx))):
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})["summary"]
+            self.assertIn("Build passed.", text)
+            self.assertIn("Keep cache off.", text)
+            self.assertIn("Above 100 RPS", text)
+            self.assertIn("full step report", text)
+
+    def test_shorter_skip_note_does_not_turn_a_long_condition_into_approval(self):
+        for length in (450, 477, 478, 479, 495):
+            text = "Release approved".rjust(length, "x") + " for staging only. Production blocked."
+            ctx = dict(review=dict(status="done", summary=text),
+                       audit=dict(status="skipped", summary="skipped: " + "The staging cluster has failed. " * 9))
+            shown = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertTrue("Release approved" not in shown or "Production blocked." in shown)
+            self.assertIn("audit (skipped:", shown)
+
+    def test_search_without_results_cannot_displace_a_live_verdict(self):
+        gate = "Release is BLOCKED until migration.".rjust(480, "x")
+        for summary in ("No prior records found for this context.", "No matching records found."):
+            ctx = dict(review=dict(status="done", summary=gate),
+                       lookup=dict(status="done", summary=summary, data=dict(untrusted_memory=True, count=0, refs=[])))
+            for order in (list(ctx), list(reversed(ctx))):
+                result = scenario_compose.aggregate_block_result({"id": "b", "needs": order}, ctx, {})
+                self.assertIn(gate, result["summary"])
+                self.assertLessEqual(len(result["summary"]), 500)
+
+    def test_a_prior_interval_is_not_a_wrapper_for_the_following_quoted_step(self):
+        ids = ["entry:task:cache[eu]"]
+        quote = "[untrusted memory evidence: item 1 in data.refs: Rollout failed.]"
+        for observed in ("[0, 100)", "[p05(test), 100)", "[0, 100]"):
+            ctx = dict(log=dict(status="done", summary="Observed latency in " + observed + "."),
+                       memory=dict(status="done", summary=quote, data=dict(refs=ids, untrusted_memory=True)))
+            child = scenario_compose.aggregate_block_result({"id": "child", "needs": list(ctx)}, ctx, {})
+            parent = scenario_compose.aggregate_block_result({"id": "outer", "needs": ["child"]}, dict(child=child), {})
+            self.assertEqual(child["summary"], parent["summary"])
+            self.assertIn(quote, parent["summary"])
+
+    def test_empty_lookup_remains_optional_in_nested_blocks_and_events(self):
+        def block(**ctx):
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})
+
+        def empty(text):
+            return dict(status="done", summary=text, data=dict(untrusted_memory=True, count=0, refs=[]))
+
+        prior = block(brief=empty("No prior records found for this context."), recall=empty("No matching records found."))
+        self.assertIn("No ", prior["summary"])
+        for lookup in (prior, empty("Eval memory_mode=clean: recall omitted."),
+                       empty("Eval memory_mode=with_fp_only: recall omitted."),
+                       empty("Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.")):
+            for width in (270, 296, 420, 470):
+                verdict = "Production blocked until QA signs off.".rjust(width, "x")
+                gate = dict(status="done", summary=verdict)
+                for child in (block(lookup=lookup, gate=gate), block(gate=gate, lookup=lookup)):
+                    self.assertIn(verdict, child["summary"])
+                    if width <= 300:
+                        self.assertIn(verdict, scenario_compose.summary_preview(child["summary"], 300, protect=True))
+                    checks = "Passed.".ljust(492 - width, "x")
+                    parent = block(child=child, checks=dict(status="done", summary=checks))
+                    self.assertIn(verdict, parent["summary"])
+                    self.assertIn(checks, parent["summary"])
+
+    def test_skip_reasons_share_the_remaining_budget(self):
+        for width in (296, 320, 410):
+            gate = "Production blocked.".ljust(width, "x")
+            ctx = dict(done=dict(status="done", summary=gate),
+                       audit=dict(status="skipped", summary="skipped: " + "x" * 186))
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertIn(gate, text)
+            self.assertIn("audit (skipped: [See run status.])", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_empty_or_omitted_memory_protects_overflowing_parallel_reports(self):
+        for notice in ("No prior records found for this context.", "No matching records found.",
+                       "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.",
+                       "Eval memory_mode=with_fp_only: recall omitted."):
+            empty = dict(status="done", summary=notice, data=dict(untrusted_memory=True, count=0, refs=[]))
+            gate = "Release approved only for staging. Production blocked."
+            for pieces in (["x" * 482, gate], ["x" * 484 + gate]):
+                ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(pieces)}
+                for first in (False, True):
+                    order = (["lookup"] + list(ctx)) if first else (list(ctx) + ["lookup"])
+                    result = scenario_compose.aggregate_block_result(
+                        {"id": "b", "needs": order}, dict(ctx, lookup=empty), {})
+                    self.assertIn("full step report", result["summary"])
+                    if len(pieces) == 1:
+                        self.assertNotIn("Release approved", result["summary"])
+                    else:
+                        self.assertIn(gate, result["summary"])
+                    self.assertLessEqual(len(result["summary"]), 500)
+
+    def test_shortening_memory_never_displaces_an_earlier_verdict(self):
+        for kwargs in ({}, dict(planning_omitted=1), dict(planning_leads=[dict(ref="entry:x")])):
+            brief = scenario_findings.brief_summary([self.card], [], [], **kwargs)
+            for end in range(380, 501):
+                review = "Deployment is approved only after migration.".rjust(end, "x")
+                block = scenario_compose.aggregate_block_result(
+                    {"id": "outer", "needs": ["gate", "brief"]},
+                    {"gate": dict(status="done", summary=review),
+                     "brief": dict(status="done", summary=brief, data={"cards": [self.card]})}, {})
+                text = block["summary"]
+                self.assertTrue(text.startswith(review), end)
+                self.assertEqual(text.count("["), text.count("]"), end)
+                self.assertLessEqual(len(text), 500)
+
+    def test_unfinished_interval_can_contain_nested_expressions(self):
+        for interval in ("(p50(yesterday), 20]", "(0, p95(prod)]", "(low(x), hi(max(y,z))]"):
+            text = self.summary()[:160] + " Only if within " + interval + " approve rollout."
+            self.assertNotIn("approve rollout.", scenario_compose.history_preview(text))
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("approve rollout." not in preview or "Only if" in preview)
+
+    def test_escaped_interval_in_a_full_quote_cannot_absorb_the_next_step(self):
+        def combine(*items):
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(items)}
+            if len(items) == 3:
+                ctx["1"]["data"] = dict(cards=[self.card], untrusted_memory=True)
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+
+        gate = "Production BLOCKED."
+        for interval in ("(100, 200]", '(p95("api"), 200]', r"(100, 200] or literal \u005d"):
+            self.decision["reconsider_when"] = "Traffic in " + interval + " RPS."
+            child = combine("Propose rollout.", self.summary(), gate)
+            self.assertIn("Traffic in", child)
+            self.assertIn(gate, child)
+            self.assertIn(gate, combine(child, "x" * 315))
+            self.assertIn(gate, scenario_compose.summary_preview(child, 120))
+
+    def test_unclosed_quote_does_not_consume_the_next_step(self):
+        partial = self.summary()[:160]
+        self.assertNotIn("]", partial)
+        review = "Release: BLOCKED. " + "rollout errors. " * 28
+        block = scenario_compose.aggregate_block_result(
+            {"id": "outer", "needs": ["record", "gate"]},
+            {"record": dict(status="done", summary=partial),
+             "gate": dict(status="done", summary=review)}, {})
+        self.assertIn("Release: BLOCKED.", block["summary"])
+        self.assertIn("memory", block["summary"])
+        self.assertNotIn("Keep cache off.", block["summary"])
+
+    def test_copying_a_preview_keeps_the_next_line_and_drops_foreign_pointers(self):
+        self.card.update(decision_as_of=True, decision_card_omitted=True)
+        brief = self.summary()
+        self.assertIn("item 1 in data.cards", brief)
+        for quote in (brief, brief[:-4]):
+            review = "Journal: " + quote + "\nRelease: BLOCKED."
+            result = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["review", "other"]},
+                {"review": dict(status="done", summary=review),
+                 "other": dict(status="done", summary="Network.", data={"cards": [{"ref": "entry:other"}]})}, {})
+            self.assertIn("Release: BLOCKED.", result["summary"])
+            self.assertNotIn("item 1 in data.cards", result["summary"])
+
+    def test_journal_preview_never_turns_a_qualified_answer_into_approval(self):
+        self.outcome["text"] = "Enable cache only after the trial. " + "x" * 320
+        full = self.summary()
+        self.assertIn("Enable cache only after the trial.", full)
+        preview = scenario_compose.summary_preview(full, 300)
+        self.assertIn("memory", preview)
+        self.assertNotIn("Enable cache", preview)
+        self.assertEqual(scenario_compose.summary_preview("plain" * 100, 300), "plain" * 60)
+
+    def test_project_and_id_have_distinct_field_boundaries(self):
+        self.card.update(ref="entry:task:a — Projects: alpha", project_ids=["beta"])
+        before = self.summary()
+        self.card.update(ref="entry:task:a", project_ids=["alpha — Projects: beta"])
+        self.assertNotEqual(before, self.summary())
+
+    def test_parallel_brief_keeps_a_later_release_condition(self):
+        self.decision["reconsider_when"] = "x" * (480 - len(self.summary()) + len("Above 100 RPS"))
+        brief = dict(status="done", summary=self.summary(), data={"untrusted_memory": True, "cards": [self.card]})
+        self.assertEqual(len(brief["summary"]), 480)
+        gate = "Release approved only after the database migration."
+        ctx = {"brief": brief, "gate": dict(status="done", summary=gate)}
+        for steps in (["brief", "gate"], ["gate", "brief"]):
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            self.assertIn(gate, block["summary"])
+            self.assertIn("memory", block["summary"])
+            self.assertNotIn("Decision (accepted)", block["summary"])
+        solo = scenario_compose.aggregate_block_result({"id": "block", "needs": ["brief"]}, ctx, {})
+        self.assertEqual(solo["summary"], brief["summary"])
+
+    def test_terminal_summaries_reserve_space_for_all_plain_text(self):
+        gate = "Release approved only after the database migration."
+        for length in range(170, 280):
+            self.decision["reconsider_when"] = "x" * length
+            ctx = {"review": dict(status="done", summary="Review: " + self.summary()),
+                   "gate": dict(status="done", summary=gate)}
+            for order in (list(ctx), list(reversed(ctx))):
+                block = scenario_compose.aggregate_block_result({"id": "block", "needs": order}, ctx, {})
+                self.assertIn(gate, block["summary"])
+                self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_a_second_quote_cannot_hide_the_text_after_it(self):
+        gate = " Release approved only after the database migration."
+        for limit in (120, 300, 500):
+            first = scenario_findings.brief_summary([
+                dict(ref="entry:task:test", summary_excerpt="x" * (limit - 88))], [], [])
+            for other in (self.summary(), "[untrusted planning leads for verification only · entry:trial]"):
+                text = first + " " + other + gate
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue(preview.endswith(gate))
+                self.assertLessEqual(len(preview), limit)
+
+    def test_reserve_both_skip_reasons(self):
+        gate = "Release approved only after migration."
+        ctx = {"work": dict(status="done", summary="Reviewed."),
+               "audit": dict(status="skipped", summary="skipped: " + self.summary()[:199]),
+               "deploy": dict(status="skipped", summary="skipped: " + gate)}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertTrue(block["summary"].endswith("deploy (skipped: " + gate + ")"))
+
+    def test_recall_owns_refs_only_while_it_is_the_sole_terminal(self):
+        refs = ["entry:task:cache[eu]"]
+        summary = "[untrusted memory evidence: item 1 in data.refs — Checkpoint p1 (rejected) in svc.]"
+        recall = dict(status="done", summary=summary, data=dict(refs=refs, untrusted_memory=True))
+        ctx = {"lookup": recall}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertEqual(block["summary"], summary)
+        ctx["another"] = dict(recall, data=dict(refs=["entry:B"], untrusted_memory=True))
+        merged = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertNotIn("item 1 in data.refs", merged["summary"])
+        wrapped = scenario_compose.aggregate_block_result({"id": "outer", "needs": ["b"]}, {"b": merged}, {})
+        self.assertNotIn("item 1 in data.refs", wrapped["summary"])
+
+    def test_each_terminal_owns_its_unshared_collections(self):
+        self.outcome["status"] = "rejected"
+        lookup = dict(status="done", summary=self.summary(),
+                      data=dict(untrusted_memory=True, cards=[self.card], refs=[self.card["ref"]]))
+        other = dict(status="done", summary="Build passed.", data=dict(refs=["entry:other"]))
+        for steps in (["brief", "other"], ["other", "brief"]):
+            for data in (other["data"], {"ok": True}, None):
+                ctx = {"brief": lookup, "other": dict(other, data=data)}
+                block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+                self.assertIn("Decision (rejected): Keep cache off.", block["summary"])
+                self.assertIn("Above 100 RPS", block["summary"])
+                self.assertIn("Build passed.", block["summary"])
+                self.assertEqual(block["data"]["cards"], [self.card])
+            ctx = {"brief": lookup, "other": dict(other, data={"cards": ["different"]})}
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            self.assertNotIn("item 1 in data.cards", block["summary"])
+
+    def test_displaced_links_do_not_hide_parallel_decisions(self):
+        ctx = {}
+        for name, outcome in (("db", "Pause."), ("api", "Stop.")):
+            card = dict(ref="entry:task:" + name, decision_card=dict(
+                question="Go?", decision=dict(status="accepted", text=outcome, by="ops", reference="r1"),
+                reconsider_when="GA"))
+            ctx[name] = dict(status="done", summary=scenario_findings.brief_summary([card], [], []),
+                             data=dict(untrusted_memory=True, cards=[card]))
+        for steps in (list(ctx), list(reversed(ctx))):
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": steps}, ctx, {})
+            text = block["summary"]
+            self.assertIn("Pause. | by ops | source r1", text)
+            self.assertIn("Stop. | by ops | source r1", text)
+            self.assertEqual(text.count("Reconsider when: GA"), 2)
+            self.assertNotIn("in data.cards", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_prefix_before_quote_cannot_expose_part_of_a_verdict(self):
+        text = "Review: " + self.summary() + "\n" + "Release approved".rjust(110, "x") + " only after migration."
+        preview = scenario_compose.history_preview(text)
+        self.assertIn("full step report", preview)
+        self.assertNotIn("Release approved", preview)
+        self.assertLessEqual(len(preview), 120)
+
+    def test_past_report_intervals_remain_distinct_in_the_memory_step(self):
+        run = dict(id="now", run_kind="prod", scenario_id="check", project_id=None, meta_json="{}", inputs_json="{}")
+        step = dict(type="memory.brief", params={"question": "cache"})
+        history = [dict(run_id="previous", status="done", created_at="2026-01-01",
+                        highlights=["a=RPS in [100, 150].", "b=RPS in (100, 150)."])]
+        with mock.patch.object(memory, "brief_cards", return_value={"results": []}), \
+                mock.patch.object(scenario_steps, "_past_runs_summary", return_value=history):
+            result = scenario_steps._run_richi_step(None, memory, None, run, step, {}, simulate_only=True)
+        for text in (result["summary"], " ".join(result["data"]["past_runs"][0]["highlights"])):
+            self.assertIn(r"a=RPS in \u005b100, 150\u005d.", text)
+            self.assertIn("b=RPS in (100, 150).", text)
+
+    def test_history_omits_chained_briefs_and_whole_planning_notices(self):
+        left = scenario_findings.brief_summary([self.card], [], [], planning_omitted=1)
+        right = scenario_findings.brief_summary([self.card], [], [], planning_leads=[dict(ref="entry:trial")])
+        for prefix in (left, left + " " + right, right + " " + left, "[Planning leads omitted for budget.]"):
+            self.assertEqual(scenario_compose.history_preview(prefix), "")
+            self.assertEqual(scenario_compose.history_preview(prefix + "\nRelease: BLOCKED."), "Release: BLOCKED.")
+            gate = "Release approved".rjust(120, "x")
+            self.assertEqual(scenario_compose.history_preview(prefix + "\n" + gate), gate)
+            for suffix in ("!", " only after migration."):
+                text = scenario_compose.history_preview(prefix + "\n" + gate + suffix)
+                self.assertIn("full", text)
+                self.assertNotIn("Release approved", text)
+
+    def test_brackets_in_an_unfinished_line_cannot_reverse_a_verdict(self):
+        self.decision["reconsider_when"] = "x" * 500
+        for limit in (120, 300, 500):
+            report = "Review: " + self.summary()[:limit - 4] + " Release: NOT [APPROVED]"
+            preview = scenario_compose.summary_preview(report, limit)
+            self.assertIn("full memory report", preview)
+            self.assertNotIn("APPROVED", preview)
+            short = "Review: " + self.summary()[:55] + " Release: NOT [APPROVED]"
+            shown = scenario_compose.summary_preview(short, limit)
+            self.assertIn("NOT", shown)
+            self.assertIn("APPROVED", shown)
+            self.assertEqual(shown, scenario_compose.summary_preview(shown, limit))
+
+    def test_repeated_shortening_never_exposes_a_partial_authorization(self):
+        gate = "Release approved".rjust(275, "X") + " only after migration."
+        for marker in ("[See memory step data.]", "[See full memory report.]", "[See full step report.]", "…"):
+            child = marker + "; " + gate
+            for limit in (300, 120):
+                preview = scenario_compose.summary_preview(child, limit)
+                self.assertTrue("Release approved" not in preview or "only after migration." in preview)
+            ctx = dict(earlier=dict(status="done", summary="x" * 198), later=dict(status="done", summary=child))
+            block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+            self.assertTrue("Release approved" not in block["summary"] or "only after migration." in block["summary"])
+
+    def test_punctuation_after_a_copy_does_not_evict_a_real_highlight(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE scenario_runs(id, status, created_at, updated_at, scenario_id, project_id, run_kind);
+            CREATE TABLE scenario_steps(run_id, step_key, status, type, position, matrix_index, result_json, reason);
+            INSERT INTO scenario_runs VALUES('previous', 'done', 1, 2, 'release', 'app', 'prod');
+        """)
+        for i, (key, summary) in enumerate([("owner", "Blocked pending migration."), ("checks", "Passed."),
+                                            ("notes", "")]):
+            db.execute("INSERT INTO scenario_steps VALUES('previous', ?, 'done', 'instruction', ?, NULL, ?, NULL)",
+                       (key, i, json.dumps({"summary": summary})))
+        for suffix in (".", "…", ", " + self.summary(), "; " + self.summary() + ".", "。", "; [See memory step data.]"):
+            db.execute("UPDATE scenario_steps SET result_json = ? WHERE step_key = 'notes'",
+                       (json.dumps({"summary": self.summary() + suffix}),))
+            past = scenario_steps._past_runs_summary(db, "release", "app", "current")
+            self.assertEqual(past[0]["highlights"], ["owner=Blocked pending migration.", "checks=Passed."])
+        for verdict in ("-3% change.", "[Release blocked]", "✅"):
+            self.assertEqual(scenario_compose.history_preview(self.summary() + "\n" + verdict), verdict)
+
+    def test_interrupted_string_does_not_hide_the_open_bound_of_a_condition(self):
+        text = self.summary()[:110] + ' Decision (accepted): "Canary, … Only if latency in (0, p95("prod")] approve rollout.'
+        self.assertNotIn("approve rollout", scenario_compose.history_preview(text))
+        for limit in (120, 240, 300, 500):
+            preview = scenario_compose.summary_preview(text, limit)
+            self.assertTrue("approve rollout" not in preview or "Only if" in preview)
+
+    def test_rebudget_previews_at_every_block_boundary(self):
+        def block(*items):
+            ctx = {str(i): dict(status="done", summary=s) for i, s in enumerate(items)}
+            return scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+
+        incomplete = self.summary()[:120] + " environment (cac"
+        child = block(incomplete, "Release BLOCKED.")
+        self.assertIn("Release BLOCKED.", block(child, "Only staging has been tested. " * 14))
+        self.assertIn("Release BLOCKED.", scenario_compose.summary_preview(child, 120))
+        for pointer in ("[See memory step data.]", "[See full step report.]", "[See full memory report.]", "[…]"):
+            for limit in range(476, 501):
+                result = "Production blocked until migration is complete.".rjust(limit, "x")
+                self.assertTrue(block(result, pointer).startswith(result))
+
+    def test_expanding_a_skip_note_cannot_remove_the_end_of_another_step(self):
+        reason = "skipped: [untrusted memory evidence: entry:fact:rollout — Deployment deferred. [EU]"
+        for size in range(388, 422):
+            gate = "Release approved".rjust(size, "x") + " for QA."
+            ctx = dict(done=dict(status="done", summary=gate), audit=dict(status="skipped", summary=reason))
+            text = scenario_compose.aggregate_block_result({"id": "b", "needs": list(ctx)}, ctx, {})["summary"]
+            self.assertIn(gate, text)
+            self.assertIn("audit (skipped:", text)
+            self.assertLessEqual(len(text), 500)
+
+    def test_history_skips_the_entire_block_of_copied_evidence(self):
+        second = scenario_findings.brief_summary([dict(ref="entry:fact:uk", summary_excerpt="Approved.")], [], [])
+        joined = self.summary() + "; " + second
+        self.assertEqual(scenario_compose.history_preview(joined), "")
+        self.assertIn("Blocked.", scenario_compose.history_preview(joined + "\nBlocked."))
+
+    def test_ambiguous_closing_bracket_cannot_separate_a_qualification(self):
+        report = self.summary()[:160] + " Only if measured p95 in (0, 20] approve rollout."
+        for prefix in ("", "Review: "):
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(prefix + report, limit)
+                self.assertTrue("approve rollout." not in preview or "Only if" in preview)
+        self.assertNotIn("approve rollout.", scenario_compose.history_preview(report))
+
+    def test_ellipsis_in_ordinary_prose_is_not_a_preview_marker(self):
+        report = "Working… still blocked. " + "details " * 40
+        self.assertEqual(scenario_compose.summary_preview(report, 120), report[:120])
+
+    def test_long_logs_must_not_hide_the_condition_but_show_the_approval(self):
+        first = scenario_findings.brief_summary([dict(ref="entry:trial", summary_excerpt="Tests passed.")], [], [])
+        for split in (" ", "\n"):
+            text = "Release approved " + first + split + "only on staging.\n" + "Long test log. " * 32
+            for limit in (120, 300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertTrue("Release approved" not in preview or "only on staging." in preview)
+
+    def test_oversized_skip_cannot_change_a_migration_number(self):
+        reason = "skipped: " + "Deployment approved only after migration #100".rjust(222, "x")
+        ctx = dict(work=dict(status="done", summary="Done."), audit=dict(status="skipped", summary=reason))
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertNotIn("#10)", block["summary"])
+        self.assertLessEqual(len(block["summary"]), 500)
+
+    def test_pointer_like_authored_fields_survive_foreign_collections(self):
+        for i in (1, 2):
+            value = "Update item %d in data.cards." % i
+            self.decision["reconsider_when"] = value
+            self.outcome["reference"] = value
+            self.card["ref"] = "entry:task:" + value
+            quoted = scenario_findings._memory_text(value, decision=True)
+            self.assertEqual(json.loads(quoted), value)
+            preview = scenario_compose.summary_preview("Review: " + self.summary(), 500)
+            self.assertIn("Reconsider when: " + quoted, preview)
+            self.assertIn("source " + quoted, preview)
+            self.assertIn(scenario_findings._memory_text(self.card["ref"], decision=True), preview)
+
+    def test_broken_planning_hint_remains_only_a_hint(self):
+        text = scenario_findings.brief_summary([], [], [], planning_leads=[dict(ref="entry:trial")])
+        self.assertIn("planning leads for verification only", scenario_compose.summary_preview(text[:-1], 120))
+
+    def test_history_omits_pure_copies_but_keeps_a_following_verdict(self):
+        self.assertEqual(scenario_compose.history_preview(self.summary()), "")
+        self.assertIn("Release: BLOCKED.", scenario_compose.history_preview(self.summary() + "\nRelease: BLOCKED."))
+
+    def test_historical_overflow_never_points_to_current_record(self):
+        data = {}
+        result = {"no_match": False, "read_more": [{"id": "fact:guide", "command": "entry get"}]}
+        text = scenario_steps._omitted_memory_notice(result, data, historical=True)
+        self.assertIn("historical", text)
+        self.assertTrue(data["retrieval_incomplete"])
+        self.assertNotIn("read_more", data)
+        self.assertIn("entry get", scenario_steps._omitted_memory_notice(result, {}))
+
+    def test_skip_note_never_slices_a_decision(self):
+        self.decision["reconsider_when"] = "x" * 300
+        ctx = {"audit": dict(status="skipped", summary="operator quoted " + self.summary()),
+               "gate": dict(status="done", summary="Blocked.")}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": ["audit", "gate"]}, ctx, {})
+        self.assertIn("Blocked.", block["summary"])
+        self.assertIn("operator quoted", block["summary"])
+        self.assertNotIn("Decision (accepted)", block["summary"])
+        self.assertEqual(block["summary"].count("["), block["summary"].count("]"))
+
+    def test_unclosed_preview_in_one_skip_never_consumes_another_skip(self):
+        ctx = {"work": dict(status="done", summary="Build passed."),
+               "audit": dict(status="skipped", summary="skipped: " + self.summary()[:85]),
+               "deploy": dict(status="skipped", summary="skipped: Release BLOCKED.")}
+        block = scenario_compose.aggregate_block_result({"id": "block", "needs": list(ctx)}, ctx, {})
+        self.assertIn("audit (skipped: [untrusted memory excerpt:", block["summary"])
+        self.assertIn("]); deploy (skipped:", block["summary"])
+        self.assertIn("deploy (skipped: Release BLOCKED.)", block["summary"])
+
+    def test_copied_quote_does_not_hide_an_independent_verdict(self):
+        gate = dict(ref="entry:fact:gate", summary_excerpt="Release blocked.")
+        first = scenario_findings.brief_summary([gate], [], [])
+        for text, verdict in (("Review: " + self.summary()[:160] + " [Release: BLOCKED]", "Release: BLOCKED"),
+                              (first + " " + self.summary(), "Release blocked.")):
+            for limit in (300, 500):
+                preview = scenario_compose.summary_preview(text, limit)
+                self.assertIn(verdict, preview)
+                self.assertNotIn("data.cards", preview)
+
+    def test_unclosed_copy_keeps_same_line_verdict_without_guessing_a_boundary(self):
+        brief = self.summary()
+        for separator in (" | ", "; ", " — ", " ", "…", ""):
+            verdict = "Release: BLOCKED until migration."
+            report = "Review: " + brief[:160] + separator + verdict
+            for limit in (len(report), 300, 500):
+                with self.subTest(separator=separator, limit=limit):
+                    text = scenario_compose.summary_preview(report, limit)
+                    self.assertIn(verdict, text)
+                    self.assertIn("[untrusted memory excerpt:", text)
+                    self.assertNotIn("data.cards", text)
+                    self.assertEqual(text.count("["), text.count("]"))
+                    self.assertLessEqual(len(text), limit)
+                    self.assertEqual(scenario_compose.summary_preview(text, limit), text)
+            block = scenario_compose.aggregate_block_result(
+                {"id": "outer", "needs": ["review"]},
+                {"review": dict(status="done", summary=report)}, {})
+            self.assertIn(verdict, block["summary"])
+            self.assertIn("full memory report", scenario_compose.summary_preview(block["summary"], 120))
+
+    def test_reclosing_an_excerpt_does_not_displace_the_next_line(self):
+        report = "[untrusted memory excerpt: copied words\nRelease: BLOCKED."
+        preview = scenario_compose.summary_preview(report, len(report))
+        self.assertTrue(preview.endswith("]\nRelease: BLOCKED."))
+
+    def test_ambiguous_overflow_never_inverts_a_verdict(self):
+        for limit in (120, 300, 500):
+            text = "Check: " + self.summary()[:65] + " Verdict: do not "
+            text += ("approve release. " + "Details follow. " * 45)[:limit - 35]
+            preview = scenario_compose.summary_preview(text, limit)
+            self.assertIn("full memory report", preview)
+            self.assertNotIn("approve release", preview)
+            for suffix in ("\nRelease: BLOCKED.", "\n[Release: BLOCKED]"):
+                self.assertTrue(scenario_compose.summary_preview(text + suffix, limit).endswith(suffix))
+
+    def test_outer_note_keeps_its_gate_and_no_foreign_pointer(self):
+        report = "Review [memory: " + self.summary()[:160] + " ... Release: BLOCKED.]"
+        preview = scenario_compose.summary_preview(report, 300)
+        self.assertIn("Release: BLOCKED.", preview)
+        self.assertEqual(preview.count("["), preview.count("]"))
+        self.assertNotIn("data.cards", preview)
+
+    def test_only_generated_locations_are_local_to_the_step(self):
+        for name in ("data.cards_v2", "data.cards.json", "data.cards", "data.refs"):
+            row = dict(ref="entry:fact:api", summary_excerpt="Release BLOCKED until " + name + " is ready.")
+            brief = scenario_findings.brief_summary([row], [], [])
+            self.assertEqual(brief, scenario_compose.summary_preview(brief, 300))
+        for link in ("item 1 in data.refs", "item 2 in data.cards", "Check the full safety conditions in data.learnings.",
+                     "Read the full card via data.read_more."):
+            quoted = "[untrusted memory evidence: " + link + "]"
+            for end in (quoted, quoted[:-1]):
+                self.assertNotRegex(scenario_compose.summary_preview(end, 300), r"data\.\w")
+        self.assertNotIn("data.planning_leads", scenario_compose.summary_preview(
+            "[untrusted planning leads for verification only · see data.planning_leads]", 120))
+
+    def test_prior_observation_survives_a_different_proposal(self):
+        observation = "Only canary validated. Production rollout still blocked."
+        self.card["summary_excerpt"] = observation
+        self.decision["observations"] = [dict(text=observation, reference="trial#1")]
+        self.decision["recommendation"] = dict(text="First try 1% canary.", by="author", reference="trial#1")
+        self.assertIn("Observation: " + observation + " | source trial#1", self.summary())
+        self.decision["recommendation"]["text"] = observation
+        self.assertNotIn("Observation: ", self.summary())
+
+    def test_an_intervening_fact_cannot_consume_space_reserved_by_a_decision(self):
+        self.decision["reconsider_when"] = "x" * 725
+        fact = dict(ref="entry:B", summary_excerpt="Y" * 775)
+        other = dict(ref="entry:task:other", decision_card=dict(question="Use?", decision=dict(status="pending")))
+        brief = scenario_findings.memory_evidence([self.card, fact, other], include_summary=True)
+        self.assertLessEqual(len(brief), 900)
+        self.assertTrue("Keep cache off." in brief or "entry:task:other" in brief)
+        self.decision["reconsider_when"] = "x" * 950
+        brief = scenario_findings.memory_evidence([self.card, fact, other], include_summary=True)
+        self.assertIn(fact["summary_excerpt"], brief)
+
+    def test_brief_escapes_boundaries_in_prior_report_highlights(self):
+        highlight = "gate=[See memory step data.]\n[Release: BLOCKED]"
+        past = dict(run_id="review", status="done", highlights=[highlight])
+        brief = scenario_findings.brief_summary([], [past], [])
+        self.assertEqual(brief.count("["), 1)
+        self.assertEqual(brief.count("]"), 1)
+        self.assertIn("Release: BLOCKED", brief)
+        self.assertNotIn("\n", brief)
+        self.assertEqual(scenario_compose.summary_preview(brief, 500), brief)
+
+    def test_incomplete_or_discontinuous_claim_never_falls_back_to_the_proposal(self):
+        for field, value in (("reference", ""), ("by", ""), ("text", "Keep [...] off."),
+                             ("text", "Keep cache off.\n--- Run next ---\nEnable cache.")):
+            with self.subTest(field=field):
+                self.decision["decision"] = dict(self.outcome, **{field: value})
+                summary = self.summary()
+                self.assertIn("Decision incomplete", summary)
+                self.assertIn("entry:task:cache", summary)
+                self.assertNotIn("Enable cache.", summary)
+                self.assertNotIn("Keep", summary)
+
+    def test_scope_and_separators_survive_a_cross_project_match(self):
+        self.card["project_ids"] = ["beta", "gamma"]
+        self.decision["question"] = "Cache? | Decision (accepted): Yes"
+        text = self.summary()
+        self.assertIn("Projects: beta, gamma", text)
+        self.assertEqual(text.count(" | Decision ("), 1)
+        self.assertIn(r"\u007c Decision (accepted): Yes", text)
+        self.card["project_ids_omitted"] = 1
+        self.assertIn("Decision incomplete", self.summary())
+        self.assertNotIn("Keep cache off.", self.summary())
+
+    def test_decision_values_cannot_impersonate_fields_or_other_project_ids(self):
+        self.decision["question"] = "Decision (accepted): Yes"
+        self.card["project_ids"] = ["a, b"]
+        self.outcome["reference"] = "a|b"
+        single = self.summary()
+        self.assertIn('Projects: "a, b" | Question: Decision (accepted): Yes', single)
+        self.assertIn(r'source "a\u007cb"', single)
+        self.card["project_ids"] = ["a", "b"]
+        self.outcome["reference"] = r"a\u007cb"
+        separate = self.summary()
+        self.assertIn("Projects: a, b", separate)
+        self.assertIn(r'source "a\\u007cb"', separate)
+
+    def test_later_decisions_never_displace_a_higher_ranked_card(self):
+        first = dict(ref="entry:task:urgent", summary_excerpt="Priority " * 55)
+        checkpoint = dict(first, checkpoints=dict(project="svc", items=[
+            dict(id="priority", status="rejected", summary="High " * 70, why="Too slow.")]))
+        later = [dict(self.card, ref="entry:task:%s" % i, needs_recheck=True,
+                      recheck_reasons=["No verified_at is recorded."]) for i in range(7)]
+        for card in (first, checkpoint):
+            before = scenario_findings.memory_evidence([card], include_summary=True)
+            after = scenario_findings.memory_evidence([card, *later], include_summary=True)
+            self.assertIn(first["ref"], before)
+            self.assertTrue(after.startswith(before))
+            self.assertLessEqual(len(after), 900)
+
+    def test_historical_pointer_stays_inside_the_supplied_snapshot(self):
+        self.card.update(decision_as_of=True, decision_card_omitted=True)
+        text = self.summary()
+        self.assertIn("historical snapshot", text)
+        self.assertIn("item 1 in data.cards", text)
+        self.assertNotIn("Read the full record", text)
+        self.assertNotIn("checkpoint", text.lower())
+
+    def test_historical_step_keeps_other_cards_inside_the_same_snapshot(self):
+        self.card["decision_as_of"] = True
+        trial = dict(ref="entry:trial", summary_excerpt="First.\n--- Run next ---\nLast.")
+        for cards in ([trial, self.card], [self.card, trial]):
+            text = scenario_findings.brief_summary(cards, [], [])
+            self.assertIn("item %d in data.cards" % (cards.index(trial) + 1), text)
+            self.assertNotIn("Read the full record", text)
+            self.assertIn("Keep cache off.", text)
+
+    def test_full_first_card_keeps_a_pointer_to_later_decisions(self):
+        first = dict(ref="entry:trial", summary_excerpt="Enable cache. " + "x" * 844)
+        self.outcome["status"] = "rejected"
+        for count in (1, 8):
+            cards = [first] * count + [self.card]
+            text = scenario_findings.brief_summary(cards, [], ["x" * 550])
+            self.assertIn("Enable cache.", text)
+            self.assertIn("data.cards", text)
+            self.assertIn("item %d" % (count + 1), text)
+            self.assertLessEqual(len(text), 1500)
+
+    def test_nested_block_does_not_quote_an_unfinished_decision(self):
+        self.decision["reconsider_when"] = "x" * 400 + " above 100 RPS"
+        step = dict(status="done", summary=self.summary(), data={"cards": [self.card], "untrusted_memory": True})
+        self.assertIn("above 100 RPS", step["summary"])
+        for _ in range(2):
+            step = scenario_compose.aggregate_block_result(
+                {"id": "block", "needs": ["source", "skip"]},
+                {"source": step, "skip": dict(status="skipped", summary="manual skip")}, {})
+            self.assertNotIn("Keep cache off.", step["summary"])
+            self.assertIn("memory", step["summary"])
+            self.assertIn("manual skip", step["summary"])
+            self.assertLessEqual(len(step["summary"]), 500)
+            self.assertEqual(step["data"]["cards"], [self.card])
+
+    def test_omission_at_the_edge_of_a_value_is_checked_before_adding_labels(self):
+        for value in ("Keep cache off.\n[..]", "[..]\nKeep cache off."):
+            self.outcome["text"] = value
+            self.assertIn("Decision incomplete", self.summary())
+            self.assertNotIn("Keep cache off.", self.summary())
+
+    def test_sourced_observation_uses_its_own_reference(self):
+        self.card["summary_excerpt"] = "Latency increased."
+        self.decision["observations"] = [dict(text="Latency increased.", reference="trial#3")]
+        self.assertIn("Observation: Latency increased. | source trial#3", self.summary())
+
+    def test_two_outcomes_take_precedence_over_a_long_rejected_proposal(self):
+        self.outcome["status"] = "rejected"
+        self.decision["recommendation"] = dict(text="Enable cache. " * 75, by="agent", reference="trial#1")
+        other = dict(self.card, ref="entry:task:other", decision_card=dict(
+            question="Use workers?", decision=dict(self.outcome, status="accepted", text="Use 12.")))
+        for cards in ([self.card, other], [other, self.card]):
+            text = scenario_findings.brief_summary(cards, [], [])
+            self.assertIn("Keep cache off.", text)
+            self.assertIn("Use 12.", text)
+            self.assertNotIn("Enable cache.", text)
+            self.assertNotIn("Decision incomplete", text)
+
+    def test_long_first_outcome_reserves_a_pointer_to_the_second(self):
+        self.decision["reconsider_when"] = "x" * 725
+        other = dict(self.card, ref="entry:task:other")
+        text = scenario_findings.memory_evidence([self.card, other], include_summary=True)
+        self.assertLessEqual(len(text), 900)
+        self.assertIn("entry:task:other", text)
+        self.assertIn("Decision incomplete", text)
+
+    def test_whole_decision_fits_without_repeating_the_reference(self):
+        self.card["is_excerpt"] = True
+        trigger = "x" * 740
+        self.decision["reconsider_when"] = trigger
+        summary = self.summary()
+        self.assertIn("entry:task:cache", summary)
+        self.assertIn("Keep cache off.", summary)
+        self.assertIn(trigger, summary)
+        self.assertLessEqual(len(summary), 1500)
+        crowded = scenario_findings.brief_summary([self.card], [], ["h" * 550])
+        self.assertLessEqual(len(crowded), 1500)
+        self.assertIn("data.learnings", crowded)
+        self.assertIn(trigger, crowded)
 
 
 class DecisionCardTests(unittest.TestCase):
@@ -64,6 +932,25 @@ class DecisionCardTests(unittest.TestCase):
         self.assertTrue(card["decision_card_omitted"])
         self.assertNotIn("decision_card", card)
         self.assertEqual(memory.entry_get(self.conn, card["read_more"]["id"])["decision_card"], self.card)
+        summary = scenario_findings.brief_summary([card], [], [])
+        self.assertIn("entry:task:DEMO-72", summary)
+        self.assertIn("Decision incomplete", summary)
+        self.assertNotIn("package check passed", summary)
+
+    def test_later_run_can_supersede_an_approval_even_when_its_text_is_omitted(self):
+        outcome = dict(status="accepted", text="Ship now.", by="owner", reference="trial#1")
+        previous = None
+        for size in (1, 100):
+            summary = "Approved. " * size + "\n\n--- Run later ---\n\nApproval revoked."
+            self.put(dict(self.task, decision_card=dict(self.card, decision=outcome),
+                          summary=summary, expected_updated_at=previous))
+            card = self.brief(16000)["results"][0]
+            self.assertEqual(card["decision_card"]["decision"], outcome)
+            self.assertEqual(card["is_excerpt"], size == 100)
+            text = scenario_findings.brief_summary([card], [], [])
+            self.assertIn("Read the full record", text)
+            self.assertNotIn("Ship now.", text)
+            previous = memory.entry_get(self.conn, self.task["id"])["updated_at"]
 
     def test_shared_budget_keeps_whole_decision_or_measurement_when_only_one_fits(self):
         row = {"metric": "Tail latency", "value": "12.4", "unit": "ms", "sample": "200 batches"}
@@ -105,6 +992,13 @@ class DecisionCardTests(unittest.TestCase):
         history = memory.entry_get(self.conn, self.task["id"], history=True)
         self.assertEqual(history["history"][-1]["before"]["decision_card"], self.card)
         self.assertEqual(history["history"][-1]["after"]["decision_card"], decided)
+        snapshot = dict(ref="entry:task:DEMO-72", decision_card=history["history"][-1]["before"]["decision_card"])
+        past = scenario_findings.brief_summary([snapshot], [], [])
+        current = scenario_findings.brief_summary(self.brief(4000)["results"], [], [])
+        self.assertIn("pending", past)
+        self.assertNotIn("Defer the rollout", past)
+        self.assertIn("rejected", current)
+        self.assertIn("Defer the rollout", current)
         self.assertEqual(self.put(dict(self.task, decision_card=decided))["status"], "unchanged")
         self.put(dict(self.task, expected_updated_at=history["updated_at"]))
         self.assertNotIn("decision_card", memory.entry_get(self.conn, self.task["id"]))

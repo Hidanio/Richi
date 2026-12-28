@@ -804,7 +804,7 @@ def research_observations(result):
 def _memory_warning(card):
     if card.get("needs_recheck"):
         reasons = " ".join(compact.short_recheck_reason(r) for r in card.get("recheck_reasons", []))
-        return "Recheck before use. " + (_sanitize_untrusted(reasons) + " " if reasons else "")
+        return "Recheck before use. " + (_memory_text(_sanitize_untrusted(reasons)) + " " if reasons else "")
     if card.get("freshness", {}).get("class") == "historical":
         return "Historical result. "
     return ""
@@ -822,26 +822,92 @@ def _fit_lines(options, limit):
     return "; ".join(lines)
 
 
-def _memory_text(text):
+def _memory_text(text, *, decision=False):
     """Keep code and intervals reversible without exposing the evidence delimiters."""
     if not text:
         return ""
-    if text.isprintable() and "[" not in text and "]" not in text:
+    delimiters = '[]|,;"\\' if decision else '[]'
+    location = scenario_format.MEMORY_LOCATION.search(text)
+    if (not location and text.isprintable() and not scenario_format.open_parenthesis(text)
+            and not any(ch in text for ch in delimiters) and (not decision or text == text.strip())):
         return text
     quoted = json.dumps(text, ensure_ascii=False)
     if not quoted.isprintable():
         # Escape invisible formatting characters without hiding the surrounding language.
         quoted = "".join(ch if ch.isprintable() else json.dumps(ch)[1:-1] for ch in quoted)
+    if location:
+        quoted = quoted.replace("data.", r"data\u002e")
+    if decision:
+        quoted = quoted.replace("|", r"\u007c")
+    quoted = scenario_format.escape_open_range(quoted)
     return quoted.replace("[", r"\u005b").replace("]", r"\u005d")
 
 
-def _memory_lines(card, position, include_summary):
+def _decision_text(fields):
+    """Check each original value before adding labels or joining fields."""
+    parts = []
+    for label, value in fields:
+        values = value if isinstance(value, list) else [value]
+        if any(not v or compact.has_omission(v) or compact.has_run_history(v) for v in values):
+            return ""
+        parts.append(label + ", ".join(_memory_text(v, decision=True) for v in values))
+    return " | ".join(parts)
+
+
+def _has_decision(card):
+    return card.get("decision_card") is not None or card.get("decision_card_omitted")
+
+
+def _decision_claim(card):
+    """Keep scope, outcome, attribution and review condition together."""
+    context = card.get("decision_card")
+    if (not context or card.get("decision_card_omitted") or card.get("project_ids_omitted")
+            or card.get("has_run_history") or compact.has_run_history(card.get("summary_excerpt") or "")):
+        return ""
+    decision = context.get("decision") or {}
+    status = decision.get("status")
+    fields = []
+    if card.get("project_ids"):
+        fields.append(("Projects: ", card["project_ids"]))
+    fields.append(("Question: ", context.get("question")))
+    if status == "pending":
+        fields.append(("", "Decision pending"))
+    elif status in ("accepted", "rejected"):
+        fields.extend((("Decision (%s): " % status, decision.get("text")),
+                       ("by ", decision.get("by")), ("source ", decision.get("reference"))))
+    else:
+        return ""
+    if context.get("reconsider_when"):
+        fields.append(("Reconsider when: ", context["reconsider_when"]))
+    return _decision_text(fields)
+
+
+def _decision_detail(card):
+    """Only forward a secondary statement with its own attribution."""
+    context = card["decision_card"]
+    proposal = context.get("recommendation")
+    status = context["decision"]["status"]
+    if status == "rejected" and proposal:
+        return _decision_text((("Recorded recommendation: ", proposal.get("text")),
+                               ("by ", proposal.get("by")), ("source ", proposal.get("reference"))))
+    text = card.get("summary_excerpt")
+    if (status == "accepted" and text and text != (proposal or {}).get("text")
+            and not card.get("is_excerpt")):
+        for observation in context.get("observations", ()):
+            if observation.get("text") == text:
+                return _decision_text((("Observation: ", text), ("source ", observation.get("reference"))))
+    return ""
+
+
+def _memory_lines(card, position, include_summary, historical):
     """Keep a claim with its freshness warning, or direct the reader to the full record."""
     warning = _memory_warning(card)
     ref = card["ref"]
     # Sanitizing an ID could direct a reader to a different record.
     if _sanitize_untrusted(ref) != ref:
         ref = "item %d in data.%s" % (position, "cards" if include_summary else "refs")
+    else:
+        ref = _memory_text(ref, decision=include_summary and _has_decision(card))
     title = "" if card.get("title_truncated") else _memory_text(card.get("title"))
     heading = warning + ref
     preview = card.get("checkpoints")
@@ -854,6 +920,10 @@ def _memory_lines(card, position, include_summary):
         # A task may have matched only through its journal. Forward that
         # evidence with its scope instead of unrelated task prose.
         scope = _memory_text(preview["project"])
+        # A separate decision may describe an older state. Keep its full
+        # attribution in the structured card, outside the journal snapshot.
+        if include_summary and _has_decision(card):
+            heading += " — verify the separate decision in the full record"
         pointer = heading + " — check task checkpoints in project " + scope + " before use."
         for point in preview["items"][:1]:
             flags = [point["status"]]
@@ -872,6 +942,17 @@ def _memory_lines(card, position, include_summary):
             yield marker + " in " + scope + ". Read the complete checkpoint before use."
         yield pointer
         return
+    if _has_decision(card):
+        claim = _decision_claim(card)
+        if claim:
+            yield heading + " | " + claim
+        pointer = "item %d in data.cards" % position
+        if historical:
+            yield warning + "Decision incomplete. See " + pointer + " in the historical snapshot."
+        else:
+            for target in (ref, pointer):
+                yield warning + "Decision incomplete. Read the full record for " + target + " before use."
+        return
     text = card.get("summary_excerpt") or ""
     # Sentence selection can leave gaps in a legacy record. A self-contained
     # authored lead, on the other hand, is safe to pass on as a whole.
@@ -883,30 +964,81 @@ def _memory_lines(card, position, include_summary):
             if title:
                 yield heading + ": " + title + claim
             yield heading + claim
-    yield warning + "Read the full record for " + ref + " before use."
+    if historical:
+        yield warning + "See item %d in data.cards in the historical snapshot." % position
+    else:
+        yield warning + "Read the full record for " + ref + " before use."
 
 
-def memory_evidence(cards, *, include_summary):
-    options = (_memory_lines(card, position, include_summary) for position, card in enumerate(cards[:8], 1))
-    return _fit_lines(options, 900 if include_summary else 1460)
+def memory_evidence(cards, *, include_summary, historical=False):
+    selected = cards[:8]
+    historical = historical or any(card.get("decision_as_of") for card in cards)
+    options = [list(_memory_lines(card, i, include_summary, historical)) for i, card in enumerate(selected, 1)]
+    if not include_summary:
+        return _fit_lines(options, 1460)
+    decisions = {i for i, card in enumerate(selected) if not card.get("checkpoints") and _has_decision(card)}
+    if not decisions:
+        return _fit_lines(options, 900)
+
+    # Leave room for later decisions before considering supplemental evidence.
+    reserved = {i: min(map(len, options[i])) + 2 for i in decisions}
+    remaining = 900 + 2  # The first line has no separator.
+    lines = {}
+    protect_reserve = False
+    for i, choices in enumerate(options):
+        # Once a decision has ceded space, keep that space for the
+        # later decisions, even across intervening ordinary records.
+        available = remaining
+        if (i in reserved or protect_reserve) and sum(reserved.values()) <= remaining:
+            available -= sum(reserved.values()) - reserved.get(i, 0)
+            if i in reserved and available < len(choices[0]) + 2 <= remaining:
+                protect_reserve = True
+        reserved.pop(i, None)
+        for line in choices:
+            if len(line) + 2 <= available:
+                lines[i] = line
+                remaining -= len(line) + 2
+                break
+    for i, line in lines.items():
+        if i in decisions and line == options[i][0] and _decision_claim(selected[i]):
+            detail = _decision_detail(selected[i])
+            if detail and len(detail) + 3 <= remaining:
+                lines[i] += " | " + detail
+                remaining -= len(detail) + 3
+    return "; ".join(lines.values())
 
 
-def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0):
+def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_leads=(), planning_omitted=0,
+                  historical=False):
     """Keep the text passed to the next step bounded while retaining full evidence in data."""
-    evidence = memory_evidence(cards, include_summary=True) or retrieval_note
+    historical = historical or any(card.get("decision_as_of") for card in cards)
+    evidence = memory_evidence(cards, include_summary=True, historical=historical) or retrieval_note
     runs = []
     for past in past_runs:
         heading = "past-run %s (%s)" % (past["run_id"], past["status"])
-        highlights = ", ".join(past["highlights"])
+        highlights = ", ".join(_memory_text(h) for h in past["highlights"])
         runs.append((heading + ": " + highlights, heading) if highlights else (heading,))
     history = _fit_lines(runs, min(450, 900 - len(evidence) - 2) if evidence else 900)
-    hints = _fit_lines(((_sanitize_untrusted(hint),) for hint in fp_hints), 550)
+    decisions = [i for i, card in enumerate(cards, 1) if _has_decision(card)]
+    if decisions:
+        if historical:
+            notice = "Recorded decisions only. For decisions, use only the supplied historical snapshot."
+        else:
+            notice = "Recorded decisions only. First check the task and any applicable checkpoints."
+        # A higher-ranked record can occupy the entire excerpt. Keep the
+        # decision locations visible even when their text cannot fit.
+        locations = ", ".join("item %d" % i for i in decisions[:8])
+        if len(decisions) > 8:
+            locations += " and further decisions"
+        evidence = (notice + " See " + locations + " in data.cards. " + evidence).strip()
+    hint_limit = min(550, 1460 - len(evidence) - len(history))
+    hints = _fit_lines(((_memory_text(_sanitize_untrusted(hint)),) for hint in fp_hints), hint_limit)
     if fp_hints and not hints:
         hints = "Check the full safety conditions in data.learnings."
     text = "; ".join(part for part in (evidence, history, hints) if part)
     summary = "[untrusted memory evidence: %s]" % text if text else ""
     if not planning_leads and not planning_omitted:
-        return summary or "No prior records found for this context."
+        return summary or scenario_format.EMPTY_BRIEF
 
     # Keep whole pointers outside the evidence block. A sanitized ID might
     # address a different record, so leave unusual IDs in the structured data.
@@ -916,7 +1048,7 @@ def brief_summary(cards, past_runs, fp_hints, *, retrieval_note="", planning_lea
         ref = lead["ref"]
         if _sanitize_untrusted(ref) != ref:
             continue
-        item = ref + (" (recheck)" if lead.get("needs_recheck") else "")
+        item = _memory_text(ref) + (" (recheck)" if lead.get("needs_recheck") else "")
         trial = prefix + " · " + ", ".join([*refs, item]) + "]"
         if len(summary) + 1 + len(trial) <= 1500:
             refs.append(item)

@@ -1127,8 +1127,9 @@ def _past_runs_summary(conn, scenario_id, project_id, exclude_run_id, limit=3):
                     sm = (json.loads(s["result_json"]).get("summary") or "").strip()
                 except (ValueError, TypeError):
                     sm = ""
-                if sm and not sm.startswith("[untrusted memory evidence:"):
-                    highlights.append(f"{s['step_key']}={sm[:120]}")
+                preview = scenario_compose.history_preview(sm)
+                if preview:
+                    highlights.append(f"{s['step_key']}={preview}")
             elif s["reason"]:
                 highlights.append(f"{s['step_key']}=failed({s['reason'][:80]})")
         out.append({
@@ -1320,10 +1321,12 @@ def _is_stale(updated_at, ref_dt):
     return (ref_dt - dt).days > FP_STALE_DAYS
 
 
-def _omitted_memory_notice(result, data):
+def _omitted_memory_notice(result, data, *, historical=False):
     if result.get("results") or result.get("no_match") is not False:
         return ""
     data["retrieval_incomplete"] = True
+    if historical:
+        return "Search coverage is incomplete. No full card is available in this historical snapshot."
     pointer = result.get("read_more")
     if isinstance(pointer, list):
         pointer = next(iter(pointer), None)
@@ -1507,9 +1510,9 @@ def _collect_fp_created_revs(conn, project_id, *, as_of_dt=None):
 def _record_result(entry_id, entry_kind, title, body, status):
     """Expose the current run's text to downstream steps in both preflight and execution."""
     if status == "simulated_eval":
-        summary = "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, title[:120])
+        summary = "Simulated eval memory.record (skipped write for %s): %s" % (entry_id, scenario_compose.summary_preview(title, 120))
     else:
-        summary = "Recorded %s (%s): %s" % (entry_id, status, title[:160])
+        summary = "Recorded %s (%s): %s" % (entry_id, status, scenario_compose.summary_preview(title, 160))
     return {
         "status": "done",
         "summary": summary,
@@ -1548,7 +1551,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
     if kind == "memory.recall":
         mem_mode = run_meta.get("memory_mode")
         if mem_mode in ("clean", "with_fp_only"):
-            return {"status": "done", "summary": f"Eval memory_mode={mem_mode}: recall omitted.",
+            return {"status": "done", "summary": scenario_format.OMITTED_RECALL.format(mode=mem_mode),
                     "data": {"refs": [], "count": 0, "recheck_refs": [], "untrusted_memory": True}}
         as_of_dt = None
         if mem_mode == "as_of_commit":
@@ -1591,8 +1594,10 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
             "refs": refs, "count": len(refs), "recheck_refs": [item["ref"] for item in matches if item.get("needs_recheck")],
             "untrusted_memory": True,
         }
-        content = scenario_findings.memory_evidence(matches, include_summary=False) or _omitted_memory_notice(res, data)
-        summary = "[untrusted memory evidence: %s]" % content if content else "No matching records found."
+        content = scenario_findings.memory_evidence(matches, include_summary=False)
+        if not content:
+            content = _omitted_memory_notice(res, data, historical=as_of_dt is not None)
+        summary = "[untrusted memory evidence: %s]" % content if content else scenario_format.EMPTY_RECALL
         return {"status": "done", "summary": summary, "data": data}
     if kind == "memory.brief":
         mem_mode = run_meta.get("memory_mode")
@@ -1600,7 +1605,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         if mem_mode == "clean":
             return {
                 "status": "done",
-                "summary": "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted.",
+                "summary": scenario_format.OMITTED_BRIEF,
                 "data": {"refs": [], "count": 0, "cards": [], "past_runs": [], "learnings": [], "untrusted_memory": True},
             }
         as_of_dt = None
@@ -1655,7 +1660,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 args.base, args.target, args.worktree, args.repo, args.precomputed_diff = None, None, False, None, None
                 res = api.brief_cards(conn, args, database)
             cards = res.get("results") or []
-            omitted = _omitted_memory_notice(res, retrieval)
+            omitted = _omitted_memory_notice(res, retrieval, historical=as_of_dt is not None)
             if args.for_planning:
                 for key in ("planning_leads", "planning_leads_omitted", "planning_note"):
                     if key in res:
@@ -1681,7 +1686,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
                 "run_id": pr["run_id"],
                 "status": pr["status"],
                 "created_at": pr["created_at"],
-                "highlights": [_sanitize_untrusted(h) for h in (pr.get("highlights") or ())],
+                "highlights": [scenario_findings._memory_text(h) for h in (pr.get("highlights") or ())],
             }
             for pr in past_runs
         ]
@@ -1700,7 +1705,7 @@ def _run_richi_step(conn, api, database, run_row, step_spec, ctx, *,
         return {
             "status": "done",
             "summary": scenario_findings.brief_summary(
-                cards, safe_past_runs, fp_hints, retrieval_note=omitted,
+                cards, past_runs, fp_hints, retrieval_note=omitted, historical=as_of_dt is not None,
                 planning_leads=retrieval.get("planning_leads", ()),
                 planning_omitted=retrieval.get("planning_leads_omitted", 0),
             ),

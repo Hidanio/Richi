@@ -52,6 +52,41 @@ import unicodedata
 from . import agents, compact, scenario_registry, templating
 
 
+OMITTED_RECALL = "Eval memory_mode={mode}: recall omitted."
+OMITTED_BRIEF = "Eval memory_mode=clean: prior memory, past runs and FP learnings omitted."
+EMPTY_RECALL = "No matching records found."
+EMPTY_BRIEF = "No prior records found for this context."
+
+
+# Match the locations written by the memory steps, not identifiers in the evidence.
+MEMORY_LOCATION = re.compile(
+    r"\b(?:See (?:item \d+, ){0,7}item \d+(?: and further decisions)? in data\.cards"
+    r"|item \d+ in data\.(?:cards|refs)"
+    r"|Check the full safety conditions in data\.learnings|Read the full card via data\.read_more"
+    r"|see data\.planning_leads)\b(?!\.\w)"
+)
+
+
+def open_parenthesis(text):
+    """Recognize an unclosed range even if its endpoints contain function calls."""
+    if "(" not in text:
+        return False
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+    return depth > 0
+
+
+def escape_open_range(text):
+    """A generated field or excerpt must not appear to end inside an interval."""
+    if open_parenthesis(text):
+        return text.replace("(", r"\u0028").replace(")", r"\u0029")
+    return text
+
+
 FORMAT = "richi-scenario"
 FORMAT_VERSION = 2
 MAX_BYTES = 256 * 1024
