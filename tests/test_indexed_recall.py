@@ -7,7 +7,11 @@ import unittest
 from unittest.mock import patch
 
 from richi import compact, graph, memory, recall, search_index
-import test_recall_candidates as legacy
+
+if __package__:
+    from . import test_recall_candidates as legacy
+else:
+    import test_recall_candidates as legacy
 
 
 class IndexedRecallTests(unittest.TestCase):
@@ -64,6 +68,24 @@ class IndexedRecallTests(unittest.TestCase):
                                    include_hypotheses=True, include_superseded=True)
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
+
+    def test_scan_prepares_keys_once_and_skips_unused_metadata(self):
+        for i in range(5):
+            self.entry("other-" + str(i), jira_key="DEMO-42")
+
+        def candidates(has_fts):
+            return list(recall.entry_candidate_rows(
+                self.conn, "missing", [], ["confirmed"], {}, has_fts, None, anchors=[]
+            ))
+
+        with patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
+            with patch.object(recall, "normalize", wraps=recall.normalize) as normalize:
+                self.assertEqual(candidates(True), [])
+                self.assertNotIn(("DEMO-42",), [call.args for call in normalize.call_args_list])
+            prepare.assert_called_once()
+            prepare.reset_mock()
+            self.assertEqual(len(candidates(False)), 5)
+            prepare.assert_not_called()
 
     def test_routing_without_shortlist_before_and_after_build(self):
         for identity in ("Straße", "entry:STRASSE", "demo17", "task:demo-17", "jira:demo17",

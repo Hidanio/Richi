@@ -11,7 +11,11 @@ import tempfile
 import unittest
 
 from richi import graph, memory, recall, search_index
-from test_recall_candidates import legacy_entry_routing_match
+
+if __package__:
+    from .test_recall_candidates import legacy_entry_routing_match
+else:
+    from test_recall_candidates import legacy_entry_routing_match
 
 
 class IndexedGateParityTests(unittest.TestCase):

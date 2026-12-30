@@ -10,7 +10,11 @@ import unittest
 from unittest import mock
 
 from richi import graph, measurements, memory, recall, search_index, task_brief
-from test_recall_candidates import legacy_entry_routing_match
+
+if __package__:
+    from .test_recall_candidates import legacy_entry_routing_match
+else:
+    from test_recall_candidates import legacy_entry_routing_match
 
 
 class SearchIndexTests(unittest.TestCase):

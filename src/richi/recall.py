@@ -944,8 +944,9 @@ def entry_candidate_rows(
         if trace and trace.expected and trace.expected["ref"].startswith("entry:"):
             identities.add(trace.expected["ref"][len("entry:"):])
     rows = filtered_rows(conn, "entries", states, fields, selection_filter, identities)
-    routing_ids, variants = routing_keys(normalize(query).strip(), keys, "entry")
-    query_phrase = phrase(query)
+    if has_fts:
+        routing_ids, variants = routing_keys(normalize(query).strip(), keys, "entry")
+        query_phrase = phrase(query)
     for row in rows:
         if trace:
             # Count each visited entry once, even when its full payload is read.
