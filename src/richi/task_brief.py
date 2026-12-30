@@ -47,16 +47,21 @@ def _entry_overlap(item, query_terms, symbols):
     terms = matched & query_terms
     # Quoting can make recall route the parts of a symbol independently.
     # Restore the name for this check only, keeping the original coverage.
+    restored_parts = set()
     for name in symbols - terms:
         parts = {part for part in recall.WORDS.findall(name) if len(part) > 1 and part not in recall.STOPWORDS}
         if not parts or not parts.issubset(matched):
             return False
-        terms.add(name)
+        restored_parts.update(parts)
+    terms.update(symbols)
     if len(terms) < 2:
         return False
     hits = {word for field in ("title", "summary")
             for word in _planning_tokens(item["record"][field]) if word in terms}
-    return len(hits) >= 2 and symbols.issubset(hits)
+    if len(hits) < 2 or not symbols.issubset(hits):
+        return False
+    # A restored name and a separate word can rely on the same match.
+    return len((hits & matched) | restored_parts) >= 2
 
 
 def _planning_overlap(item):

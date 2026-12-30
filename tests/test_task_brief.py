@@ -834,6 +834,29 @@ class PlanningFallbackTests(unittest.TestCase):
         self.assertEqual(lead["ref"], "entry:exact")
         self.assertEqual(plan["planning_leads_omitted"], 0)
 
+    def test_a_restored_symbol_cannot_reuse_the_only_text_match(self):
+        self.record("one", "Parser::get", "Parser overview.", tags=["cache"])
+        for extra in ("", " cache"):
+            with self.subTest(extra=extra):
+                self.query = "«Parser::get» parser" + extra + " ingress migration worker queue deployment outage"
+                plan = self.brief()
+                self.assertTrue(plan["no_match"])
+                self.assertFalse(plan.get("planning_leads"))
+        self.query = "«Parser::get» parser cache ingress migration worker queue deployment outage"
+        self.record("two", "Parser::get", "Parser cache.")
+        plan = self.brief()
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:two")
+        self.assertEqual(plan["planning_leads_omitted"], 0)
+
+    def test_all_symbols_need_a_whole_text_match_and_recall_support(self):
+        self.record("first", "Parser::decode Timeout::flush_other queue", "Check the buffer.")
+        self.query = "Parser::decode Timeout::flush queue contention migration retries rollback worker deployment outage"
+        self.assertFalse(self.brief().get("planning_leads"))
+        self.record("second", "Parser::decode queue", "Check the buffer.")
+        self.query = "queue " + " ".join(f"token{i}" for i in range(63)) + " «Parser::decode»"
+        self.assertFalse(self.brief().get("planning_leads"))
+
     def test_count_normalized_query_terms_instead_of_text_spellings(self):
         self.query = "link proxy regional migration ingress certificate handshake"
         self.record("repeat", "Link LİNK", "Delivery policy.")
