@@ -52,8 +52,8 @@ with their reasons. Follow `checkpoints.read_more` to read the full evidence
 and [check conditions before a retry](CHECKPOINTS.md). A tight budget can
 leave only a pointer. Check `checkpoint_read_more` if the task itself did not fit.
 
-Use `--for-planning` to look for earlier tasks, investigations or experiments
-that suggest a test. Read `results` first. The `planning_leads` list can hold one link
+Use `--for-planning` to find ideas for tests. Read `results` first.
+The `planning_leads` list can hold one link
 even when `no_match` is true. It points to a confirmed record that fell below
 the query coverage threshold. It cannot seed the graph, displace evidence
 or count toward the answer. Only records in the requested project qualify when
@@ -66,9 +66,14 @@ The usual freshness rules apply. Even a fresh lead needs this check.
 on a single worker can suggest replaying the same input with two workers.
 State what would differ between a shared limit and a per-worker limit.
 
-Exact lookups, routed issue keys and file or URI lookups skip this search.
-A repeated topic or two terms must occur in the title or body. A tag alone
-cannot suggest a case. Leads use remaining space after the source checks.
+Richi skips this search for exact lookups, routed issue keys and recognized
+file or URI lookups.
+Richi first looks for a task, investigation or experiment with a repeated topic
+or two matching terms in the title or summary. If none qualifies and `no_match`
+is true, Richi also considers notes, facts, procedures and decisions. These need
+two distinct query terms in the title or summary. A name such as `Parser::decode`
+counts once, even if `matched_terms` lists its parts. Tags alone never qualify.
+Leads use remaining space after the source checks.
 `planning_leads_omitted` counts pointers left out by the limit or budget when
 the counter fits. The planning fields may be absent. Increase `--max-chars`
 if direct evidence exhausted the budget.

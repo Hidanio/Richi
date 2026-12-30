@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import functools
 import re
 from types import SimpleNamespace
+import unicodedata
 
 from . import compact
 from . import brief_checks
@@ -25,6 +26,37 @@ PLANNING_MODIFIERS = frozenset("""
 after before during until since between without through than into over under while only each every same
 после перед между через пока ранее позднее раньше позже только каждый каждой того теперь
 """.split())
+# Keep qualified names such as Parser::decode together, just as coverage does.
+PLANNING_TOKEN = re.compile(r"\w+(?:(?:::|[-.:/])\w+)*")
+
+
+def _planning_tokens(text):
+    text = recall.normalize(text)
+    # Case folding can introduce a combining mark inside one word. Keep the
+    # mark when comparing text, but treat it as a letter when finding spans.
+    spans = text if text.isascii() else "".join(
+        "_" if unicodedata.category(c).startswith("M") else c for c in text
+    )
+    for match in PLANNING_TOKEN.finditer(spans):
+        yield text[match.start():match.end()]
+
+
+def _entry_overlap(item, query_terms, symbols):
+    """Count whole query terms in the title and summary of a fallback entry."""
+    matched = {recall.normalize(term) for term in item["matched_terms"]}
+    terms = matched & query_terms
+    # Quoting can make recall route the parts of a symbol independently.
+    # Restore the name for this check only, keeping the original coverage.
+    for name in symbols - terms:
+        parts = {part for part in recall.WORDS.findall(name) if len(part) > 1 and part not in recall.STOPWORDS}
+        if not parts or not parts.issubset(matched):
+            return False
+        terms.add(name)
+    if len(terms) < 2:
+        return False
+    hits = {word for field in ("title", "summary")
+            for word in _planning_tokens(item["record"][field]) if word in terms}
+    return len(hits) >= 2 and symbols.issubset(hits)
 
 
 def _planning_overlap(item):
@@ -66,12 +98,36 @@ def _planning_overlap(item):
     return len(hits) > 1 or (mentions >= 2 and named and any(len(word) >= 4 for word in hits))
 
 
-def _add_planning_leads(response, matches, cards, project, freshness_fields):
+def _add_planning_leads(response, matches, cards, project, freshness_fields, query):
     """Fit the best whole pointer after source checks and the final budget pass."""
-    eligible = [(item, rule) for item, rule in matches
+    def matching(kinds, overlap):
+        return [(item, rule) for item, rule in matches
                 if item["ref"] not in cards and item["record"]["knowledge_state"] == "confirmed"
-                and item["record"]["kind"] in freshness.HISTORICAL_KINDS
-                and (not project or project in item["record"]["project_ids"]) and _planning_overlap(item)]
+                and item["record"]["kind"] in kinds
+                and (not project or project in item["record"]["project_ids"]) and overlap(item)]
+
+    eligible = matching(freshness.HISTORICAL_KINDS, _planning_overlap)
+    if not eligible and response["no_match"]:
+        # Inspect the full question, since the output budget may clip it.
+        # Strip surrounding markup before checking paths and qualified names.
+        if "://" in query:
+            return
+        plain = re.sub(r"[^\w./:-]+", " ", query)
+        # A line range or pytest node id can follow an extension.
+        if any(ext in source_anchors.FILE_EXTENSIONS for ext in re.findall(r"\.(\w+):", plain.casefold())):
+            return
+        symbols = set()
+        for anchor in source_anchors.query_anchors(None, plain):
+            label = recall.normalize(anchor["label"])
+            if not source_anchors.SYMBOL_RE.fullmatch(label) or label.rpartition(".")[2] in source_anchors.FILE_EXTENSIONS:
+                return
+            symbols.add(label)
+        terms = {word for word in _planning_tokens(query) if len(word) >= 3 and word not in PLANNING_MODIFIERS
+                 and any(c.isalpha() for c in word)}
+        if not symbols.issubset(terms):
+            return
+        eligible = matching(freshness.ENTRY_KINDS - freshness.HISTORICAL_KINDS,
+                            functools.partial(_entry_overlap, query_terms=terms, symbols=symbols))
     if not eligible:
         return
     maximum = response["budget"]["max_chars"]
@@ -721,5 +777,5 @@ def brief(conn, args, api, database):
         response = _bound(response, args.max_chars, authored_leads)
     if planning_matches:
         project = getattr(args, "project", None) or getattr(args, "checked_project", None)
-        _add_planning_leads(response, planning_matches, cards, project, freshness_fields)
+        _add_planning_leads(response, planning_matches, cards, project, freshness_fields, args.query)
     return response
