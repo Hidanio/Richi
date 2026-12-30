@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,7 +19,7 @@ from richi import recall
 from richi import search_index
 from richi import task_brief
 
-from cli_environment import cli_environment
+from cli_environment import cli_environment, isolate_cli
 
 
 class TaskBriefTests(unittest.TestCase):
@@ -705,6 +706,230 @@ class TaskBriefTests(unittest.TestCase):
         self.assertEqual(list(self.conn.iterdump()), before)
         self.assertEqual((self.repo / ".git" / "index").read_bytes(), index_before)
         self.assertEqual(sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*")), files_before)
+
+
+class PlanningFallbackTests(unittest.TestCase):
+    query = "webhook retries regional proxy migration cold start ingress certificate handshake"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        isolate_cli(self, temp.name)
+        self.db = Path(temp.name) / "memory.sqlite3"
+        self.conn = memory.connect(self.db, create=True)
+        self.addCleanup(self.conn.close)
+        memory.initialize(self.conn, self.db)
+        with memory.transaction(self.conn):
+            for project in ("alpha", "beta"):
+                memory.project_put(self.conn, {"id": project, "name": project})
+            # Above the small-store threshold, two matches can still be weak.
+            for index in range(20):
+                self.record(f"log-{index}", "Nightly maintenance", "Compact the archive.")
+
+    def record(self, identity, title="Webhook delivery", summary="Schedule retries with backoff.", *,
+               kind="note", date="2025-02-01", project="alpha", state="confirmed", **fields):
+        with patch.object(memory, "now", return_value=date + "T00:00:00Z"):
+            memory.entry_put(self.conn, dict(
+                id=identity, kind=kind, title=title, summary=summary,
+                project_ids=[project], knowledge_state=state, verified_at=date,
+                sources=[{"reference": "https://example.test/evidence/" + identity}], **fields,
+            ))
+
+    def brief(self, *, planning=True, limit=3, project="alpha", **options):
+        args = SimpleNamespace(query=self.query, project=project, limit=limit, max_chars=4000,
+                               no_semantic=True, allow_git_io=False, allow_network_io=False,
+                               for_planning=planning, **options)
+        result = memory.brief_cards(self.conn, args, self.db)
+        size = len(compact.rendered(result))
+        self.assertLessEqual(size, args.max_chars)
+        self.assertEqual(result["budget"]["output_chars"], size)
+        return result
+
+    def test_weak_entries_offer_one_read_pointer_only_in_planning_mode(self):
+        for kind in ("note", "fact", "procedure", "decision"):
+            with self.subTest(kind=kind):
+                self.record(kind, kind=kind)
+                options = {"where": f"kind = '{kind}'"}
+                plain = self.brief(planning=False, **options)
+                self.assertNotIn("planning_leads", plain)
+                plan = self.brief(**options)
+                self.assertTrue(plan["no_match"])
+                self.assertEqual(plan["candidate_count"], 0)
+                self.assertEqual(plan["results"], [])
+                self.assertEqual(plan["coverage"], plain["coverage"])
+                self.assertIn("Unverified", plan["planning_note"])
+                lead, = plan["planning_leads"]
+                self.assertEqual(lead["ref"], "entry:" + kind)
+                self.assertEqual(lead["read_more"], {"command": "entry get", "id": kind})
+                self.assertEqual(set(lead["matched_terms"]), {"webhook", "retries"})
+                self.assertIn("proxy", lead["unmatched_terms"])
+                self.assertIn("needs_recheck", lead)
+                self.assertIn("recheck_reasons", lead)
+                self.assertNotIn("summary_excerpt", lead)
+        plan = self.brief(limit=1)
+        self.assertEqual(len(plan["planning_leads"]), 1)
+        self.assertEqual(plan["planning_leads_omitted"], 3)
+
+    def test_scope_state_filters_and_historical_cutoff_apply_before_selection(self):
+        self.record("foreign", project="beta")
+        self.record("tentative", state="hypothesis")
+        self.record("old", state="superseded")
+        self.record("future", date="2025-04-01")
+        self.record("valid")
+        self.record("weak-task", "Webhook", "No other match.", kind="task")
+        options = dict(max_edge_updated_at="2025-03-01T00:00:00Z",
+                       include_hypotheses=True, include_superseded=True)
+        plan = self.brief(**options)
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:valid")
+        checked = self.brief(project=None, checked_project="alpha", **options)
+        self.assertEqual(checked["planning_leads"], [lead])
+        self.assertEqual(checked["planning_leads_omitted"], 0)
+        self.assertEqual(plan["planning_leads_omitted"], 0)
+        self.assertFalse(self.brief(where="kind = 'task'", **options).get("planning_leads"))
+
+    def test_direct_evidence_suppresses_new_pointers(self):
+        self.record("weak")
+        self.record("direct", self.query, "Use the new certificate.")
+        plan = self.brief(limit=1)
+        self.assertEqual([card["ref"] for card in plan["results"]], ["entry:direct"])
+        self.assertEqual(plan["results"], self.brief(planning=False, limit=1)["results"])
+        self.assertNotIn("planning_leads", plan)
+
+    def test_a_stronger_note_cannot_displace_a_historical_lead(self):
+        self.record("incident", "Webhook worker", "Webhook outage.", kind="task")
+        self.record("guide", "Webhook retries", "Webhook retries through a proxy.")
+        args = SimpleNamespace(query=self.query, project="alpha", limit=3, max_chars=4000,
+                               no_semantic=True, allow_network_io=False)
+        weak = memory.recall_cards(self.conn, args)["weak_candidates"]
+        self.assertEqual([card["ref"] for card in weak], ["entry:guide", "entry:incident"])
+        plan = self.brief()
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:incident")
+        self.assertEqual(plan["planning_leads_omitted"], 0)
+
+    def test_repetition_tags_and_prefixes_do_not_supply_a_second_word(self):
+        self.record("repeat", "Webhook worker", "Webhook worker handles delivery.")
+        self.record("tag", "Webhook worker", "Webhook delivery.", tags=["retries"])
+        self.record("prefix", "Webhook worker", "Manage proxying settings.")
+        plan = self.brief()
+        self.assertTrue(plan["no_match"])
+        self.assertFalse(plan.get("planning_leads"))
+
+        for word in ("after", "после", "500", "db", "with"):
+            with self.subTest(word=word):
+                self.record("mention-" + word, "Webhook " + word, "Delivery policy.")
+                self.query = f"webhook {word} ingress migration proxy deployment yellow rollback timeout"
+                self.assertFalse(self.brief().get("planning_leads"))
+
+    def test_symbol_is_one_term_and_a_tag_cannot_supply_the_other(self):
+        self.query = "Parser::decode lock contention migration worker timeout rollback queue deployment outage"
+        self.record("only", "Parser::decode", "Check buffer length.")
+        self.record("tagged", "Parser::decode", "Check buffer length.", tags=["timeout"])
+        self.record("longer", "Parser::decode_other", "Handle timeout during migration.")
+        self.assertFalse(self.brief().get("planning_leads"))
+        self.record("exact", "Parser::decode", "Check buffer length on timeout.")
+        plan = self.brief()
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:exact")
+        self.assertEqual(plan["planning_leads_omitted"], 0)
+
+    def test_a_restored_symbol_cannot_reuse_the_only_text_match(self):
+        self.record("one", "Parser::get", "Parser overview.", tags=["cache"])
+        for extra in ("", " cache"):
+            with self.subTest(extra=extra):
+                self.query = "«Parser::get» parser" + extra + " ingress migration worker queue deployment outage"
+                plan = self.brief()
+                self.assertTrue(plan["no_match"])
+                self.assertFalse(plan.get("planning_leads"))
+        self.query = "«Parser::get» parser cache ingress migration worker queue deployment outage"
+        self.record("two", "Parser::get", "Parser cache.")
+        plan = self.brief()
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:two")
+        self.assertEqual(plan["planning_leads_omitted"], 0)
+
+    def test_all_symbols_need_a_whole_text_match_and_recall_support(self):
+        self.record("first", "Parser::decode Timeout::flush_other queue", "Check the buffer.")
+        self.query = "Parser::decode Timeout::flush queue contention migration retries rollback worker deployment outage"
+        self.assertFalse(self.brief().get("planning_leads"))
+        self.record("second", "Parser::decode queue", "Check the buffer.")
+        self.query = "queue " + " ".join(f"token{i}" for i in range(63)) + " «Parser::decode»"
+        self.assertFalse(self.brief().get("planning_leads"))
+
+    def test_count_normalized_query_terms_instead_of_text_spellings(self):
+        self.query = "link proxy regional migration ingress certificate handshake"
+        self.record("repeat", "Link LİNK", "Delivery policy.")
+        self.assertFalse(self.brief().get("planning_leads"))
+        self.query = "strasse proxy regional migration ingress certificate handshake"
+        self.record("street", "Straße proxy", "Delivery policy.")
+        lead, = self.brief()["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:street")
+
+    def test_formatting_cannot_turn_one_name_into_two_matches(self):
+        self.record("parts", "Parser manual", "Enable decode support.")
+        for name in ("«Parser::decode»", "&Parser::decode", "**Parser::decode**", "Parser__decode"):
+            with self.subTest(name=name):
+                self.query = name + " queue contention migration timeout rollback worker deployment outage"
+                self.assertFalse(self.brief().get("planning_leads"))
+
+        self.record("suffix", "Parser::decode_else", "Handle queue contention.")
+        self.record("exact", "Parser::decode", "Check the queue.")
+        for name in ("«Parser::decode»", "&Parser::decode", "**Parser::decode**"):
+            with self.subTest(name=name):
+                self.query = name + " queue contention migration timeout rollback worker deployment outage"
+                plan = self.brief()
+                lead, = plan["planning_leads"]
+                self.assertEqual(lead["ref"], "entry:exact")
+                self.assertEqual(plan["planning_leads_omitted"], 0)
+
+    def test_files_and_uris_still_suppress_fallback(self):
+        self.record("guide", "Worker manual", "Capacity timeout.")
+        for name in ("decoder.py", "«decoder.py»", "“decoder.py:10”", "«./decoder»", "https://example.test",
+                     "src/decoder.py:10-20", "src/decoder.py::Suite.test"):
+            with self.subTest(name=name):
+                self.query = name + " Capacity timeout migration queue regional retry deployment outage"
+                self.assertFalse(self.brief().get("planning_leads"))
+
+    def test_a_combining_mark_cannot_split_one_word_into_two(self):
+        self.record("data", "VERİLER", "One word.")
+        self.query = "VERİLER queue contention migration timeout rollback worker deployment outage"
+        self.assertFalse(self.brief().get("planning_leads"))
+
+        self.record("short", "Parser::decode", "Buffer timeout.")
+        self.query = "Parser::decode\u0301Other timeout queue migration rollback worker deployment outage"
+        self.assertFalse(self.brief().get("planning_leads"))
+
+    def test_fallback_keeps_recall_order_without_a_project(self):
+        self.record("a-low", "Webhook", "Schedule retries.")
+        self.record("z-high", "Webhook retries", "Schedule retries through the regional proxy.")
+        plan = self.brief(project=None)
+        lead, = plan["planning_leads"]
+        self.assertEqual(lead["ref"], "entry:z-high")
+        self.assertEqual(plan["planning_leads_omitted"], 1)
+
+    def test_full_query_is_checked_before_fitting_one_whole_pointer(self):
+        terms = ["w" * 62 + str(i) for i in range(30)]
+        self.query = " ".join(terms)
+        self.record("budget", " ".join(terms[-8:-5]), " ".join(terms[-5:]))
+        plan = self.brief()
+        self.assertTrue(plan["query_is_excerpt"])
+        self.assertEqual(plan["planning_leads"][0]["ref"], "entry:budget")
+        checked = self.brief(check_sources=True)
+        self.assertNotIn("planning_leads", checked)
+        self.assertEqual(checked["planning_leads_omitted"], 1)
+
+    def test_no_fallback_when_the_shortlist_is_incomplete(self):
+        if not recall.table_exists(self.conn, "entries_fts"):
+            self.skipTest("No full-text shortlist in the scan backend")
+        self.record("first")
+        self.record("second")
+        with patch.object(recall, "CANDIDATE_LIMIT", 1):
+            plan = self.brief()
+        self.assertFalse(plan["coverage_complete"])
+        self.assertFalse(plan["no_match"])
+        self.assertFalse(plan["results"])
+        self.assertNotIn("planning_leads", plan)
 
 
 if __name__ == "__main__":
