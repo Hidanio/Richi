@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 from richi import graph, measurements, memory, recall, search_index, task_brief
+from test_recall_candidates import legacy_entry_routing_match
 
 
 class SearchIndexTests(unittest.TestCase):
@@ -239,7 +240,7 @@ class SearchIndexTests(unittest.TestCase):
             with self.subTest(query=query):
                 _, keys = recall.terms_for(self.conn, query)
                 variants = {variant for key in keys for variant in recall.key_variants(key)}
-                expected = {row["id"] for row in rows if recall.entry_routing_match(
+                expected = {row["id"] for row in rows if legacy_entry_routing_match(
                     row, recall.normalize(query).strip(), recall.phrase(query), variants)}
                 self.assertEqual(self.candidates("entry", query), expected)
 

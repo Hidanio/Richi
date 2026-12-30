@@ -878,7 +878,7 @@ def routing_keys(normalized_query, keys, family):
     return identities, variants
 
 
-def entry_routing_match(row, routing_ids, query_phrase, variants):
+def entry_routing_match(row, query_phrase, variants, *, routing_ids):
     """A conservative metadata gate for lexical()'s existing FTS exceptions.
 
     Whole-key and subject guards still run on the full record. Do not use SQL
@@ -955,7 +955,7 @@ def entry_candidate_rows(
             continue
         admitted = (
             row["id"] in fts_ranks
-            or entry_routing_match(row, routing_ids, query_phrase, variants)
+            or entry_routing_match(row, query_phrase, variants, routing_ids=routing_ids)
             or bool(
                 anchors
                 and source_anchors.record_matches(
