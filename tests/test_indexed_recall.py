@@ -88,17 +88,21 @@ class IndexedRecallTests(unittest.TestCase):
             prepare.assert_not_called()
 
     def test_routing_without_shortlist_before_and_after_build(self):
-        for identity in ("Straße", "entry:STRASSE", "demo17", "task:demo-17", "jira:demo17",
-                         "task:demo-170", "jira:rel-1-2", "rel12"):
+        issue_ids = {"demo17", "demo-17", "task:demo17", "task:demo-17", "jira:demo17", "jira:demo-17"}
+        for identity in ("Straße", "entry:STRASSE", "task:demo-170", "jira:rel-1-2",
+                         "rel12", "task:rel12", "jira:rel12", *sorted(issue_ids)):
             self.entry(identity)
         self.entry("linked", jira_key="DEMO-17")
+        self.entry("compact-linked", jira_key="dEmO17")
+        self.entry("different-number", jira_key="DEMO-170")
+        self.entry("different-series", jira_key="REL12")
         self.entry("wording", aliases=["Ёлочный контур"])
 
         cases = (
             (" entry:Strasse ", [], {"Straße", "entry:STRASSE"}),
             ("entity:STRASSE", [], set()),
             ("DEMO17 and REL-1-2", ["demo-17", "rel-1-2"],
-             {"demo17", "task:demo-17", "jira:demo17", "linked", "jira:rel-1-2"}),
+             issue_ids | {"linked", "compact-linked", "jira:rel-1-2"}),
             ("why елочный контур now", [], {"wording"}),
         )
         for indexed in (False, True):
