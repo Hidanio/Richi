@@ -763,6 +763,8 @@ class PlanningFallbackTests(unittest.TestCase):
                 self.assertEqual(lead["read_more"], {"command": "entry get", "id": kind})
                 self.assertEqual(set(lead["matched_terms"]), {"webhook", "retries"})
                 self.assertIn("proxy", lead["unmatched_terms"])
+                self.assertIn("needs_recheck", lead)
+                self.assertIn("recheck_reasons", lead)
                 self.assertNotIn("summary_excerpt", lead)
         plan = self.brief(limit=1)
         self.assertEqual(len(plan["planning_leads"]), 1)
@@ -801,18 +803,20 @@ class PlanningFallbackTests(unittest.TestCase):
                                no_semantic=True, allow_network_io=False)
         weak = memory.recall_cards(self.conn, args)["weak_candidates"]
         self.assertEqual([card["ref"] for card in weak], ["entry:guide", "entry:incident"])
-        lead, = self.brief()["planning_leads"]
+        plan = self.brief()
+        lead, = plan["planning_leads"]
         self.assertEqual(lead["ref"], "entry:incident")
+        self.assertEqual(plan["planning_leads_omitted"], 0)
 
     def test_repetition_tags_and_prefixes_do_not_supply_a_second_word(self):
         self.record("repeat", "Webhook worker", "Webhook worker handles delivery.")
-        self.record("tag", "Webhook worker", "Delivery policy.", tags=["retries"])
+        self.record("tag", "Webhook worker", "Webhook delivery.", tags=["retries"])
         self.record("prefix", "Webhook worker", "Manage proxying settings.")
         plan = self.brief()
         self.assertTrue(plan["no_match"])
         self.assertFalse(plan.get("planning_leads"))
 
-        for word in ("after", "после", "500", "db"):
+        for word in ("after", "после", "500", "db", "with"):
             with self.subTest(word=word):
                 self.record("mention-" + word, "Webhook " + word, "Delivery policy.")
                 self.query = f"webhook {word} ingress migration proxy deployment yellow rollback timeout"
