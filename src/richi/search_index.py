@@ -435,11 +435,7 @@ def _prefix_ids(conn, family, prefix):
 def _routing_ids(conn, query, keys, family, words):
     from . import recall
 
-    variants = {variant for key in keys for variant in recall.key_variants(key)}
-    identities = {query}
-    if query.startswith(family + ":"):
-        identities.add(query[len(family) + 1:])
-    identities.update(value for key in variants for value in (key, "task:" + key, "jira:" + key))
+    identities, variants = recall.routing_keys(query, keys, family)
     result = _equal_ids(conn, family, "id", identities)
     if family == "entry":
         result.update(_equal_ids(conn, family, "jira", variants))

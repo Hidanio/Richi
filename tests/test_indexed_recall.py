@@ -65,6 +65,30 @@ class IndexedRecallTests(unittest.TestCase):
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
 
+    def test_routing_without_shortlist_before_and_after_build(self):
+        for identity in ("Straße", "entry:STRASSE", "demo17", "task:demo-17", "jira:demo17",
+                         "task:demo-170", "jira:rel-1-2", "rel12"):
+            self.entry(identity)
+        self.entry("linked", jira_key="DEMO-17")
+        self.entry("wording", aliases=["Ёлочный контур"])
+
+        cases = (
+            (" entry:Strasse ", [], {"Straße", "entry:STRASSE"}),
+            ("entity:STRASSE", [], set()),
+            ("DEMO17 and REL-1-2", ["demo-17", "rel-1-2"],
+             {"demo17", "task:demo-17", "jira:demo17", "linked", "jira:rel-1-2"}),
+            ("why елочный контур now", [], {"wording"}),
+        )
+        for indexed in (False, True):
+            if indexed:
+                self.build()
+            for query, keys, expected in cases:
+                with self.subTest(indexed=indexed, query=query):
+                    rows = recall.entry_candidate_rows(
+                        self.conn, query, keys, ["confirmed"], {}, True, None, anchors=[]
+                    )
+                    self.assertEqual({row["id"] for row, _ in rows}, expected)
+
     def test_filter_precedes_fts_shortlist_and_keeps_full_provenance(self):
         if not recall.table_exists(self.conn, "entries_fts"):
             self.skipTest("FTS5 unavailable")
