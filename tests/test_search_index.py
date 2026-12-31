@@ -229,6 +229,7 @@ class SearchIndexTests(unittest.TestCase):
         for identity, changes in [
             ("Straße:Ёлка", {}), ("task:demo-42", {}), ("jira:demo42", {}),
             ("ordinary", {"jira_key": "DEMO-42"}),
+            ("annotation", {"jira_key": "task:DEMO-42"}),
             ("unicode-alias", {"aliases": ["СЕВЕРНЫЙ ЁЖ", "Straße", "DATA::Layer", "Y"]}),
             ("embedded-alias", {"aliases": ["cache routing"]}),
             ("single-alias", {"aliases": ["cache"]}),

@@ -69,6 +69,33 @@ class IndexedRecallTests(unittest.TestCase):
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
 
+    def test_row_miss_does_not_walk_every_query_key(self):
+        class Counted(str):
+            operations = 0
+
+            def __hash__(self):
+                Counted.operations += 1
+                return super().__hash__()
+
+            def __eq__(self, other):
+                Counted.operations += 1
+                return super().__eq__(other)
+
+        def cost(count):
+            keys = ["demo-" + str(i) for i in range(count)]
+            ids, spellings = recall.routing_keys("missing", keys, "entry")
+            Counted.operations = 0
+            # Count lookups on normalized fields only, excluding query preparation.
+            with patch.object(recall, "normalize", Counted):
+                for i in range(8):
+                    row = {"id": "other-" + str(i), "jira_key": "other-42", "aliases": "[]"}
+                    self.assertFalse(recall.entry_routing_match(row, "", spellings, routing_ids=ids))
+            return Counted.operations
+
+        small = cost(1)
+        self.assertGreater(small, 0)
+        self.assertLessEqual(cost(64), 4 * small + 8)
+
     def test_scan_prepares_keys_once_and_skips_unused_metadata(self):
         for i in range(5):
             self.entry("other-" + str(i), jira_key="DEMO-42")
@@ -101,6 +128,7 @@ class IndexedRecallTests(unittest.TestCase):
         self.entry("linked", jira_key="DEMO-17")
         self.entry("compact-linked", jira_key="dEmO17")
         self.entry("different-number", jira_key="DEMO-170")
+        self.entry("annotation", jira_key="task:DEMO-17")
         self.entry("different-series", jira_key="REL12")
         self.entry("wording", aliases=["Ёлочный контур"])
 
