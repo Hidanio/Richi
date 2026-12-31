@@ -107,10 +107,10 @@ class IndexedRecallTests(unittest.TestCase):
         for i in range(5):
             self.entry("other-" + str(i), jira_key="DEMO-42")
 
-        def candidates(has_fts, query="missing"):
+        def candidates(has_fts, query="missing", trace=None):
             keys = recall.terms_for(self.conn, query)[1]
             return list(recall.entry_candidate_rows(
-                self.conn, query, keys, ["confirmed"], {}, has_fts, None, anchors=[]
+                self.conn, query, keys, ["confirmed"], {}, has_fts, trace, anchors=[]
             ))
 
         with patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
@@ -125,11 +125,14 @@ class IndexedRecallTests(unittest.TestCase):
             self.assertEqual(len(candidates(False, "DEMO42")), 5)
             prepare.assert_not_called()
 
+        self.entry("unrelated", jira_key="DEMO-170")
         self.build()
         self.assertTrue(search_index.status(self.conn)["available"])
         for query, count in (("DEMO42", 5), ("DEMO17", 0)):
             with self.subTest(query=query), patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
-                self.assertEqual(len(candidates(True, query)), count)
+                trace = recall.RecallTrace(self.conn, None, ["confirmed"], memory)
+                self.assertEqual(len(candidates(True, query, trace)), count)
+                self.assertEqual(trace.counts["entries_scanned"], count)
                 prepare.assert_called_once()
 
     def test_routing_without_shortlist_before_and_after_build(self):
