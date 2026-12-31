@@ -69,7 +69,7 @@ class IndexedRecallTests(unittest.TestCase):
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
 
-    def test_row_miss_does_not_walk_every_query_key(self):
+    def test_row_miss_has_bounded_hash_and_comparison_counts(self):
         class Counted(str):
             operations = 0
 
@@ -82,10 +82,10 @@ class IndexedRecallTests(unittest.TestCase):
                 return super().__eq__(other)
 
         def cost(count):
-            keys = ["demo-" + str(i) for i in range(count)]
+            keys = [Counted("demo-" + str(i)) for i in range(count)]
             ids, spellings = recall.routing_keys("missing", keys, "entry")
             Counted.operations = 0
-            # Count lookups on normalized fields only, excluding query preparation.
+            # Count string operations during row checks, excluding query preparation.
             with patch.object(recall, "normalize", Counted):
                 for i in range(8):
                     row = {"id": "other-" + str(i), "jira_key": "other-42", "aliases": "[]"}
