@@ -7,7 +7,11 @@ import unittest
 from unittest.mock import patch
 
 from richi import compact, graph, memory, recall, search_index
-import test_recall_candidates as legacy
+
+if __package__:
+    from . import test_recall_candidates as legacy
+else:
+    import test_recall_candidates as legacy
 
 
 class IndexedRecallTests(unittest.TestCase):
@@ -64,6 +68,109 @@ class IndexedRecallTests(unittest.TestCase):
                                    include_hypotheses=True, include_superseded=True)
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
+
+    def test_row_miss_has_bounded_key_operations(self):
+        class Counted(str):
+            operations = 0
+
+            def __hash__(self):
+                Counted.operations += 1
+                return super().__hash__()
+
+            def __eq__(self, other):
+                Counted.operations += 1
+                return super().__eq__(other)
+
+        class CountedSet(set):
+            def __iter__(self):
+                for key in super().__iter__():
+                    Counted.operations += 1
+                    yield key
+
+        def cost(count, track_iteration):
+            keys = [Counted("demo-" + str(i)) for i in range(count)]
+            ids, spellings = recall.routing_keys("missing", keys, "entry")
+            if track_iteration:
+                # Include visits that produce ordinary strings before hashing.
+                ids, spellings = CountedSet(ids), CountedSet(spellings)
+            Counted.operations = 0
+            with patch.object(recall, "normalize", Counted):
+                for i in range(8):
+                    row = {"id": "other-" + str(i), "jira_key": "other-42", "aliases": "[]"}
+                    self.assertFalse(recall.entry_routing_match(row, "", spellings, routing_ids=ids))
+            return Counted.operations
+
+        for track_iteration in (False, True):
+            with self.subTest(track_iteration=track_iteration):
+                small = cost(1, track_iteration)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(cost(64, track_iteration), 4 * small + 8)
+
+    def test_routing_prepares_keys_once_and_skips_unused_metadata(self):
+        for i in range(5):
+            self.entry("other-" + str(i), jira_key="DEMO-42")
+
+        def candidates(has_fts, query="missing", trace=None):
+            keys = recall.terms_for(self.conn, query)[1]
+            return list(recall.entry_candidate_rows(
+                self.conn, query, keys, ["confirmed"], {}, has_fts, trace, anchors=[]
+            ))
+
+        with patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
+            with patch.object(recall, "normalize", wraps=recall.normalize) as normalize:
+                self.assertEqual(candidates(True), [])
+                self.assertNotIn(("DEMO-42",), [call.args for call in normalize.call_args_list])
+            prepare.assert_called_once()
+            prepare.reset_mock()
+            self.assertEqual(len(candidates(True, "DEMO42")), 5)
+            prepare.assert_called_once()
+            prepare.reset_mock()
+            self.assertEqual(len(candidates(False, "DEMO42")), 5)
+            prepare.assert_not_called()
+
+        self.entry("unrelated", jira_key="DEMO-170")
+        self.build()
+        self.assertTrue(search_index.status(self.conn)["available"])
+        for query, count in (("DEMO42", 5), ("DEMO17", 0)):
+            with self.subTest(query=query), patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
+                trace = recall.RecallTrace(self.conn, None, ["confirmed"], memory)
+                self.assertEqual(len(candidates(True, query, trace)), count)
+                self.assertEqual(trace.counts["entries_scanned"], count)
+                prepare.assert_called_once()
+
+    def test_routing_without_shortlist_before_and_after_build(self):
+        issue_ids = {"demo17", "demo-17", "task:demo17", "task:demo-17", "jira:demo17", "jira:demo-17"}
+        for identity in ("Straße", "entry:STRASSE", "task:demo-170", "jira:rel-1-2",
+                         "rel12", "task:rel12", "jira:rel12", *sorted(issue_ids)):
+            self.entry(identity)
+        self.entry("decision:DEMO-17")
+        self.entry("entry:decision:DEMO-17")
+        self.entry("linked", jira_key="DEMO-17")
+        self.entry("compact-linked", jira_key="dEmO17")
+        self.entry("different-number", jira_key="DEMO-170")
+        self.entry("annotation", jira_key="task:DEMO-17")
+        self.entry("different-series", jira_key="REL12")
+        self.entry("wording", aliases=["Ёлочный контур"])
+
+        cases = (
+            (" entry:Strasse ", [], {"Straße", "entry:STRASSE"}),
+            ("entity:STRASSE", [], set()),
+            ("DEMO17 and REL-1-2", ["demo-17", "rel-1-2"],
+             issue_ids | {"linked", "compact-linked", "jira:rel-1-2"}),
+            ("entry:decision:DEMO-17", ["demo-17"],
+             issue_ids | {"linked", "compact-linked", "decision:DEMO-17", "entry:decision:DEMO-17"}),
+            ("why елочный контур now", [], {"wording"}),
+        )
+        for indexed in (False, True):
+            if indexed:
+                self.build()
+            for query, keys, expected in cases:
+                with self.subTest(indexed=indexed, query=query):
+                    self.assertEqual(recall.terms_for(self.conn, query)[1], keys)
+                    rows = recall.entry_candidate_rows(
+                        self.conn, query, keys, ["confirmed"], {}, True, None, anchors=[]
+                    )
+                    self.assertEqual({row["id"] for row, _ in rows}, expected)
 
     def test_filter_precedes_fts_shortlist_and_keeps_full_provenance(self):
         if not recall.table_exists(self.conn, "entries_fts"):

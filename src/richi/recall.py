@@ -867,17 +867,24 @@ def lexical_rejection(record, score, reasons, keys, subjects, symbols, *, matche
     return None
 
 
-def entry_routing_match(row, normalized_query, query_phrase, variants):
+def routing_keys(normalized_query, keys, family):
+    """Prepare the exact IDs and issue spellings for both index lookup and row checks."""
+    variants = {variant for key in keys for variant in key_variants(key)}
+    identities = {normalized_query}
+    prefix = family + ":"
+    if normalized_query.startswith(prefix):
+        identities.add(normalized_query[len(prefix):])
+    identities.update(value for key in variants for value in (key, "task:" + key, "jira:" + key))
+    return identities, variants
+
+
+def entry_routing_match(row, query_phrase, variants, *, routing_ids):
     """A conservative metadata gate for lexical()'s existing FTS exceptions.
 
     Whole-key and subject guards still run on the full record. Do not use SQL
     lower/NOCASE here: existing Unicode casefold and ё/е semantics differ.
     """
-    identity = normalize(row["id"])
-    if normalized_query in {identity, "entry:" + identity}:
-        return True
-    if normalize(row["jira_key"]) in variants or any(
-            identity in {key, "task:" + key, "jira:" + key} for key in variants):
+    if normalize(row["id"]) in routing_ids or (variants and normalize(row["jira_key"]) in variants):
         return True
     if row["aliases"] == "[]":
         return False
@@ -931,15 +938,16 @@ def entry_candidate_rows(
     if anchors is None:
         anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     fields = ("id, jira_key, aliases, sources" if anchors else "id, jira_key, aliases") if has_fts else "*"
-    identities = search_index.entry_ids(conn, query, keys, anchors=anchors) if has_fts else None
+    identities = None
+    if has_fts:
+        routing_ids, variants = routing_keys(normalize(query).strip(), keys, "entry")
+        identities = search_index.entry_ids(conn, query, keys, anchors=anchors, routing=(routing_ids, variants))
+        query_phrase = phrase(query)
     if identities is not None:
         identities.update(fts_ranks)
         if trace and trace.expected and trace.expected["ref"].startswith("entry:"):
             identities.add(trace.expected["ref"][len("entry:"):])
     rows = filtered_rows(conn, "entries", states, fields, selection_filter, identities)
-    normalized_query = normalize(query).strip()
-    query_phrase = phrase(query)
-    variants = {variant for key in keys for variant in key_variants(key)}
     for row in rows:
         if trace:
             # Count each visited entry once, even when its full payload is read.
@@ -949,7 +957,7 @@ def entry_candidate_rows(
             continue
         admitted = (
             row["id"] in fts_ranks
-            or entry_routing_match(row, normalized_query, query_phrase, variants)
+            or entry_routing_match(row, query_phrase, variants, routing_ids=routing_ids)
             or bool(
                 anchors
                 and source_anchors.record_matches(

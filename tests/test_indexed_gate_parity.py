@@ -1,9 +1,8 @@
 """Seeded conservative-gate audit: 240 records, 346 queries, 83,040 comparisons.
 
-Expected matches come from the existing lexical/guard and entry-routing APIs,
-not the new index tokenizer. False positives are allowed in a candidate gate;
-false negatives are not. This is a bounded synthetic regression corpus rather
-than a claim of exhaustive language coverage.
+Expected matches come from lexical guards and the original row checks.
+The index may admit extra records but must keep every match. The scan must
+agree with the original checks on every row in this synthetic corpus.
 """
 import json
 from pathlib import Path
@@ -12,6 +11,11 @@ import tempfile
 import unittest
 
 from richi import graph, memory, recall, search_index
+
+if __package__:
+    from .test_recall_candidates import legacy_entry_routing_match
+else:
+    from test_recall_candidates import legacy_entry_routing_match
 
 
 class IndexedGateParityTests(unittest.TestCase):
@@ -66,9 +70,13 @@ class IndexedGateParityTests(unittest.TestCase):
             self.assertIsNotNone(entry_ids)
             subjects, symbols = recall.technical_subjects(query), recall.short_subjects(query)
             variants = {variant for key in keys for variant in recall.key_variants(key)}
+            normalized = recall.normalize(query).strip()
+            query_phrase = recall.phrase(query)
+            routing_ids, spellings = recall.routing_keys(normalized, keys, "entry")
             for record in entries:
-                expected = recall.entry_routing_match(record, recall.normalize(query).strip(),
-                                                      recall.phrase(query), variants)
+                expected = legacy_entry_routing_match(record, normalized, query_phrase, variants)
+                actual = recall.entry_routing_match(record, query_phrase, spellings, routing_ids=routing_ids)
+                self.assertEqual(actual, expected, (query, record["id"]))
                 if expected and record["id"] not in entry_ids:
                     failures.append(("entry", query, record["id"]))
             for record in entities:

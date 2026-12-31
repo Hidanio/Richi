@@ -15,6 +15,22 @@ from unittest.mock import patch
 from richi import compact, graph, memory, recall
 
 
+def legacy_entry_routing_match(row, normalized_query, query_phrase, variants):
+    """Use the 3f34d07 row checks independently of prepared routing keys."""
+    identity = recall.normalize(row["id"])
+    if normalized_query in {identity, "entry:" + identity}:
+        return True
+    if recall.normalize(row["jira_key"]) in variants or any(
+            identity in {key, "task:" + key, "jira:" + key} for key in variants):
+        return True
+    for value in json.loads(row["aliases"]):
+        alias = recall.phrase(value)
+        if alias and (alias == query_phrase or
+                      (" " in alias and " " + alias + " " in " " + query_phrase + " ")):
+            return True
+    return False
+
+
 def legacy_candidates(conn, query, terms, keys, states, project, api, trace=None):
     states_sql = ",".join("?" for _ in states)
     candidates_by_ref, fts_ranks, discarded_weak = {}, {}, 0

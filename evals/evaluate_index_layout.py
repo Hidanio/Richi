@@ -7,6 +7,7 @@ installed packages. The full project benchmark measures installed endpoints.
 import argparse
 from contextlib import closing
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import sqlite3
@@ -17,6 +18,31 @@ import tempfile
 import time
 import types
 from unittest import mock
+
+
+def _recall_lookup(lookup):
+    parameters = inspect.signature(lookup).parameters
+
+    def compatible(*args, **kwargs):
+        if 'routing' not in parameters:
+            kwargs.pop('routing', None)  # The old lookup prepares its own keys.
+        if 'anchors' not in parameters and kwargs.pop('anchors', None):
+            return None  # Scan when the old index cannot include anchored records.
+        return lookup(*args, **kwargs)
+
+    return compatible
+
+
+def _recall_view(module):
+    """Adapt only ordinary recall. Direct lookup and write timings use the original module."""
+    view = types.SimpleNamespace(**vars(module))
+    view.entry_ids = _recall_lookup(module.entry_ids)
+    view.entity_ids = _recall_lookup(module.entity_ids)
+    if not hasattr(view, 'indexed_issue_keys'):
+        view.indexed_issue_keys = lambda conn, variants, series: None
+    if not hasattr(view, 'annotation_gate'):
+        view.annotation_gate = lambda conn, probes: ('', [])
+    return view
 
 
 def main():
@@ -37,8 +63,6 @@ def main():
     source = subprocess.check_output(['git', '-C', str(args.checkout), 'show',
                                       args.old_revision + ':src/richi/search_index.py'])
     exec(compile(source, 'frozen-search-index-v1.py', 'exec'), old.__dict__)
-    # The frozen layout predates issue-key lookups; recall then scans for recorded keys.
-    old.indexed_issue_keys = lambda conn, variants, series: None
     fixture = (args.checkout / 'evals/recall_cases.json').read_bytes()
     data, cases = ev.corpus(10000, json.loads(fixture))
     queries = [case['query'] for case in cases] + ['transport', 'component', 'route', 'arch', 'entry:background-00001']
@@ -89,10 +113,11 @@ def main():
                     for name in samples:
                         report['arms'][name]['lookup'][family + ':' + query] = {
                             'p50_ms': statistics.median(samples[name]), 'samples_ms': samples[name], 'ids': len(values[name])}
+            recall_modules = {'v1': _recall_view(old), 'v2': search_index}
             with output.json_mode(compact=True):
                 for case in cases:
                     values, raws = {}, {}
-                    for name, module in modules.items():
+                    for name, module in recall_modules.items():
                         with mock.patch.object(richi, 'search_index', module):
                             values[name] = recall.recall(connections[name], memory.parser().parse_args(ev.arguments(case)), memory)
                             raws[name] = output.rendered(values[name])
