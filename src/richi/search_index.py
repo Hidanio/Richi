@@ -432,10 +432,8 @@ def _prefix_ids(conn, family, prefix):
         "WHERE k.field = ? AND key >= ?" + clause, params)}
 
 
-def _routing_ids(conn, query, keys, family, words):
-    from . import recall
-
-    identities, variants = recall.routing_keys(query, keys, family)
+def _routing_ids(conn, family, words, routing):
+    identities, variants = routing
     result = _equal_ids(conn, family, "id", identities)
     if family == "entry":
         result.update(_equal_ids(conn, family, "jira", variants))
@@ -450,13 +448,17 @@ def _routing_ids(conn, query, keys, family, words):
     return result
 
 
-def entry_ids(conn, query, keys, anchors=None):
-    """Conservative FTS-exception IDs, or None to use the existing metadata scan."""
+def entry_ids(conn, query, keys, anchors=None, *, routing=None):
+    """Return FTS exceptions or None for a scan. Reuse the row check's keys when supplied."""
+    from . import recall
+
     parts = _query_parts(query)
     if parts is None or not _schema(conn)[3]:
         return None
     normalized_query, words = parts
-    result = _routing_ids(conn, normalized_query, keys, "entry", words)
+    if routing is None:
+        routing = recall.routing_keys(normalized_query, keys, "entry")
+    result = _routing_ids(conn, "entry", words, routing)
     if anchors is None:
         anchors = source_anchors.query_anchors(conn, query)
     if anchors:
@@ -475,7 +477,8 @@ def entity_ids(conn, query, terms, keys, anchors=None):
     if parts is None or not _schema(conn)[3]:
         return None
     normalized_query, words = parts
-    result = _routing_ids(conn, normalized_query, keys, "entity", words)
+    routing = recall.routing_keys(normalized_query, keys, "entity")
+    result = _routing_ids(conn, "entity", words, routing)
     if anchors is None:
         anchors = source_anchors.query_anchors(conn, query)
     if anchors:

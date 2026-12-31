@@ -69,7 +69,7 @@ class IndexedRecallTests(unittest.TestCase):
                 self.assertEqual(after, before)
                 self.assertEqual(len(compact.rendered(after)), after["budget"]["output_chars"])
 
-    def test_row_miss_has_bounded_hash_and_comparison_counts(self):
+    def test_row_miss_has_bounded_key_operations(self):
         class Counted(str):
             operations = 0
 
@@ -81,11 +81,18 @@ class IndexedRecallTests(unittest.TestCase):
                 Counted.operations += 1
                 return super().__eq__(other)
 
+        class CountedSet(set):
+            def __iter__(self):
+                for key in super().__iter__():
+                    Counted.operations += 1
+                    yield key
+
         def cost(count):
             keys = [Counted("demo-" + str(i)) for i in range(count)]
             ids, spellings = recall.routing_keys("missing", keys, "entry")
+            ids, spellings = CountedSet(ids), CountedSet(spellings)
+            # Include visits that produce ordinary strings before hashing.
             Counted.operations = 0
-            # Count string operations during row checks, excluding query preparation.
             with patch.object(recall, "normalize", Counted):
                 for i in range(8):
                     row = {"id": "other-" + str(i), "jira_key": "other-42", "aliases": "[]"}
@@ -96,7 +103,7 @@ class IndexedRecallTests(unittest.TestCase):
         self.assertGreater(small, 0)
         self.assertLessEqual(cost(64), 4 * small + 8)
 
-    def test_scan_prepares_keys_once_and_skips_unused_metadata(self):
+    def test_routing_prepares_keys_once_and_skips_unused_metadata(self):
         for i in range(5):
             self.entry("other-" + str(i), jira_key="DEMO-42")
 
@@ -117,6 +124,13 @@ class IndexedRecallTests(unittest.TestCase):
             prepare.reset_mock()
             self.assertEqual(len(candidates(False, "DEMO42")), 5)
             prepare.assert_not_called()
+
+        self.build()
+        self.assertTrue(search_index.status(self.conn)["available"])
+        for query, count in (("DEMO42", 5), ("DEMO17", 0)):
+            with self.subTest(query=query), patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
+                self.assertEqual(len(candidates(True, query)), count)
+                prepare.assert_called_once()
 
     def test_routing_without_shortlist_before_and_after_build(self):
         issue_ids = {"demo17", "demo-17", "task:demo17", "task:demo-17", "jira:demo17", "jira:demo-17"}

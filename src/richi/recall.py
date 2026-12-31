@@ -938,15 +938,16 @@ def entry_candidate_rows(
     if anchors is None:
         anchors = source_anchors.query_anchors(conn, query, project=anchor_project, max_edge_dt=max_edge_dt)
     fields = ("id, jira_key, aliases, sources" if anchors else "id, jira_key, aliases") if has_fts else "*"
-    identities = search_index.entry_ids(conn, query, keys, anchors=anchors) if has_fts else None
+    identities = None
+    if has_fts:
+        routing_ids, variants = routing_keys(normalize(query).strip(), keys, "entry")
+        identities = search_index.entry_ids(conn, query, keys, anchors=anchors, routing=(routing_ids, variants))
+        query_phrase = phrase(query)
     if identities is not None:
         identities.update(fts_ranks)
         if trace and trace.expected and trace.expected["ref"].startswith("entry:"):
             identities.add(trace.expected["ref"][len("entry:"):])
     rows = filtered_rows(conn, "entries", states, fields, selection_filter, identities)
-    if has_fts:
-        routing_ids, variants = routing_keys(normalize(query).strip(), keys, "entry")
-        query_phrase = phrase(query)
     for row in rows:
         if trace:
             # Count each visited entry once, even when its full payload is read.
