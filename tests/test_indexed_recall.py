@@ -87,11 +87,12 @@ class IndexedRecallTests(unittest.TestCase):
                     Counted.operations += 1
                     yield key
 
-        def cost(count):
+        def cost(count, track_iteration):
             keys = [Counted("demo-" + str(i)) for i in range(count)]
             ids, spellings = recall.routing_keys("missing", keys, "entry")
-            ids, spellings = CountedSet(ids), CountedSet(spellings)
-            # Include visits that produce ordinary strings before hashing.
+            if track_iteration:
+                # Include visits that produce ordinary strings before hashing.
+                ids, spellings = CountedSet(ids), CountedSet(spellings)
             Counted.operations = 0
             with patch.object(recall, "normalize", Counted):
                 for i in range(8):
@@ -99,9 +100,11 @@ class IndexedRecallTests(unittest.TestCase):
                     self.assertFalse(recall.entry_routing_match(row, "", spellings, routing_ids=ids))
             return Counted.operations
 
-        small = cost(1)
-        self.assertGreater(small, 0)
-        self.assertLessEqual(cost(64), 4 * small + 8)
+        for track_iteration in (False, True):
+            with self.subTest(track_iteration=track_iteration):
+                small = cost(1, track_iteration)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(cost(64, track_iteration), 4 * small + 8)
 
     def test_routing_prepares_keys_once_and_skips_unused_metadata(self):
         for i in range(5):
