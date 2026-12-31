@@ -73,9 +73,10 @@ class IndexedRecallTests(unittest.TestCase):
         for i in range(5):
             self.entry("other-" + str(i), jira_key="DEMO-42")
 
-        def candidates(has_fts):
+        def candidates(has_fts, query="missing"):
+            keys = recall.terms_for(self.conn, query)[1]
             return list(recall.entry_candidate_rows(
-                self.conn, "missing", [], ["confirmed"], {}, has_fts, None, anchors=[]
+                self.conn, query, keys, ["confirmed"], {}, has_fts, None, anchors=[]
             ))
 
         with patch.object(recall, "routing_keys", wraps=recall.routing_keys) as prepare:
@@ -84,7 +85,10 @@ class IndexedRecallTests(unittest.TestCase):
                 self.assertNotIn(("DEMO-42",), [call.args for call in normalize.call_args_list])
             prepare.assert_called_once()
             prepare.reset_mock()
-            self.assertEqual(len(candidates(False)), 5)
+            self.assertEqual(len(candidates(True, "DEMO42")), 5)
+            prepare.assert_called_once()
+            prepare.reset_mock()
+            self.assertEqual(len(candidates(False, "DEMO42")), 5)
             prepare.assert_not_called()
 
     def test_routing_without_shortlist_before_and_after_build(self):
@@ -92,6 +96,8 @@ class IndexedRecallTests(unittest.TestCase):
         for identity in ("Straße", "entry:STRASSE", "task:demo-170", "jira:rel-1-2",
                          "rel12", "task:rel12", "jira:rel12", *sorted(issue_ids)):
             self.entry(identity)
+        self.entry("decision:DEMO-17")
+        self.entry("entry:decision:DEMO-17")
         self.entry("linked", jira_key="DEMO-17")
         self.entry("compact-linked", jira_key="dEmO17")
         self.entry("different-number", jira_key="DEMO-170")
@@ -103,6 +109,8 @@ class IndexedRecallTests(unittest.TestCase):
             ("entity:STRASSE", [], set()),
             ("DEMO17 and REL-1-2", ["demo-17", "rel-1-2"],
              issue_ids | {"linked", "compact-linked", "jira:rel-1-2"}),
+            ("entry:decision:DEMO-17", ["demo-17"],
+             issue_ids | {"linked", "compact-linked", "decision:DEMO-17", "entry:decision:DEMO-17"}),
             ("why елочный контур now", [], {"wording"}),
         )
         for indexed in (False, True):
@@ -110,6 +118,7 @@ class IndexedRecallTests(unittest.TestCase):
                 self.build()
             for query, keys, expected in cases:
                 with self.subTest(indexed=indexed, query=query):
+                    self.assertEqual(recall.terms_for(self.conn, query)[1], keys)
                     rows = recall.entry_candidate_rows(
                         self.conn, query, keys, ["confirmed"], {}, True, None, anchors=[]
                     )
