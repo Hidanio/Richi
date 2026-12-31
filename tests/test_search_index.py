@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import runpy
 import sqlite3
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +16,46 @@ if __package__:
     from .test_recall_candidates import legacy_entry_routing_match
 else:
     from test_recall_candidates import legacy_entry_routing_match
+
+
+class IndexLayoutEvalTests(unittest.TestCase):
+    def setUp(self):
+        script = Path(__file__).resolve().parents[1] / "evals/evaluate_index_layout.py"
+        self.recall_view = runpy.run_path(str(script))["_recall_view"]
+
+    def test_frozen_lookup_uses_a_scan_when_anchors_are_required(self):
+        old = SimpleNamespace(entry_ids=lambda conn, query, keys: {"entry"},
+                              entity_ids=lambda conn, query, terms, keys: {"entity"})
+        view = self.recall_view(old)
+        for lookup, args, expected in (
+            (view.entry_ids, (None, "demo42", []), {"entry"}),
+            (view.entity_ids, (None, "demo42", [], []), {"entity"}),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(lookup(*args, anchors=[]), expected)
+                self.assertIsNone(lookup(*args, anchors=["source"]))
+        self.assertIsNone(view.indexed_issue_keys(None, [], []))
+        self.assertEqual(view.annotation_gate(None, []), ("", []))
+        self.assertFalse(hasattr(old, "annotation_gate"))
+
+    def test_drop_only_unsupported_arguments_and_keep_direct_lookups_intact(self):
+        def previous(conn, query, keys, anchors=None):
+            return anchors
+
+        def current(conn, query, keys, anchors=None, *, routing=None):
+            return anchors, routing
+
+        anchors, routing = ["source"], ({"task:demo42"}, {"demo42"})
+        old = SimpleNamespace(entry_ids=previous, entity_ids=previous,
+                              indexed_issue_keys=object(), annotation_gate=object())
+        view = self.recall_view(old)
+        self.assertIs(view.entry_ids(None, "demo42", [], anchors=anchors, routing=routing), anchors)
+        self.assertIs(view.indexed_issue_keys, old.indexed_issue_keys)
+        self.assertIs(view.annotation_gate, old.annotation_gate)
+        self.assertIs(old.entry_ids, previous)
+        old.entry_ids = current
+        self.assertEqual(self.recall_view(old).entry_ids(None, "demo42", [], anchors=anchors, routing=routing),
+                         (anchors, routing))
 
 
 class SearchIndexTests(unittest.TestCase):
